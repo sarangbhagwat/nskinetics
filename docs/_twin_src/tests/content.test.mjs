@@ -1,0 +1,322 @@
+// Tests of the educational content (src/content). node --test, no dependencies.
+//
+// Static checks always run. Checks that need data/plant_data.json are skipped
+// (not failed) while the file is absent; the last test prints whether they ran.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  PLACEHOLDER_RE, extractPlaceholders, resolvePath, isKnownFilter, renderText, formatValue,
+} from '../src/content/placeholders.js';
+import {
+  COURSES, CONDITIONS, KIND_INFO, UNIT_INFO, getUnitInfo, unitNoteTexts, noteApplies,
+} from '../src/content/units.js';
+import { TOURS } from '../src/content/tours.js';
+import { EXERCISES } from '../src/content/exercises.js';
+import { GLOSSARY } from '../src/content/glossary.js';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
+const DATA_PATH = path.join(ROOT, 'data', 'plant_data.json');
+const README = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+
+let DATA = null;
+let DATA_ERROR = null;
+if (fs.existsSync(DATA_PATH)) {
+  try { DATA = JSON.parse(fs.readFileSync(DATA_PATH, 'utf8')); } catch (e) { DATA_ERROR = e; }
+}
+const NO_DATA = DATA ? false : `data/plant_data.json ${DATA_ERROR ? `unreadable (${DATA_ERROR.message})` : 'absent'}`;
+const ran = new Set();
+
+const TOUR_SCENARIOS = ['A', 'B', 'opt_PI_TRY_informed'];
+const OVERLAYS = ['none', 'temperature', 'pressure', 'mass_flow', 'phase', 'ethanol', 'isobutanol',
+  'water', 'glucose', 'installed_cost', 'heat_duty', 'power'];
+const ROOTS = ['meta', 'scenario', 'feeding', 'kinetics', 'fermentation', 'tea', 'thermo', 'chem', 'area',
+  'unit', 'stream'];
+
+// ------------------------------------------------------------ helpers
+
+function readmeKinds() {
+  const m = /Kinds \(map from `unit\.kind`\):([\s\S]*?)\n\n/.exec(README);
+  assert.ok(m, 'README kind list not found');
+  return [...m[1].matchAll(/`([a-z_]+)`/g)].map((x) => x[1]);
+}
+
+/** Every string in a (nested) object, with a locator. */
+function strings(obj, where, out = []) {
+  if (typeof obj === 'string') out.push({ where, text: obj });
+  else if (Array.isArray(obj)) obj.forEach((x, i) => strings(x, `${where}[${i}]`, out));
+  else if (obj && typeof obj === 'object') for (const [k, v] of Object.entries(obj)) strings(v, `${where}.${k}`, out);
+  return out;
+}
+
+function allContentStrings() {
+  return [
+    ...strings(KIND_INFO, 'KIND_INFO'),
+    ...strings(UNIT_INFO, 'UNIT_INFO'),
+    ...strings(TOURS, 'TOURS'),
+    ...strings(EXERCISES, 'EXERCISES'),
+    ...strings(GLOSSARY, 'GLOSSARY'),
+  ];
+}
+
+function scenarioIds() { return DATA ? Object.keys(DATA.scenarios || {}) : []; }
+function hasScenario(id) { return !!DATA?.scenarios?.[id]; }
+const unitIds = () => new Set((DATA?.units || []).map((u) => u.id));
+const streamIds = () => new Set((DATA?.streams || []).map((s) => s.id));
+const areaIds = () => new Set((DATA?.areas || []).map((a) => a.id));
+
+/** Render; return the list of problems (unresolved paths, NaN, filter errors). */
+function problems(text, sc) {
+  const r = renderText(text, DATA, sc);
+  const out = r.missing.map((p) => `unresolved {{${p}}}`);
+  if (/NaN|undefined|Infinity/.test(r.text)) out.push(`bad number in "${r.text}"`);
+  return out;
+}
+
+function exerciseScenarios(ex) {
+  if (ex.scenario) return [ex.scenario];
+  if (ex.scenarios) return ex.scenarios;
+  return scenarioIds();
+}
+
+// ------------------------------------------------------------ static checks
+
+test('placeholder grammar: every placeholder parses, has a known root and known filters', () => {
+  const bad = [];
+  let n = 0;
+  for (const { where, text } of allContentStrings()) {
+    if (/\.tex$/.test(where)) continue; // LaTeX braces are not placeholders
+    // unbalanced braces
+    const open = (text.match(/\{\{/g) || []).length;
+    const close = (text.match(/\}\}/g) || []).length;
+    if (open !== close) bad.push(`${where}: unbalanced {{ }}`);
+    for (const p of extractPlaceholders(text)) {
+      n++;
+      const bare = p.path.replace(/^@[^:]+:/, '');
+      const root = bare.split('.')[0];
+      if (!ROOTS.includes(root)) bad.push(`${where}: unknown root in {{${p.path}}}`);
+      if (bare.split('.').length < 2) bad.push(`${where}: path too short {{${p.path}}}`);
+      for (const f of p.filters) if (!isKnownFilter(f)) bad.push(`${where}: unknown filter "${f}" in {{${p.path}}}`);
+      const scn = /^@([^:]+):/.exec(p.path);
+      if (scn && !TOUR_SCENARIOS.includes(scn[1])) bad.push(`${where}: pinned scenario ${scn[1]} not in ${TOUR_SCENARIOS}`);
+    }
+  }
+  assert.ok(n > 300, `expected many placeholders, found ${n}`);
+  assert.deepEqual(bad, []);
+});
+
+test('formatValue: conversions and formats', () => {
+  assert.equal(formatValue(373.15, ['C', '0f']), '100');
+  assert.equal(formatValue(3.6e6, ['MW', '1f']), '1.0');
+  assert.equal(formatValue(0.1234, ['%1']), '12.3%');
+  assert.equal(formatValue(2500, ['t/h', '1f']), '2.5');
+  assert.equal(formatValue(1, ['M$/y', '3f'], { meta: { operating_hours: 8000 } }), '0.008');
+});
+
+test('KIND_INFO covers every equipment kind of the README', () => {
+  const kinds = readmeKinds();
+  assert.ok(kinds.length >= 35, `parsed ${kinds.length} kinds`);
+  const missing = kinds.filter((k) => !KIND_INFO[k]);
+  assert.deepEqual(missing, [], 'kinds without KIND_INFO');
+  for (const [k, info] of Object.entries(KIND_INFO)) {
+    for (const f of ['title', 'what', 'how']) assert.ok(typeof info[f] === 'string' && info[f].length > 3, `${k}.${f}`);
+    for (const f of ['principles', 'lookFor', 'courses', 'misconceptions']) assert.ok(Array.isArray(info[f]), `${k}.${f} is an array`);
+    assert.ok(Array.isArray(info.equations), `${k}.equations`);
+    for (const e of info.equations) {
+      assert.ok(e.label && e.plain, `${k}: equation needs label and plain`);
+    }
+    for (const c of info.courses) assert.ok(c in COURSES, `${k}: unknown course ${c}`);
+  }
+});
+
+test('UNIT_INFO entries have a role; notes are strings or {when, text} with a known condition', () => {
+  for (const [id, info] of Object.entries(UNIT_INFO)) {
+    assert.ok(typeof info.role === 'string' && info.role.length > 10, `${id}.role`);
+    assert.ok(!PLACEHOLDER_RE.test(info.role), `${id}.role must not contain placeholders`);
+    PLACEHOLDER_RE.lastIndex = 0;
+    for (const n of unitNoteTexts(info)) {
+      assert.ok(typeof n.text === 'string' && n.text.length > 0, `${id}: note text`);
+      if (n.when) assert.ok(n.when in CONDITIONS, `${id}: unknown condition ${n.when}`);
+    }
+  }
+  assert.ok(Object.keys(UNIT_INFO).length >= 118, 'one entry per unit');
+});
+
+test('glossary: 80+ terms, unique ids, cross-references resolve', () => {
+  assert.ok(GLOSSARY.length >= 80, `${GLOSSARY.length} terms`);
+  const ids = new Set();
+  for (const g of GLOSSARY) {
+    assert.ok(/^[a-z0-9-]+$/.test(g.id), `bad id ${g.id}`);
+    assert.ok(!ids.has(g.id), `duplicate id ${g.id}`);
+    ids.add(g.id);
+    assert.ok(g.term && g.definition, `${g.id}: term and definition`);
+  }
+  const terms = new Set(GLOSSARY.map((g) => g.term.toLowerCase()));
+  assert.equal(terms.size, GLOSSARY.length, 'duplicate terms');
+  const broken = GLOSSARY.flatMap((g) => (g.see || []).filter((s) => !ids.has(s) || s === g.id).map((s) => `${g.id} -> ${s}`));
+  assert.deepEqual(broken, []);
+});
+
+test('tours: structure, overlays, scenarios, focus ids known to UNIT_INFO', () => {
+  assert.ok(TOURS.length >= 6 && TOURS.length <= 8, `${TOURS.length} tours`);
+  const ids = new Set();
+  for (const t of TOURS) {
+    assert.ok(!ids.has(t.id), `duplicate tour ${t.id}`); ids.add(t.id);
+    assert.ok(t.title && t.summary && [1, 2, 3].includes(t.level) && t.minutes > 0, `${t.id} header`);
+    for (const c of t.courses || []) assert.ok(c in COURSES, `${t.id}: course ${c}`);
+    assert.ok(TOUR_SCENARIOS.includes(t.scenario), `${t.id}: scenario ${t.scenario}`);
+    assert.ok(t.stops.length >= 6 && t.stops.length <= 14, `${t.id}: ${t.stops.length} stops`);
+    for (const [i, s] of t.stops.entries()) {
+      const at = `${t.id}#${i}`;
+      assert.ok(s.title && s.text, `${at}: title/text`);
+      assert.ok(['unit', 'stream', 'area'].includes(s.focus?.type), `${at}: focus type`);
+      if (s.focus.type === 'unit') assert.ok(s.focus.id in UNIT_INFO, `${at}: unknown unit ${s.focus.id}`);
+      for (const u of s.highlight?.units || []) assert.ok(u in UNIT_INFO, `${at}: unknown highlight unit ${u}`);
+      if (s.overlay) assert.ok(OVERLAYS.includes(s.overlay), `${at}: overlay ${s.overlay}`);
+      if (s.scenario) assert.ok(TOUR_SCENARIOS.includes(s.scenario), `${at}: scenario ${s.scenario}`);
+      if (s.question) assert.ok(s.question.prompt && s.question.answer, `${at}: question`);
+      const sentences = s.text.replace(/\{\{[^}]*\}\}/g, 'X').split(/[.!?](?:\s|$)/).filter((x) => x.trim()).length;
+      assert.ok(sentences >= 2 && sentences <= 6, `${at}: ${sentences} sentences`);
+    }
+  }
+});
+
+test('exercises: structure, courses, levels, choice answers', () => {
+  assert.ok(EXERCISES.length >= 24, `${EXERCISES.length} exercises`);
+  const ids = new Set();
+  for (const ex of EXERCISES) {
+    assert.ok(!ids.has(ex.id), `duplicate exercise ${ex.id}`); ids.add(ex.id);
+    assert.ok(ex.title && ex.prompt, `${ex.id}: title/prompt`);
+    assert.ok(ex.course in COURSES, `${ex.id}: course ${ex.course}`);
+    assert.ok([1, 2, 3].includes(ex.level), `${ex.id}: level`);
+    assert.ok(Array.isArray(ex.data), `${ex.id}: data`);
+    for (const d of ex.data) {
+      assert.ok(d.label && d.path, `${ex.id}: data item`);
+      for (const f of (d.filters || '').split('|').map((x) => x.trim()).filter(Boolean)) {
+        assert.ok(isKnownFilter(f), `${ex.id}: filter ${f}`);
+      }
+    }
+    assert.ok(Array.isArray(ex.hints) && ex.hints.length >= 1 && ex.hints.length <= 3, `${ex.id}: 1-3 hints`);
+    for (const s of exerciseScenarios(ex)) assert.ok(TOUR_SCENARIOS.includes(s), `${ex.id}: scenario ${s}`);
+    if (ex.focus) assert.ok(ex.focus in UNIT_INFO, `${ex.id}: focus ${ex.focus}`);
+    if (ex.type === 'choice') {
+      assert.ok(Array.isArray(ex.choices) && ex.choices.length >= 2, `${ex.id}: choices`);
+      assert.ok(ex.choices.some((c) => c.id === ex.answer?.choice), `${ex.id}: answer.choice`);
+      assert.ok(typeof ex.solution === 'string', `${ex.id}: solution`);
+    } else {
+      assert.equal(ex.type, 'numeric', `${ex.id}: type`);
+      assert.equal(typeof ex.answer?.compute, 'function', `${ex.id}: compute`);
+      assert.equal(typeof ex.solve, 'function', `${ex.id}: solve`);
+      assert.ok(ex.answer.units !== undefined && ex.answer.tolerance > 0 && ex.answer.tolerance < 0.2, `${ex.id}: units/tolerance`);
+    }
+  }
+  const byCourse = {};
+  for (const ex of EXERCISES) byCourse[ex.course] = (byCourse[ex.course] || 0) + 1;
+  for (const c of Object.keys(COURSES)) assert.ok(byCourse[c] >= 2, `course ${c} has ${byCourse[c] || 0} exercises`);
+  for (const l of [1, 2, 3]) assert.ok(EXERCISES.some((e) => e.level === l), `level ${l}`);
+});
+
+// ------------------------------------------------------------ data checks
+
+test('data: tour and exercise scenarios exist', { skip: NO_DATA }, () => {
+  ran.add('scenarios');
+  const missing = TOUR_SCENARIOS.filter((s) => !hasScenario(s));
+  assert.deepEqual(missing, [], `scenarios missing from data (have ${scenarioIds().join(', ')})`);
+});
+
+test('data: every unit has UNIT_INFO and every UNIT_INFO key is a unit', { skip: NO_DATA }, () => {
+  ran.add('units');
+  const ids = unitIds();
+  const noInfo = [...ids].filter((id) => !getUnitInfo(DATA.units.find((u) => u.id === id)).info);
+  assert.deepEqual(noInfo, [], 'units without UNIT_INFO');
+  const orphan = Object.keys(UNIT_INFO).filter((id) => !ids.has(id));
+  assert.deepEqual(orphan, [], 'UNIT_INFO keys that are not units in the data');
+  const kinds = new Set(DATA.units.map((u) => u.kind));
+  const noKind = [...kinds].filter((k) => !KIND_INFO[k]);
+  assert.deepEqual(noKind, [], 'data kinds without KIND_INFO');
+});
+
+test('data: unit notes resolve wherever they can be shown', { skip: NO_DATA }, () => {
+  ran.add('notes');
+  const bad = [];
+  for (const unit of DATA.units) {
+    const { info } = getUnitInfo(unit);
+    for (const sc of scenarioIds()) {
+      const active = DATA.scenarios[sc].units?.[unit.id]?.active;
+      if (!active) continue;
+      for (const n of unitNoteTexts(info)) {
+        if (!noteApplies(n, DATA, sc)) continue;
+        for (const p of problems(n.text, sc)) bad.push(`${unit.id} [${sc}]: ${p}`);
+      }
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+test('data: tour targets exist and tour placeholders resolve', { skip: NO_DATA }, () => {
+  ran.add('tours');
+  const U = unitIds(), S = streamIds(), A = areaIds();
+  const bad = [];
+  for (const t of TOURS) {
+    let sc = t.scenario;
+    for (const [i, s] of t.stops.entries()) {
+      const at = `${t.id}#${i}`;
+      if (s.scenario) sc = s.scenario;
+      const set = { unit: U, stream: S, area: A }[s.focus.type];
+      if (!set.has(s.focus.id)) bad.push(`${at}: focus ${s.focus.type} ${s.focus.id} not in data`);
+      for (const u of s.highlight?.units || []) if (!U.has(u)) bad.push(`${at}: highlight unit ${u}`);
+      for (const x of s.highlight?.streams || []) if (!S.has(x)) bad.push(`${at}: highlight stream ${x}`);
+      if (!hasScenario(sc)) continue;
+      for (const txt of [s.text, s.question?.prompt, s.question?.answer].filter(Boolean)) {
+        for (const p of problems(txt, sc)) bad.push(`${at} [${sc}]: ${p}`);
+      }
+    }
+  }
+  assert.deepEqual(bad, []);
+});
+
+test('data: exercise answers are finite, solutions reproduce them, all texts resolve', { skip: NO_DATA }, () => {
+  ran.add('exercises');
+  const bad = [];
+  let checked = 0;
+  for (const ex of EXERCISES) {
+    for (const sc of exerciseScenarios(ex)) {
+      if (!hasScenario(sc)) { bad.push(`${ex.id}: scenario ${sc} not in data`); continue; }
+      for (const d of ex.data) {
+        const v = resolvePath(DATA, sc, d.path);
+        if (v === undefined) bad.push(`${ex.id} [${sc}]: data path ${d.path} unresolved`);
+      }
+      const texts = [ex.prompt, ...(ex.hints || []), ...(ex.choices || []).flatMap((c) => [c.text, c.feedback])];
+      if (typeof ex.solution === 'string') texts.push(ex.solution);
+      for (const txt of texts) for (const p of problems(txt, sc)) bad.push(`${ex.id} [${sc}]: ${p}`);
+      if (ex.type === 'choice') { checked++; continue; }
+      let a, s;
+      try {
+        a = ex.answer.compute(DATA, sc);
+        s = ex.solve(DATA, sc);
+      } catch (e) { bad.push(`${ex.id} [${sc}]: ${e.message}`); continue; }
+      if (!Number.isFinite(a)) { bad.push(`${ex.id} [${sc}]: answer ${a}`); continue; }
+      if (!(Math.abs(s.answer - a) <= 1e-9 * Math.max(1, Math.abs(a)))) bad.push(`${ex.id} [${sc}]: solve ${s.answer} != ${a}`);
+      if (!Array.isArray(s.steps) || !s.steps.length) bad.push(`${ex.id} [${sc}]: no steps`);
+      const joined = (s.steps || []).join(' ');
+      if (/NaN|undefined|Infinity|—/.test(joined)) bad.push(`${ex.id} [${sc}]: bad number in steps: ${joined}`);
+      checked++;
+    }
+  }
+  assert.ok(checked >= 24, `checked ${checked}`);
+  assert.deepEqual(bad, []);
+});
+
+test('report: data-dependent checks', () => {
+  if (NO_DATA) {
+    console.log(`# content: data-dependent checks SKIPPED (${NO_DATA})`);
+  } else {
+    console.log(`# content: data-dependent checks ran against ${path.relative(ROOT, DATA_PATH)} `
+      + `(scenarios: ${scenarioIds().join(', ')}; checks: ${[...ran].join(', ') || 'none yet'})`);
+  }
+});

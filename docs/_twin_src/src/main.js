@@ -3,6 +3,7 @@
 import ctx from './core/app.js';
 import { createScene } from './scene/index.js';
 import { createUI } from './ui/index.js';
+import { registerLearningWorkspaces } from './ui/learn.js';
 import { registerFermentationLab } from './lab/index.js';
 import { registerDistillationLab } from './lab/distillation.js';
 
@@ -15,6 +16,7 @@ async function boot() {
     const scene = await createScene(ui.viewport, ctx);
     ctx.scene = scene;
     ui.attachScene(scene);
+    registerLearningWorkspaces(ctx);
     registerFermentationLab(ctx);
     registerDistillationLab(ctx);
     ui.ready();

@@ -347,3 +347,44 @@ output shape as `scenarios[id].fermentation`. Validated in
 export function registerFermentationLab(ctx)   // calls ctx.ui.registerWorkspace(...)
 export function registerDistillationLab(ctx)
 ```
+
+## 9. Addenda (binding, same status as the sections above)
+
+- **JSON import.** `src/core/app.js` imports the data with
+  `import ... with { type: 'json' }`, so node tests can import the same
+  modules the bundle uses.
+- **Data additions.** The exporter's module docstring (`export_plant_data.py`,
+  *Schema additions*) is the authoritative list of keys beyond section 1.
+  Useful ones: `units[].aux`, `streams[].label/name`, per-unit
+  `F_mass_in/F_mass_out`, column `extra.stages` profiles, `meta.utility_agents`,
+  per-scenario `mass_balance` and `validation`. Design results keep BioSTEAM's
+  own units (often ft, lb, hp); `extra` carries SI values for the quantities
+  that matter (`extra.height`, `extra.diameter` in m).
+- **Overlays.** `src/core/overlays.js` (pure) exports `OVERLAYS`, `PHASES` and
+  `overlayScale(mode?, scenarioId?)` → `{id, label, units, type, target,
+  description, min, max, log, transform, categories, ticks: [{value, label,
+  color}], unitValue(id), streamValue(id), colorOf(value), format(value)}` or
+  `null` for `none`. The scene colours equipment and pipes with it and the UI
+  draws the legend from it; neither defines its own colour mapping.
+- **Tokens.** `src/ui/tokens.css` defines every design token of section 5 for
+  both themes (light in bare `:root`, dark under
+  `@media (prefers-color-scheme: dark) :root:not([data-theme="light"])` and
+  under `:root[data-theme="dark"]`). `src/ui/styles.css` imports it. To force
+  a theme the UI sets `data-theme` on `<html>`; `theme: 'auto'` restores the
+  attribute the page was loaded with (an Artifact viewer may set it).
+- **Content.** `src/content/placeholders.js` holds the `{{...}}` grammar and
+  the one resolver (`renderText`, `resolvePath`, `getter`, `fmt`) used by both
+  UI and tests. Extensions to section 6 are documented at the top of each
+  content file: exercises have `type: 'numeric' | 'choice'`, `scenario` /
+  `scenarios`, `focus`, `given`, `answer.compute(data, sc)`, `solve(data, sc)`
+  → `{steps, answer}`, `solution` (function for numeric, string for choice),
+  `choices: [{id, text, feedback}]`; tours have `courses` and sticky
+  `stop.scenario`; unit notes are strings or `{when, text}` (predicates in
+  `CONDITIONS`, test with `noteApplies`), `UNIT_INFO[id].inactive`,
+  `getUnitInfo(unit)`; `KIND_INFO` adds `misconceptions` and `model`.
+- **Learning UI.** `src/ui/learn.js` (styles in `src/ui/learn.css`, class
+  prefix `lrn-`) exports `createLearnCard(unitId, ctx)` → `HTMLElement` (the
+  "how it works" card the inspector embeds; re-create on selection or scenario
+  change) and `registerLearningWorkspaces(ctx)` (Tours, Exercises, Glossary
+  workspaces). The shell's inspector embeds the card; `main.js` registers the
+  workspaces after `createUI`.

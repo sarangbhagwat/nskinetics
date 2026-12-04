@@ -1,0 +1,82 @@
+/* Design tokens of the digital twin. Layout idea: a full-bleed 3D plant with
+   instrument-panel chrome around it (top bar, one side panel, one inspector).
+   The complete light palette lives in the bare :root block; the dark palette
+   redefines the same names. Style everything through these tokens. */
+:root {
+  color-scheme: light;
+  --bg: #e7ecef;
+  --surface: #ffffff;
+  --surface-2: #f1f4f6;
+  --border: #cbd4da;
+  --text: #16212b;
+  --muted: #566573;
+  --accent: #0a6a8c;
+  --accent-contrast: #ffffff;
+  --good: #1c7f47;
+  --warn: #a86200;
+  --bad: #b93a2c;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
+  --radius: 6px;
+  --shadow: 0 1px 2px rgba(16, 28, 38, 0.10), 0 6px 20px rgba(16, 28, 38, 0.10);
+  /* series palette (Okabe–Ito based, colour-blind safe; never the only cue) */
+  --c-glucose: #b97700;
+  --c-ethanol: #0067a8;
+  --c-isobutanol: #c2410c;
+  --c-cells: #00815f;
+  --c-acetate: #8a7a00;
+  --c-water: #2f8fc4;
+  --c-oxygen: #7a5ea8;
+  --c-solids: #7d6238;
+  --c-gas: #6f7b85;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0e141a;
+    --surface: #161f28;
+    --surface-2: #1d2833;
+    --border: #2d3c49;
+    --text: #e2e9ef;
+    --muted: #93a2af;
+    --accent: #52b9da;
+    --accent-contrast: #05212b;
+    --good: #4fc383;
+    --warn: #e2a33c;
+    --bad: #f07563;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 8px 24px rgba(0, 0, 0, 0.45);
+    --c-glucose: #f0b13a;
+    --c-ethanol: #5fb3ec;
+    --c-isobutanol: #ff8a55;
+    --c-cells: #3fd0a4;
+    --c-acetate: #e3d34a;
+    --c-water: #7cc8f0;
+    --c-oxygen: #b79df0;
+    --c-solids: #c9a56d;
+    --c-gas: #a9b4bd;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e141a;
+  --surface: #161f28;
+  --surface-2: #1d2833;
+  --border: #2d3c49;
+  --text: #e2e9ef;
+  --muted: #93a2af;
+  --accent: #52b9da;
+  --accent-contrast: #05212b;
+  --good: #4fc383;
+  --warn: #e2a33c;
+  --bad: #f07563;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --c-glucose: #f0b13a;
+  --c-ethanol: #5fb3ec;
+  --c-isobutanol: #ff8a55;
+  --c-cells: #3fd0a4;
+  --c-acetate: #e3d34a;
+  --c-water: #7cc8f0;
+  --c-oxygen: #b79df0;
+  --c-solids: #c9a56d;
+  --c-gas: #a9b4bd;
+}

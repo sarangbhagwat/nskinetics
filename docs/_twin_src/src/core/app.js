@@ -1,7 +1,7 @@
 // Shared application context: event bus, observable state and data access.
 // Every module (scene, UI, labs) talks to the others ONLY through this file's
 // exports and the APIs documented in docs/_twin_src/README.md.
-import plantData from '../../data/plant_data.json';
+import plantData from '../../data/plant_data.json' with { type: 'json' };
 
 // ---------------------------------------------------------------- event bus
 const listeners = new Map();
