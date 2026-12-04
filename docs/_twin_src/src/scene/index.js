@@ -574,22 +574,42 @@ export async function createScene(container, ctx) {
   const lastInfo = { drawCalls: 0, triangles: 0 };
   const flowRunning = () => !!state.flowAnimation && !state.reducedMotion && !document.hidden && (pipes.hasFlow || plant.animated.length > 0);
 
-  let envTimer = 0, shadowHold = false;
+  // A new environment map is filtered on the GPU: a few milliseconds on a graphics card, about a second in a
+  // software renderer, and a frame drawn meanwhile would wait for it with the page frozen. So the first
+  // frame waits for its reflections; later (a theme the scene has not shown yet) the frame with the new
+  // colours comes first, the map is made in a task of its own, and the frame that shows it is drawn
+  // when a fence says the GPU is done with it.
+  let envTimer = 0;
+  function buildEnvMapSoon() {
+    envTimer = setTimeout(() => {
+      envTimer = 0;
+      if (disposed || contextLost || !env.envMapDue) return;
+      env.buildEnvMap();
+      const gl = renderer.getContext();
+      const fence = gl.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (!fence) { invalidate(); return; }
+      gl.flush();
+      const giveUp = performance.now() + 5000;
+      const poll = () => {
+        envTimer = 0;
+        if (disposed) return;
+        const waiting = !contextLost && gl.clientWaitSync(fence, 0, 0) === gl.TIMEOUT_EXPIRED;
+        if (waiting && performance.now() < giveUp) { envTimer = setTimeout(poll, 50); return; }
+        gl.deleteSync(fence);
+        invalidate();
+      };
+      envTimer = setTimeout(poll, 50);
+    }, 0);
+  }
+
   function render(now) {
     if (env.envMapDue) {
-      // The first frame waits for its reflections. Later (a theme the scene has not shown yet) the frame with
-      // the new colours comes first and the map follows in a task of its own: two short waits instead of a long one.
       if (!lastRender && !lastInfo.drawCalls) env.buildEnvMap();
-      else if (!envTimer) envTimer = setTimeout(() => { envTimer = 0; if (disposed || !env.envMapDue) return; env.buildEnvMap(); invalidate(); }, 0);
+      else if (!envTimer) buildEnvMapSoon();
     }
     env.update(rig.camera, rig.controls.target);
     pipes.update(time, rig.camera, height, !!state.flowAnimation);
-    // New shadows are drawn with the frame that needs them, except after a theme change: there the frame
-    // with the new colours (and its new shader programs) comes first and the shadows one frame later.
-    let more = false;
-    if (env.shadowDirty) {
-      if (shadowHold) { shadowHold = false; more = true; } else { renderer.shadowMap.needsUpdate = true; env.shadowDirty = false; }
-    }
+    if (env.shadowDirty) { renderer.shadowMap.needsUpdate = true; env.shadowDirty = false; }
     renderer.info.reset();
     const r0 = performance.now();
     renderer.render(scene, rig.camera);
@@ -604,7 +624,7 @@ export async function createScene(container, ctx) {
     }
     if (lastRender) { const f = 1000 / Math.max(1, now - lastRender); fps += (f - fps) * (fps ? 0.1 : 1); }
     lastRender = now;
-    dirty = more;
+    dirty = false;
   }
 
   // What a frame costs the page: the time from a frame that drew to the next
@@ -748,7 +768,6 @@ export async function createScene(container, ctx) {
     outliner.setTheme(palette);
     labels.setTheme(name);
     restyle();
-    shadowHold = true;
     invalidateAll();
     // the pipe colours of pipeLegend() are those of the new theme from here on
     bus.emit('scene:theme-applied', { theme: name });

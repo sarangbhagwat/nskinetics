@@ -434,12 +434,12 @@ export class Environment {
     this.shadowDirty = true;
   }
 
-  /** Image-based light from the sky gradient itself, so metals have something to reflect. */
   /**
-   * Reflections of the sky of the present theme. A map made earlier is used
-   * at once; a new one is expensive to make (it is filtered on the GPU), so
-   * the scene makes it with buildEnvMap() in a task of its own, after the
-   * frame that shows the new colours: `envMapDue` says that it is wanted.
+   * Image-based light from the sky gradient of the present theme, so metals
+   * have something to reflect. A map made earlier is used at once. A new one
+   * is filtered on the GPU (about a second in a software renderer), so the
+   * scene makes it with buildEnvMap() in a task of its own, after the frame
+   * that shows the new colours: `envMapDue` says that it is wanted.
    */
   useEnvMap() {
     const made = this.envMaps.get(this.palette);
@@ -458,8 +458,7 @@ export class Environment {
       dome.scale.setScalar(50);
       s.add(dome);
       const old = this.envMaps.get(this.palette);
-      // a smooth sky needs no more than a 64 px cube; a quarter of the default side is a sixteenth of the work
-      const target = this.pmrem.fromScene(s, 0.03, 1, 200, { size: 64 });
+      const target = this.pmrem.fromScene(s, 0.03, 1, 200);
       this.envMaps.set(this.palette, target);
       dome.material.dispose();
       this.scene.environment = target.texture;
