@@ -56,7 +56,7 @@ export function createMTView(host, lab) {
   const resetBtn = button('Reset to plant', { cls: 'dl-btn--small', onclick: () => { S.edits = {}; S.stepLimit = null; buildSliders(); update(); } });
   const designCard = h('section', { class: 'dl-card dl-o3', 'aria-labelledby': 'dl-dz-h' },
     h('div', { class: 'dl-card__head' }, h('h3', { id: 'dl-dz-h', class: 'dl-h3', text: 'Design it yourself' }), resetBtn),
-    h('p', { class: 'dl-small', text: 'Move one specification and the lab re-solves the column the way BioSTEAM does: minimum reflux, operating lines, stage stepping and feed stage. Duties and size are estimates scaled from the plant’s own numbers.' }),
+    h('p', { class: 'dl-small', text: 'Move one specification and the lab re-solves the column with BioSTEAM’s method (the lab computes it, BioSTEAM is not re-run): minimum reflux, operating lines, stage stepping and feed stage. Actual trays, height, duties and diameter are estimates scaled from the plant’s own numbers.' }),
     sliders, designMsg);
 
   const nHost = h('div', { class: 'dl-mini' });
@@ -250,7 +250,7 @@ export function createMTView(host, lab) {
     const pE = pc.calibration.E;
     const rows = [
       ['Theoretical stages N', String(e.theoretical_stages), d.N ?? DASH, `BioSTEAM’s count: ${e.theoretical_stages - 1} equilibrium steps + 1`],
-      ['Actual trays', String(e.actual_stages), est?.Nactual ?? DASH, `from N by BioSTEAM’s rule, efficiency ${Math.round(pE * 100)} % (N/actual ${Math.round(e.stage_efficiency * 100)} %)`],
+      ['Actual trays', String(e.actual_stages), est?.Nactual != null ? `≈ ${est.Nactual} (±1, estimate)` : DASH, `from N by BioSTEAM’s rule, efficiency ${Math.round(pE * 100)} % (N/actual ${Math.round(e.stage_efficiency * 100)} %)${ed ? '. Yours uses the plant’s efficiency: BioSTEAM recomputes it per section (O’Connell) from liquid viscosities the data do not carry, so it can differ by one tray' : ''}`],
       ['Feed stage (from top)', String(e.theoretical_feed_stage), d.feed?.fromTop ?? DASH, 'on N’s count'],
       ['Reflux ratio R', gsig(mt.R), gsig(d.R)],
       ['Rmin used (BioSTEAM)', gsig(mt.Rmin), gsig(d.Rmin), pc.floorActive ? 'enforced floor' : 'q-line intersection'],
@@ -265,7 +265,7 @@ export function createMTView(host, lab) {
       ['Condenser duty', MW(Math.abs(e.condenser_duty)), est?.Qc != null ? MW(Math.abs(est.Qc)) : DASH, pc.partial ? 'partial condenser' : 'total condenser'],
       ['Reboiler duty', MW(e.reboiler_duty), est?.Qr != null ? MW(est.Qr) : est?.reboilerNone ? 'none possible' : DASH, est?.reboilerNone ? `the energy balance asks for ${MW(est.Qr_balance)}: the feed brings more vapour than the column can use, so these specs fail with this feed` : null],
       ['Diameter', units(e.diameter, 'm'), units(est?.diameter, 'm')],
-      ['Height', units(e.height, 'm'), units(est?.height, 'm')],
+      ['Height', units(e.height, 'm'), est?.height != null ? `≈ ${units(est.height, 'm')} (±1 tray, estimate)` : DASH, ed ? `from the estimated tray count; one tray adds ${units(pc.calibration.TS, 'm')}` : null],
     ];
     const head = h('tr', {}, h('th', { scope: 'col', text: '' }), h('th', { scope: 'col', text: 'Plant' }), ed ? h('th', { scope: 'col', text: 'Your design' }) : null);
     const body = rows.map(([k, p, y, n]) => h('tr', {},
@@ -275,7 +275,7 @@ export function createMTView(host, lab) {
     readout.replaceChildren(
       h('table', { class: 'dl-table dl-table--readout' }, h('thead', {}, head), h('tbody', {}, body)),
       h('p', { class: 'dl-small dl-muted', text: ed
-        ? 'Your design: stages, Rmin and feed stage are re-solved exactly as BioSTEAM would; duties, flows and size are estimates scaled from the plant (constant molar overflow, the plant’s latent heat per kmol condensed and its enthalpy balance).'
+        ? 'Your design is computed by the lab, not by BioSTEAM. Theoretical stages, Rmin, R and feed stage follow BioSTEAM’s McCabe–Thiele method (checked against live BioSTEAM runs at changed reflux: identical). Actual trays and height (±1 tray), duties, flows and diameter are estimates scaled from the plant (its tray efficiency, constant molar overflow, its latent heat per kmol condensed and its enthalpy balance).'
         : `Mole fractions of ${LK} on the ${pc.LHK.join('+')} basis; mass fractions after the dot. Plant values as exported by BioSTEAM for scenario ${S.sid}.` }),
       h('p', { class: 'dl-small dl-muted', text: COUNTING }));
   }
@@ -414,7 +414,7 @@ export function createMTView(host, lab) {
     if (isEdited()) {
       const changed = Object.keys(S.edits).map((k) => ({ k: 'R/Rmin', R: 'R', y_top: 'x_D', x_bot: 'x_B', q: 'q', zf: 'z_F' }[k])).join(', ');
       designMsg.appendChild(h('p', { class: 'dl-small' }, `Changed: ${changed}. `, d.status === STATUS.OK || d.status === STATUS.NOT_TEXTBOOK
-        ? `${d.N} theoretical stages (plant ${S.pc.extra.theoretical_stages}), reboiler ${S.cur.est?.Qr_MW != null ? `${sig(S.cur.est.Qr_MW, 3)} MW` : DASH} (plant ${sig(S.pc.extra.reboiler_duty / 3.6e6, 3)} MW, estimate).${S.cur.est?.reboilerNone ? ' But the feed is so hot that the energy balance asks for a negative reboiler duty: it brings more vapour than the stripping section can carry, so these specs cannot be met with this feed (lower q is a hotter feed; q < 0 is superheated vapour).' : ''}`
+        ? `${d.N} theoretical stages (plant ${S.pc.extra.theoretical_stages}), about ${S.cur.est?.Nactual ?? DASH} actual trays (plant ${S.pc.extra.actual_stages}, estimate ±1), reboiler ${S.cur.est?.Qr_MW != null ? `${sig(S.cur.est.Qr_MW, 3)} MW` : DASH} (plant ${sig(S.pc.extra.reboiler_duty / 3.6e6, 3)} MW, estimate).${S.cur.est?.reboilerNone ? ' But the feed is so hot that the energy balance asks for a negative reboiler duty: it brings more vapour than the stripping section can carry, so these specs cannot be met with this feed (lower q is a hotter feed; q < 0 is superheated vapour).' : ''}`
         : 'No feasible column: see the message under the diagram.'));
     }
     resetBtn.disabled = !isEdited();

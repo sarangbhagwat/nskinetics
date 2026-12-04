@@ -504,7 +504,7 @@ function cutShellMesh(sh, env) {
  * Turn a filled Builder into the THREE.Group of the equipment contract
  * (README section 3).
  */
-export function assemble(b, kind) {
+export function assemble(b, kind, opts = {}) {
   const env = b.env;
   const group = new THREE.Group();
   const content = new THREE.Group();
@@ -546,6 +546,10 @@ export function assemble(b, kind) {
     bounds.union(child.geometry.boundingBox.clone().applyMatrix4(child.matrix));
   }
   if (bounds.isEmpty()) bounds.set(new THREE.Vector3(-0.5, 0, -0.5), new THREE.Vector3(0.5, 1, 0.5));
+  // a low-detail model takes the envelope of its high-detail twin, so that the
+  // footprint, the ports and the anchors are the same at every level of detail
+  if (opts.bounds) bounds.copy(opts.bounds);
+  eq.bounds = bounds;
   const offset = new THREE.Vector3(-(bounds.min.x + bounds.max.x) / 2, -Math.min(0, bounds.min.y), -(bounds.min.z + bounds.max.z) / 2);
   content.position.copy(offset);
   const w = bounds.max.x - bounds.min.x, d = bounds.max.z - bounds.min.z;

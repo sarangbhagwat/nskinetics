@@ -23,9 +23,9 @@ const fmtM = (v) => (!isNum(v) ? '—' : Math.abs(v) < 5e-7 ? '0' : Math.abs(v) 
 /** Indicator definitions: value getter returns the displayed number. */
 export const INDICATORS = [
   { id: 'MPSP_e', label: 'MPSP, ethanol', units: '$/kg', spec: '0.3f', better: 'down', get: (t) => t.MPSP?.ethanol,
-    def: 'Selling price of ethanol that makes the IRR exactly 15 %, other products at market price.' },
+    def: 'Selling price of ethanol, per kg of ethanol contained in the denatured product, that makes the IRR exactly 15 %, other products at market price.' },
   { id: 'MPSP_i', label: 'MPSP, isobutanol', units: '$/kg', spec: '0.3f', better: 'down', get: (t) => t.MPSP?.isobutanol,
-    def: 'Same for isobutanol, with ethanol at its market price.' },
+    def: 'Same for isobutanol (per kg of isobutanol contained), with ethanol at its market price.' },
   { id: 'MESP', label: 'MESP', units: '$/GGE', spec: '0.2f', better: 'down', get: (t) => t.MESP_per_GGE,
     def: 'Ethanol MPSP per gallon of gasoline equivalent: same energy as a gallon of gasoline.' },
   { id: 'IRR', label: 'IRR', units: '%', spec: '1f', better: 'up', get: (t) => (isNum(t.IRR) ? t.IRR * 100 : null),
@@ -126,11 +126,11 @@ export function mountEconomics(el, ctx, ui) {
       items.push(['Operating cost split', `Materials ${pct(mat / aoc, 0)}, utilities ${pct(util / aoc, 0)} (bought natural gas and ash disposal), fixed costs ${pct(fixed / aoc, 0)}. Process steam comes from the on-site boiler, power from its turbogenerator and cooling from the cooling tower and chiller, so they cost only the natural gas they burn.${steamNote}`]);
     }
     if (coRevenue && aoc) items.push(['Co-products pay part of the bill', `${coproducts.map((c) => c.item).join(' and ')} earn ${num(M(coRevenue), '1f')} M$/y, offsetting ${pct(coRevenue / aoc, 0)} of the operating cost.`]);
-    if (kgAlcohol > 0 && aoc) items.push(['Cost per kg of alcohol', `Operating cost ÷ alcohol output = ${num(aoc / kgAlcohol, '0.3f')} $/kg before co-product credits, ${num((aoc - coRevenue) / kgAlcohol, '0.3f')} $/kg after them.`]);
+    if (kgAlcohol > 0 && aoc) items.push(['Cost per kg of alcohol', `Operating cost ÷ alcohol contained in the products = ${num(aoc / kgAlcohol, '0.3f')} $/kg before co-product credits, ${num((aoc - coRevenue) / kgAlcohol, '0.3f')} $/kg after them.`]);
     if (biggestArea && t.installed_equipment_cost) items.push(['Capital', `${num(M(t.TCI), '0f')} M$ of capital must earn 15 % per year. ${areaName} is the most expensive area (${pct(biggestArea.installed_cost / t.installed_equipment_cost, 0)} of installed equipment).${capitalPerYear ? ` Depreciation alone is ${num(M(capitalPerYear), '1f')} M$/y.` : ''}`]);
     if (isNum(t.MPSP?.ethanol) && t.prices?.ethanol) {
       const gap = t.prices.ethanol - t.MPSP.ethanol;
-      items.push(['Market vs. minimum price', `Ethanol sells at ${num(t.prices.ethanol, '0.3f')} $/kg; the plant needs ${num(t.MPSP.ethanol, '0.3f')} $/kg to earn 15 %. ${gap > 0 ? `The ${num(gap, '0.3f')} $/kg margin is why the IRR (${pct(t.IRR, 1)}) beats the hurdle.` : `It falls ${num(-gap, '0.3f')} $/kg short, so the IRR (${pct(t.IRR, 1)}) misses the hurdle.`}`]);
+      items.push(['Market vs. minimum price', `Ethanol sells at ${num(t.prices.ethanol, '0.3f')} $/kg of ethanol contained; the plant needs ${num(t.MPSP.ethanol, '0.3f')} $/kg (same basis) to earn 15 %. ${gap > 0 ? `The ${num(gap, '0.3f')} $/kg margin is why the IRR (${pct(t.IRR, 1)}) beats the hurdle.` : `It falls ${num(-gap, '0.3f')} $/kg short, so the IRR (${pct(t.IRR, 1)}) misses the hurdle.`}`]);
     }
     return h('ul', { class: 'tw-story' }, ...items.map(([title, text]) => h('li', {}, h('strong', { text: title }), h('span', { text }))));
   }

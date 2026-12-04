@@ -249,10 +249,11 @@ export function plantMetrics(raw, scId) {
   const prod = tea.production ?? {};
   const etoh = prod.ethanol ?? 0;
   const ibo = prod.isobutanol ?? 0;
-  const alcohol = etoh + ibo;
-  // pure alcohol in the product streams (the ethanol product is denatured)
+  const alcoholProduct = etoh + ibo; // product streams, kg/h (the ethanol product is denatured)
+  // pure alcohol in the product streams: the ONE basis of every "per kg of alcohol" ratio
   const pureEtOH = st('ethanol')?.comp?.Ethanol ?? null;
   const pureIBO = st('isobutanol')?.comp?.Isobutanol ?? null;
+  const alcohol = (pureEtOH ?? etoh) + (pureIBO ?? ibo); // kg/h of ethanol + isobutanol contained
 
   const waterIn = boundary.filter((s) => {
     const x = st(s.id);
@@ -271,7 +272,8 @@ export function plantMetrics(raw, scId) {
   return {
     feeds, products, feedstock, waterIn,
     production: prod,
-    alcohol,
+    alcohol, // kg/h of alcohol CONTAINED in the products: basis of every *PerAlcohol ratio
+    alcoholProduct, // kg/h of the product streams (denatured ethanol + isobutanol product)
     pureEthanol: pureEtOH,
     pureIsobutanol: pureIBO,
     ethanolPerFeed: feedRate ? (pureEtOH ?? etoh) / feedRate : null,
@@ -386,10 +388,10 @@ export const KPIS = [
     def: 'Isobutanol product leaving storage, kilotonnes per year. Zero for the ethanol-only strain.' },
   { id: 'mpsp_etoh', label: 'MPSP ethanol', group: 'Price', units: '$/kg', spec: '0.3f', better: 'down',
     get: (sc) => tea(sc).MPSP?.ethanol,
-    def: 'Minimum product selling price of ethanol: the price that gives a 15 % IRR with every other product at its market price.' },
+    def: 'Minimum product selling price of ethanol, per kg of ethanol contained in the (denatured) product: the price that gives a 15 % IRR with every other product at its market price.' },
   { id: 'mpsp_ibo', label: 'MPSP isobutanol', group: 'Price', units: '$/kg', spec: '0.3f', better: 'down',
     get: (sc) => tea(sc).MPSP?.isobutanol,
-    def: 'Minimum selling price of isobutanol at a 15 % IRR, with ethanol at its market price. Empty when the plant makes no isobutanol.' },
+    def: 'Minimum selling price of isobutanol, per kg of isobutanol contained in the product, at a 15 % IRR with ethanol at its market price. Empty when the plant makes no isobutanol.' },
   { id: 'mesp', label: 'MESP', group: 'Price', units: '$/GGE', spec: '0.2f', better: 'down',
     get: (sc) => tea(sc).MESP_per_GGE,
     def: 'Minimum ethanol selling price per gallon of gasoline equivalent (same energy as one gallon of gasoline).' },
@@ -644,4 +646,27 @@ export function priceBasis(raw, scId, streamId) {
   const name = chem ? chem.toLowerCase() : 'the main chemical';
   return { stream: st.price, market, chem, purity, sameBasis: false,
     text: `${p3(st.price)} $/kg of product (= ${p3(market)} $/kg of ${name} contained)` };
+}
+
+// ------------------------------------------------------------ composition
+/** Pseudo-component: no true molecular weight (BioSTEAM gives such solids MW = 1). */
+export const isPseudo = (c) => !!c && isNum(c.MW) && c.MW <= 1.5;
+
+/**
+ * Composition rows of a stream: mass flow, wt % and mol %. Mole fractions are
+ * over the true molecules only; pseudo-components (isPseudo) get mol: null.
+ * @returns {{rows: Array<{id, name, formula, group, kg, wt, mol, pseudo}>, pseudo: string[]}}
+ */
+export function compositionRows(chemicals, ss) {
+  const chem = new Map(chemicals.map((c) => [c.id, c]));
+  const entries = Object.entries(ss?.comp ?? {});
+  const kmol = (id, f) => { const c = chem.get(id); return c?.MW && !isPseudo(c) ? f / c.MW : null; };
+  const molTotal = sum(entries.map(([id, f]) => kmol(id, f)));
+  const rows = entries.map(([id, f]) => {
+    const c = chem.get(id);
+    const m = kmol(id, f);
+    return { id, name: c?.name ?? id, formula: c?.formula ?? '', group: c?.group, kg: f, wt: ss.F_mass ? f / ss.F_mass : null,
+      mol: m != null && molTotal > 0 ? m / molTotal : null, pseudo: isPseudo(c), conc: ss.F_vol ? f / ss.F_vol : null };
+  });
+  return { rows, pseudo: rows.filter((r) => r.pseudo).map((r) => r.name) };
 }

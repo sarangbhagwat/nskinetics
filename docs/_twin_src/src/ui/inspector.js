@@ -10,7 +10,7 @@
 import { h, icon, iconButton } from './dom.js';
 import { section, kv, pill, tag, sortableTable, deltaEl } from './widgets.js';
 import { num, qty, pct, delta, toSI, conv, money, agentName, streamName, PHASE_LABEL, ROLE_LABEL, DASH } from './format.js';
-import { unitBalance, unitEnergy, energySummaryRows, plantMetrics, areaSummary, extraRows, closureTone, priceBasis } from './metrics.js';
+import { unitBalance, unitEnergy, energySummaryRows, plantMetrics, areaSummary, extraRows, closureTone, priceBasis, compositionRows } from './metrics.js';
 import { lineChart, barChart, compositionBar, chemColor } from './charts.js';
 import { getUnitInfo, unitNoteTexts, noteApplies } from '../content/units.js';
 import { renderText } from '../content/placeholders.js';
@@ -408,7 +408,7 @@ export function createInspector(el, ctx, ui, { close }) {
     const MW = (x) => `${num(conv(x, 'MW'), 'sig3')} MW`;
     const parts = [`Gross, before heat integration: ${MW(H.gross)} in total = ${MW(H.utility)} of heating utilities on the process units (facilities excluded)`];
     for (const l of H.liveSteam) parts.push(` + ${MW(l.duty)} of purchased live steam (${data.stream(l.id)?.name ?? l.id}) injected into ${l.unit}, counted as the heat it gives the mash (its enthalpy minus that of its condensate at ${num(l.Tout - 273.15, '0f')} °C)`);
-    let t = `${parts.join('')}, per kg of alcohol product.`;
+    let t = `${parts.join('')}, per kg of alcohol contained in the products.`;
     for (const d of H.doubleBooked) {
       const u = data.unit(d.unit);
       t += ` ${d.unit} (${u?.name ?? ''}) books ${MW(d.booked)} of heating twice; it is counted once here (${MW(d.counted)}).`;
@@ -574,12 +574,7 @@ export function createInspector(el, ctx, ui, { close }) {
     ]), { id: 'conditions' }));
 
     // composition
-    const chem = new Map(data.chemicals.map((c) => [c.id, c]));
-    const rows = Object.entries(ss.comp ?? {}).map(([cid, f]) => {
-      const c = chem.get(cid);
-      const mol = c?.MW ? f / c.MW : null;
-      return { id: cid, name: c?.name ?? cid, formula: c?.formula ?? '', group: c?.group, kg: f, wt: ss.F_mass ? f / ss.F_mass : null, mol: mol != null && ss.F_mol ? mol / ss.F_mol : null, conc: ss.F_vol ? f / ss.F_vol : null };
-    });
+    const { rows, pseudo } = compositionRows(data.chemicals, ss);
     if (rows.length) {
       const barHost = h('div');
       compositionBar(barHost, { parts: rows.map((r) => ({ id: r.id, label: r.name, value: r.kg, color: chemColor(r.id, r.group) })), legend: 5, height: 14 });
@@ -587,9 +582,11 @@ export function createInspector(el, ctx, ui, { close }) {
         { key: 'name', label: 'Component', header: true, get: (r) => r.name, render: (r) => h('span', { class: 'tw-chemcell', title: r.formula ? `${r.name}, ${r.formula}` : r.name }, h('span', { class: 'tw-chemcell__dot', style: { '--sw': chemColor(r.id, r.group) } }), h('span', { text: r.name })) },
         { key: 'kg', label: 'Flow', units: 'kg/h', num: true, get: (r) => r.kg, render: (r) => num(r.kg) },
         { key: 'wt', label: 'Mass', units: 'wt %', num: true, get: (r) => r.wt, render: (r) => (r.wt == null ? DASH : num(r.wt * 100, r.wt < 0.001 ? 'sig2' : '2f')) },
-        { key: 'mol', label: 'Mole', units: 'mol %', num: true, get: (r) => r.mol, render: (r) => (r.mol == null ? DASH : num(r.mol * 100, r.mol < 0.001 ? 'sig2' : '2f')) },
+        { key: 'mol', label: 'Mole', units: 'mol %', num: true, get: (r) => r.mol,
+          render: (r) => (r.pseudo ? h('span', { class: 'tw-muted', title: 'Pseudo-component without a true molecular weight: no mole fraction', text: 'n/a †' }) : r.mol == null ? DASH : num(r.mol * 100, r.mol < 0.001 ? 'sig2' : '2f')) },
       ], { rows, sortKey: 'kg', sortDir: -1, dense: true, caption: 'Composition' });
       wrap.appendChild(section(`Composition (${rows.length} components)`, h('div', {}, barHost, t.el,
+        pseudo.length ? h('p', { class: 'tw-note', text: `† ${pseudo.join(', ')}: pseudo-component${pseudo.length > 1 ? 's' : ''} with no true molecular weight (BioSTEAM gives ${pseudo.length > 1 ? 'them' : 'it'} MW = 1), left out of the mole fractions; mol % is over the true molecules only.` }) : null,
         h('p', { class: 'tw-note', text: 'Flows below 10⁻⁶ kg/h are not exported. Click a column heading to sort.' })), { id: 'composition' }));
     }
 
@@ -626,10 +623,13 @@ export function createInspector(el, ctx, ui, { close }) {
       scenarioLine()));
     const r = s.rec;
     wrap.appendChild(section('Cost and utilities of the area', kv([
-      ['Installed cost', qty(conv(s.installed, 'M$'), 'M$', 'sig3')],
+      ['Installed cost', qty(conv(s.installed, 'M$'), 'M$', 'sig3'), s.groups.length ? 'All of the area\'s equipment, including the cost groups listed below.' : 'Installed equipment cost of the area\'s units.'],
+      ...s.groups.map((g) => [`of which ${g.group}`, qty(conv(g.installed, 'M$'), 'M$', 'sig3'), `BioSTEAM books this share of the area's equipment in a separate "${g.group}" cost group; it belongs to this area's units and is included above.`]),
       s.share != null ? ['Share of plant', pct(s.share, 1), 'Of the installed equipment cost of the plant.'] : null,
-      r ? ['Heating duty', qty(conv(r.heating_duty, 'MW'), 'MW', 'sig3'), 'Heating utility duty of the area\'s units (tea.by_area).'] : null,
-      r ? ['Cooling duty', qty(conv(r.cooling_duty, 'MW'), 'MW', 'sig3'), 'Cooling utility duty of the area\'s units.'] : null,
+      s.util ? [s.util.heating < 0 ? 'Heating utility saved' : 'Heating utilities used', qty(conv(Math.abs(s.util.heating), 'MW'), 'MW', 'sig3'),
+        `Heating utility duty of the area's process units${s.util.corrected.length ? `, with the duties BioSTEAM books twice (${s.util.corrected.join(', ')}) counted once` : ''}. Utility facilities supply heat and show 0 here.`] : null,
+      s.util ? [s.util.cooling < 0 ? 'Cooling utility saved' : 'Cooling utilities used', qty(conv(Math.abs(s.util.cooling), 'MW'), 'MW', 'sig3'),
+        `Cooling utility duty of the area's process units${s.util.corrected.length ? ', double-booked duties counted once' : ''}.`] : null,
       r ? ['Electricity', qty(r.power, 'kW')] : null,
       r ? ['Operating cost', qty(conv(r.material_cost, 'M$'), 'M$/y', 'sig3'), 'Priced feeds and stream utilities of the area, per year.'] : null,
     ]), { id: 'area-cost' }));
@@ -681,14 +681,15 @@ export function createInspector(el, ctx, ui, { close }) {
         m.ethanolPerFeed ? ['Ethanol yield', qty(m.ethanolPerFeed, `kg/kg ${fsName}`, '0.3f'), `kg of pure ethanol in the product per kg of ${fsName} fed.`] : null,
         m.isobutanolPerFeed ? ['Isobutanol yield', qty(m.isobutanolPerFeed, `kg/kg ${fsName}`, '0.3f'), `kg of pure isobutanol in the product per kg of ${fsName} fed.`] : null,
         m.alcoholPerFeed ? ['Alcohols, total', qty(m.alcoholPerFeed, `kg/kg ${fsName}`, '0.3f')] : null,
-        m.waterPerAlcohol != null ? ['Water intake', qty(m.waterPerAlcohol, 'kg/kg alcohol', 'sig3'), 'Pure-water inlets crossing the plant boundary (recycle the process water center supplies excluded), per kg of alcohol product.'] : null,
+        m.waterPerAlcohol != null ? ['Water intake', qty(m.waterPerAlcohol, 'kg/kg alcohol', 'sig3'), `Pure-water inlets crossing the plant boundary (recycle the process water center supplies excluded), per kg of alcohol contained in the products (${num(m.alcohol)} kg/h of ethanol + isobutanol; the denatured product stream is ${num(m.alcoholProduct)} kg/h).`] : null,
         m.heatingPerAlcohol != null ? ['Process heating, gross', qty(m.heatingPerAlcohol, 'MJ/kg alcohol', 'sig3'), heatingTip(m)] : null,
         m.heatingNetPerAlcohol != null && m.heat.hxnSaved > 0 ? ['Process heating, after heat integration', qty(m.heatingNetPerAlcohol, 'MJ/kg alcohol', 'sig3'),
           `Gross process heating minus the ${num(conv(m.heat.hxnSaved, 'MW'), 'sig3')} MW the heat exchanger network recovers from hot streams.`] : null,
-        m.electricityPerAlcohol != null ? ['Electricity use', qty(m.electricityPerAlcohol, 'kWh/kg alcohol', 'sig3'), `Electricity consumed (${num(m.electricityConsumed)} kW) per kg of alcohol product.`] : null,
-        m.methanePerAlcohol != null ? ['Natural gas', qty(m.methanePerAlcohol, 'kg/kg alcohol', 'sig3'), 'Methane bought (boiler, dryer, oxidizer) per kg of alcohol product.'] : null,
+        m.electricityPerAlcohol != null ? ['Electricity use', qty(m.electricityPerAlcohol, 'kWh/kg alcohol', 'sig3'), `Electricity consumed (${num(m.electricityConsumed)} kW) per kg of alcohol contained in the products.`] : null,
+        m.methanePerAlcohol != null ? ['Natural gas', qty(m.methanePerAlcohol, 'kg/kg alcohol', 'sig3'), 'Methane bought (boiler, dryer, oxidizer) per kg of alcohol contained in the products.'] : null,
         m.feedstockCostShare != null ? ['Feedstock share of AOC', pct(m.feedstockCostShare, 1), `${fs.name} purchases as a share of the annual operating cost.`] : null,
       ]),
+      h('p', { class: 'tw-note', text: `Basis: every "per kg alcohol" ratio divides by the ethanol + isobutanol contained in the products (${num(m.alcohol)} kg/h), the same basis as the yields; the denatured ethanol product stream is heavier (${num(m.alcoholProduct)} kg/h with its gasoline denaturant).` }),
       m.waterIn.length ? section('What counts as water intake', h('ul', { class: 'tw-list' }, ...m.waterIn.map((w) => h('li', {}, streamBtn(w.id), h('span', { class: 'tw-units', text: ` ${num(w.water)} kg/h` })))), { open: false, level: 4 }) : null), { id: 'ratios' }));
 
     const mb = m.massBalance;

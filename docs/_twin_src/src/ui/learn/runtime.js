@@ -209,7 +209,10 @@ function createRuntime(ctx) {
     getState: () => rt.state,
     setState: (patch) => rt.setState(patch),
     emit: (type, payload) => bus.emit(type, payload),
-    toast: (m, k) => rt.toast(m, k),
+    // The tour player states a scenario switch in the stop itself; a toast on
+    // top of that could cover the tour navigation, so it is only used when
+    // the player is not on screen (the tour then runs from the tour bar).
+    toast: (m, k, why) => { if (why === 'stop-scenario' && rt.playerShown && rt.playerShown()) return; rt.toast(m, k); },
     scenarioIds: rt.scenarioIds,
     scenarioLabel: (id) => rt.scenarioLabel(id),
     onProgress: (id, index, count) => progress.recordStop(id, index, count),

@@ -443,7 +443,7 @@ export function mountTours(el, rt) {
           button({ label: `Show scenario ${rt.scenarioShort(v.scenario)}`, small: true }, () => { session.reapply(); }))));
     } else if (switched) {
       const back = session.saved?.scenario;
-      els.notice.append(h('div', { class: 'lrn-note', role: 'note' }, icon('swap'),
+      els.notice.append(h('div', { class: 'lrn-note', role: 'status' }, icon('swap'),
         h('div', null, h('strong', { text: `Scenario changed to ${rt.scenarioLabel(switched)}. ` }),
           back && back !== switched ? `The plant returns to scenario ${rt.scenarioShort(back)} when you leave the tour.` : '')));
     }
@@ -494,6 +494,7 @@ export function mountTours(el, rt) {
   rt.bus.on('state:scenario', () => { if (session.active && !session.isApplying && els) renderStop(); });
   rt.progress.on((what) => { if (!session.active && (what.kind === 'reset' || what.kind === 'tour')) catalogue(); });
 
+  rt.playerShown = () => !!els && els.el.isConnected && root.offsetParent !== null;
   if (session.active) { player(); renderStop({ focus: false }); } else catalogue();
 
   return {

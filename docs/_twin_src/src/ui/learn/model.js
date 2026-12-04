@@ -323,7 +323,7 @@ export function stopDwellMs(view) {
  *
  * host = {
  *   getState() -> {scenario, overlay, selection, cutaway?, compareScenario?, reducedMotion},
- *   setState(patch), emit(type, payload), toast(message, kind?),
+ *   setState(patch), emit(type, payload), toast(message, kind?, why?),
  *   scenarioIds: [id], scenarioLabel(id) -> text,
  *   onProgress?(tourId, index, count),
  *   outletsOf?(unitId) -> [streamId],
@@ -394,7 +394,7 @@ export function createTourSession(host) {
     });
     const switched = actions.find((a) => a.type === 'scenario');
     if (switched && announce) {
-      host.toast(`This stop shows scenario ${host.scenarioLabel(switched.value)}. Your scenario comes back when you leave the tour.`, 'info');
+      host.toast(`This stop shows scenario ${host.scenarioLabel(switched.value)}. Your scenario comes back when you leave the tour.`, 'info', 'stop-scenario');
     }
     host.onProgress?.(tour.id, i, tour.stops.length);
     host.emit('learn:tour-stop', { id: tour.id, index: i, count: tour.stops.length, title: stop.title, scenario: step.scenario });

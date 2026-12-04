@@ -484,7 +484,7 @@ export function createUI(root, ctx) {
       icon(ic, 'tw-welcome__icon'), h('span', { class: 'tw-welcome__cardtitle', text: title }), h('span', { class: 'tw-welcome__cardtext', text: enabled ? text : note }));
     const sc = ctx.data.scenario();
     const body = h('div', { class: 'tw-welcome' },
-      h('p', { class: 'tw-welcome__lead', text: 'A walk-through model of a corn dry-grind biorefinery that turns corn into fuel ethanol, isobutanol, distillers grains (DDGS) and corn oil. Every flow, temperature, size and cost you see comes from a converged BioSTEAM simulation of the plant.' }),
+      h('p', { class: 'tw-welcome__lead', text: 'A walk-through model of a corn dry-grind biorefinery that turns corn into fuel ethanol, isobutanol, distillers grains (DDGS) and corn oil. The plant\'s flows, temperatures, sizes and costs are read from converged BioSTEAM simulations; the labs say when a number is a live model run or an estimate.' }),
       h('p', { text: `You are looking at scenario ${sc.label}. Switch scenarios in the top bar to see how the strain and the feeding strategy change the whole plant.` }),
       h('div', { class: 'tw-welcome__cards' },
         card('tours', 'Take a guided tour', 'Follow the corn from the silo to the product tanks, stop by stop.', () => openWorkspace(tours.id), !!tours, 'Tours are not part of this build.'),

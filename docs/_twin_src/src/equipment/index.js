@@ -18,6 +18,7 @@
 // `Builder` (builder.js); `assemble` turns the result into the contract group.
 import { Builder, assemble, createEnv, bindRegistry } from './builder.js';
 import { guessKind } from './classify.js';
+import { disposeEquipment } from './materials.js';
 import * as vessels from './kinds/vessels.js';
 import * as piping from './kinds/piping.js';
 import * as columns from './kinds/columns.js';
@@ -48,11 +49,11 @@ const KIND_SET = new Set(KINDS);
 /**
  * The kinds whose model has a cutaway (`userData.hasCutaway === true`): the
  * single source of truth for cutaway buttons, tours and labels. Every kind
- * except the chiller and the heat-exchanger network packages, which have
- * nothing instructive inside at this level of detail. The gallery contract
- * check fails if a built unit disagrees with this list.
+ * except pumps, valves, splitters, the chiller and the heat-exchanger
+ * network, which have nothing instructive inside at this level of detail.
+ * The contract checks fail if a built unit disagrees with this list.
  */
-export const CUTAWAY_KINDS = Object.freeze(KINDS.filter((k) => k !== 'chiller' && k !== 'heat_exchanger_network'));
+export const CUTAWAY_KINDS = Object.freeze(KINDS.filter((k) => !['pump', 'valve', 'splitter', 'chiller', 'heat_exchanger_network'].includes(k)));
 const CUTAWAY_SET = new Set(CUTAWAY_KINDS);
 
 /** True if units of this kind (a kind name or a unit record) have a cutaway. */
@@ -93,9 +94,41 @@ export function buildEquipment(unit, unitState, options = {}) {
       ? 'This unit is bypassed in this scenario, so the simulation gives no design for it: it is drawn at a default size.'
       : 'This unit is not in use in this scenario, so the simulation gives no design for it: it is drawn at a default size.');
   }
-  const group = assemble(b, kind);
+  let bounds;
+  if (env.detail === 'low' && options.sameEnvelope !== false) {
+    // the envelope is defined by the high-detail model (see assemble)
+    const ref = buildEquipment(unit, unitState, { ...options, detail: 'high' });
+    bounds = ref.userData.eq.bounds.clone();
+    disposeEquipment(ref);
+  }
+  const group = assemble(b, kind, { bounds });
   bindRegistry(group, env);
   return group;
+}
+
+/**
+ * Measure a unit without keeping its model: builds it (high detail), reads
+ * the contract values and disposes the geometry. Needs no DOM, canvas or
+ * WebGL, so it runs in plain Node (a few milliseconds per unit) and is
+ * deterministic: the same unit record and state always give the same result.
+ * @returns {{kind, footprint: {w, d}, height, ports: {ins, outs}, labelAnchor,
+ *            anchors, hasCutaway, notes, info, designActive}}
+ */
+export function measureEquipment(unit, unitState, options = {}) {
+  const group = buildEquipment(unit, unitState, { ...options, detail: 'high' });
+  const u = group.userData;
+  const out = {
+    kind: u.kind, footprint: { ...u.footprint }, height: u.height,
+    ports: {
+      ins: u.ports.ins.map((p) => ({ ...p, position: p.position.clone(), direction: p.direction.clone() })),
+      outs: u.ports.outs.map((p) => ({ ...p, position: p.position.clone(), direction: p.direction.clone() })),
+    },
+    labelAnchor: u.labelAnchor.clone(),
+    anchors: Object.fromEntries(Object.entries(u.anchors).map(([k, v]) => [k, v.clone()])),
+    hasCutaway: u.hasCutaway, notes: [...u.notes], info: u.info, designActive: u.designActive,
+  };
+  disposeEquipment(group);
+  return out;
 }
 
 export { tintEquipment, setGhost, setEquipmentTheme, disposeEquipment, PALETTE_KEYS, paletteColor, chemicalKey, mixColor } from './materials.js';

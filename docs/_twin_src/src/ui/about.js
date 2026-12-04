@@ -79,7 +79,13 @@ export function mountAbout(el, ctx) {
     ['Feeding-strategy surface', has(raw.feeding_surface) ? 'exported' : 'not exported'],
   ];
   const body = h('div', { class: 'tw-ws__pad tw-about' },
-    h('p', { class: 'tw-ws__lead', text: 'An interactive 3D model of a corn dry-grind biorefinery that makes fuel ethanol and isobutanol, built for chemical engineering courses. Every number comes from a converged BioSTEAM simulation of nskinetics.biorefineries.isobutanol; the fermentation lab re-runs the same kinetic model in your browser.' }),
+    h('p', { class: 'tw-ws__lead', text: 'An interactive 3D model of a corn dry-grind biorefinery that makes fuel ethanol and isobutanol, built for chemical engineering courses. The plant numbers (flows, temperatures, sizes, duties, costs) are read from converged BioSTEAM simulations of nskinetics.biorefineries.isobutanol.' }),
+    section('Where the numbers come from', h('ul', { class: 'tw-list' },
+      h('li', { text: 'Plant, inspector, Explore, Streams, Economics, scenario comparison: read from a converged BioSTEAM simulation of each scenario; the twin only converts units and adds up.' }),
+      h('li', { text: 'Fermentation lab, live runs: a JavaScript port of the NSKinetics kinetic model, run in your browser and tested against the RoadRunner solution of the same model.' }),
+      h('li', { text: 'Fermentation lab, plant-wide results for a changed feeding: read from full flowsheet simulations on a grid of feeding settings, interpolated between grid points; not offered for strain changes.' }),
+      h('li', { text: 'Distillation lab, "your design": sizes and duties are estimates from short-cut methods, labelled as such; the plant\'s own columns are the simulated ones.' }),
+      h('li', { text: 'Some derived figures (counted-once duties, ratios per kg of alcohol, area totals) are computed here from the simulation results; their tooltips say how.' })), { id: 'provenance-sources' }),
     section('Data provenance', h('div', {},
       kv([
         ['Exported', m.generated ?? '—'],

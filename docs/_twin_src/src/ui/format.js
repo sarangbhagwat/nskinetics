@@ -33,11 +33,13 @@ export function num(x, spec = 'auto', filters = [], hours) {
     // convert through formatValue's filters by asking for a raw result
     v = Number(formatValue(x, [...filters, 'raw'], data));
   }
-  if (spec !== 'auto') return formatValue(v, [spec]);
   const a = Math.abs(v);
+  // >= 1,000: whole units, at least 4 and at most 6 significant figures (the
+  // data carry 6): 1,883.73 -> "1,884", never "1,880"; 1,082,488 -> "1,082,490".
+  if (a >= 1e3 && (spec === 'auto' || /^sig\d$/.test(spec))) return formatValue(a >= 1e6 ? Number(v.toPrecision(6)) : v, ['0f']);
+  if (spec !== 'auto') return formatValue(v, [spec]);
   if (a === 0) return '0';
   if (Number.isInteger(v)) return formatValue(v, ['0f']);
-  if (a >= 1e4) return formatValue(v, ['0f']);
   if (a >= 1e-3) return formatValue(v, ['sig3']);
   return sci(v, 2);
 }

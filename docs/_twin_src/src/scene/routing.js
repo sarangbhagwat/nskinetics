@@ -301,7 +301,8 @@ export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08,
 
   // ---- what the pipes must keep clear of
   const space = new Space();
-  for (const [id, g] of geo) space.addBox({ ...rectOf(g), y0: -1, y1: g.h }, id);
+  // low equipment (pumps, tees) keeps the room above its top nozzles: nothing else runs low over it
+  for (const [id, g] of geo) space.addBox({ ...rectOf(g), y0: -1, y1: g.h + (g.h < 2.6 ? 1.0 : 0.25) }, id);
   for (const m of steelMembers(layout, null)) space.addBox(memberBounds(m), null);
   const escapes = new Map();
   for (const u of units) {
@@ -310,7 +311,8 @@ export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08,
   }
 
   const routes = new Map();
-  routes.unresolved = [];          // pipes for which no free run was found: {stream, kind, hits, against}
+  routes.unresolved = [];
+  routes.use = channelUse;          // pipes for which no free run was found: {stream, kind, hits, against}
   const describe = (it) => (it ? (it.seg ? `pipe ${it.id}` : it.unit ? `unit ${it.unit}` : 'steel') : '');
   const use = (id, a, b, tier) => {
     if (!channelUse) return;

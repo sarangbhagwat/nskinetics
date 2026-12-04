@@ -868,6 +868,7 @@ export async function createScene(container, ctx) {
       /** Build problems of equipment plus violations of the plot-plan rules (separation distances, bund, loading). */
       issues: () => [...plant.issues.map((i) => ({ ...i })), ...siteProblems.map((i) => ({ ...i }))],
       unresolved: () => routes.unresolved ?? [],
+      channelUse: () => [...(routes.use ?? [])].map(([id, u]) => ({ id, tiers: u.tiers, spans: u.spans.length })),
       routes: () => [...routes.values()].map((r) => ({ id: r.id, mode: r.mode, points: r.points, terminal: r.terminal })),
       env,
       whenIdle: () => switching,

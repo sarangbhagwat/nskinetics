@@ -17,7 +17,7 @@ import {
   num, qty, pct, signed, delta, toSI, toDelimited, compareValues, money, conv, sci, humanize, DASH,
 } from '../src/ui/format.js';
 import {
-  unitBalance, closureTone, unitEnergy, plantMetrics, processHeating, areaSummary, KPIS, kpiValue, compareGroups,
+  unitBalance, closureTone, unitEnergy, plantMetrics, processHeating, energySummaryRows, areaCosts, areaUtilities, priceBasis, areaSummary, KPIS, kpiValue, compareGroups,
   extraRows, streamTableRows, streamColumns,
 } from '../src/ui/metrics.js';
 import { niceTicks, logTicks, seriesColor, chemColor } from '../src/ui/charts.js';
@@ -29,7 +29,10 @@ const close = (a, b, rel = 1e-9) => assert.ok(Math.abs(a - b) <= rel * Math.max(
 
 // ------------------------------------------------------------- formatting
 test('num: auto format, specs, true minus, missing values', () => {
-  assert.equal(num(1234567), '1,234,567');
+  assert.equal(num(1234567), '1,234,570'); // 6 significant figures at most
+  assert.equal(num(1883.73), '1,884'); // no fake trailing zero
+  assert.equal(num(1044.15, 'sig3'), '1,044');
+  assert.equal(num(56972, 'sig3'), '56,972');
   assert.equal(num(12.3456), '12.3');
   assert.equal(num(0.0123456), '0.0123');
   assert.equal(num(-5.4321), '−5.43');
@@ -39,7 +42,7 @@ test('num: auto format, specs, true minus, missing values', () => {
   assert.equal(num(null), DASH);
   assert.equal(num(NaN), DASH);
   assert.equal(num(0.8602, '0.3f'), '0.860');
-  assert.equal(num(152309000, 'sig3'), '152,000,000');
+  assert.equal(num(152309000, 'sig3'), '152,309,000');
 });
 
 test('num with conversion filters reuses the content formatter', () => {
@@ -224,8 +227,8 @@ test('comparison columns cover every area and give numbers for every scenario', 
   const sumAreas = (id) => areaCols.reduce((s, c) => s + (c.get(raw.scenarios[id]) ?? 0), 0);
   for (const id of ids) {
     const t = raw.scenarios[id].tea;
-    const groupsCost = (t.other_groups ?? []).reduce((s, g) => s + g.installed_cost, 0) / 1e6;
-    close(sumAreas(id) + groupsCost, t.installed_equipment_cost / 1e6, 1e-4);
+    // V2: area columns alone add up to the installed equipment cost
+    close(sumAreas(id), t.installed_equipment_cost / 1e6, 1e-4);
   }
 });
 
@@ -301,6 +304,7 @@ test('unitEnergy: double-booked units lead with the design or counted-once duty'
   close(unitEnergy(raw, 'V406', 'A').headline.duty / 3.6e6, -4.7228, 1e-4);
 });
 
+const PIN = { A: 18.5, B: 26.1, opt_PI_TRY_informed: 22.3 }; // MJ/kg alcohol contained, gross
 test('process heating: jet-cooker steam included, double-booked duty counted once, basis gross', () => {
   const MW = 3.6e6;
   const expect = {};
@@ -317,7 +321,8 @@ test('process heating: jet-cooker steam included, double-booked duty counted onc
     // jet cooker: stream "steam" into E313, condensate leaves with s18
     const steam = sc.streams.steam;
     const live = steam.H - steam.F_mass * 4.18 * (sc.streams.s18.T - 298.15);
-    const alcohol = sc.tea.production.ethanol + sc.tea.production.isobutanol;
+    // V7: one basis, alcohol CONTAINED in the products (ethanol in the denatured product + isobutanol)
+    const alcohol = (sc.streams.ethanol.comp.Ethanol ?? 0) + (sc.streams.isobutanol.comp?.Isobutanol ?? 0);
     expect[id] = (util + live) / alcohol / 1000;
     const h = processHeating(raw, id);
     close(h.steam, live, 1e-9);
@@ -328,8 +333,8 @@ test('process heating: jet-cooker steam included, double-booked duty counted onc
     close(m.heatingNetPerAlcohol, (util + live - sc.units.HXN1001.extra.heating_saved) / alcohol / 1000, 1e-9);
     assert.ok(h.steam / MW > 25 && h.steam / MW < 35, `jet-cooker steam ${h.steam / MW} MW`);
   }
-  // pinned values (MJ/kg alcohol, gross): A 17.6, B 25.5, opt_PI_TRY_informed 21.7
-  close(Number(expect.A.toFixed(1)), 17.6); close(Number(expect.B.toFixed(1)), 25.5); close(Number(expect.opt_PI_TRY_informed.toFixed(1)), 21.7);
+  // pinned values (MJ/kg alcohol contained, gross)
+  close(Number(expect.A.toFixed(1)), PIN.A); close(Number(expect.B.toFixed(1)), PIN.B); close(Number(expect.opt_PI_TRY_informed.toFixed(1)), PIN.opt_PI_TRY_informed);
   // the V406 heating artifact is flagged in B, counted once
   const b = processHeating(raw, 'B').doubleBooked;
   assert.deepEqual(b.map((d) => d.unit), ['V406']);
@@ -354,4 +359,77 @@ test('jargon: PI and TRY expanded where scenario names use them', async () => {
   const named = ids.filter((id) => /\bPI\b/.test(raw.scenarios[id].label));
   assert.ok(named.length >= 2);
   for (const id of named) assert.match(jargonLine(raw.scenarios[id].label), /profitability index/);
+});
+
+// ------------------------------------------------------------ fidelity (V1-V9)
+test('V1: utility facilities never show consumer-sense heat rows', () => {
+  for (const id of ['A', 'opt_PI_TRY_informed']) {
+    for (const u of raw.units.filter((x) => x.facility)) {
+      const rows = energySummaryRows(raw, u.id, id);
+      for (const r of rows) {
+        assert.ok(!/^(Heating|Cooling) duty/.test(r.label), `${id} ${u.id}: "${r.label}"`);
+        assert.ok(r.duty >= 0);
+      }
+    }
+    const lab = (u) => energySummaryRows(raw, u, id).map((r) => r.label);
+    assert.deepEqual(lab('CT901'), ['Cooling water supplied']);
+    assert.ok(lab('BT801').includes('Low-pressure steam produced'));
+    assert.deepEqual(lab('HXN1001'), ['Heating utility saved', 'Cooling utility saved']);
+    assert.ok(lab('CWP901').includes('Chilled water supplied'));
+    const hx = energySummaryRows(raw, 'HXN1001', id);
+    close(hx[0].duty, raw.scenarios[id].units.HXN1001.extra.heating_saved);
+    close(hx[1].duty, raw.scenarios[id].units.HXN1001.extra.cooling_saved);
+    // a process column keeps heating (reboiler) and cooling (condenser)
+    assert.deepEqual(lab('D201'), ['Heating duty', 'Cooling duty']);
+  }
+  const ct = energySummaryRows(raw, 'CT901', 'A')[0];
+  close(ct.duty / 3.6e6, 93.4889, 1e-5);
+});
+
+test('V2: area totals are complete and cover their units', () => {
+  for (const id of ids) {
+    const c = areaCosts(raw, id);
+    const total = raw.scenarios[id].tea.installed_equipment_cost;
+    close(c.areas.reduce((a, r) => a + r.installed, 0) + c.unassigned.reduce((a, g) => a + g.installed_cost, 0), total, 1e-5);
+    assert.equal(c.unassigned.length, 0, `${id}: unassigned cost groups`);
+    for (const r of c.areas) {
+      const area = raw.areas.find((a) => a.id === r.area);
+      for (const u of area.units) {
+        const uc = raw.scenarios[id].units[u]?.installed_cost ?? 0;
+        assert.ok(r.installed >= uc * (1 - 1e-5), // within the data's 6-significant-figure rounding
+          `${id} ${r.area} ${r.installed} < ${u} ${uc}`);
+      }
+    }
+  }
+  const b = areaCosts(raw, 'A').areas.find((r) => r.area === 'boiler');
+  close(b.installed, raw.scenarios.A.units.BT801.installed_cost + raw.scenarios.A.units[raw.areas.find((a) => a.id === 'boiler').units.find((u) => u !== 'BT801')].installed_cost, 1e-4);
+  assert.deepEqual(b.groups.map((g) => g.group), ['turbogenerator']);
+});
+
+test('V3: utilities by area count double-booked duties once', () => {
+  const MW = 3.6e6;
+  const a = areaUtilities(raw, 'A').find((r) => r.area === 'fermentation');
+  close(a.cooling, a.booked.cooling - (raw.scenarios.A.units.V406.heat_utilities.reduce((s, h) => s + Math.abs(h.duty), 0) / 2)
+    - (raw.scenarios.A.units.K330.heat_utilities.reduce((s, h) => s + Math.abs(h.duty), 0) / 2), 1e-9);
+  assert.ok(a.cooling / MW > 5 && a.cooling / MW < 5.3, `${a.cooling / MW}`);
+  const t = areaUtilities(raw, 'opt_PI_TRY_informed').find((r) => r.area === 'fermentation');
+  close(t.heating / MW, 2.934, 1e-3);
+});
+
+test('V5: flow x displayed price = revenue / cost for every priced stream', () => {
+  const hours = raw.meta.operating_hours;
+  for (const id of ids) {
+    const sc = raw.scenarios[id];
+    for (const c of sc.tea.cost_breakdown.filter((x) => x.stream && (x.kind === 'sales' || x.kind === 'material'))) {
+      const b = priceBasis(raw, id, c.stream);
+      const st = sc.streams[c.stream];
+      if (!b || !(st.F_mass > 0)) continue;
+      close(st.F_mass * b.stream * hours, c.cost_per_year, 2e-3);
+    }
+  }
+  const e = priceBasis(raw, 'A', 'ethanol');
+  assert.equal(e.sameBasis, false);
+  assert.equal(e.chem, 'Ethanol');
+  close(e.market, raw.scenarios.A.tea.prices.ethanol);
+  assert.match(e.text, /^0\.794 \$\/kg of product \(= 0\.835 \$\/kg of ethanol contained\)$/);
 });
