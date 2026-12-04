@@ -486,8 +486,20 @@ export function mountTours(el, rt) {
     const afterIco = els.next.querySelector('.lrn-ico');
     afterIco.replaceWith(icon(last ? 'check' : 'arrowRight'));
     renderAuto();
-    if (focus && root.offsetParent !== null) focusHeading(els.heading, root);
+    // A tour started from elsewhere (a link, the Learn card, another
+    // workspace) renders before its workspace is on screen: the heading then
+    // takes focus when it is shown, so that the arrow keys work at once.
+    if (focus) { focusWhenShown = true; takeFocus(); }
   }
+  let focusWhenShown = false;
+  /** Focus the stop heading once it can take focus (shown, and not in a collapsed, inert panel). */
+  function takeFocus() {
+    if (!focusWhenShown || !session.active || !els || root.offsetParent === null) return;
+    focusHeading(els.heading, root);
+    if (document.activeElement === els.heading) focusWhenShown = false;
+  }
+  // the shell opens its side panel just after showing the workspace
+  rt.bus.on('ui:layout', () => { if (focusWhenShown) setTimeout(takeFocus, 0); });
 
   // --------------------------------------------------------- wiring
   ctl.on((ev) => {
@@ -498,7 +510,7 @@ export function mountTours(el, rt) {
       ctl.focusNext = false;
       return;
     }
-    if (ev.type === 'exit') { els = null; lastTourId = ev.id; root.classList.remove('is-playing'); catalogue(); return; }
+    if (ev.type === 'exit') { focusWhenShown = false; els = null; lastTourId = ev.id; root.classList.remove('is-playing'); catalogue(); return; }
     if (ev.type === 'auto') { renderAuto(); return; }
     if (ev.type === 'user-scenario') renderStop();
   });
@@ -506,10 +518,17 @@ export function mountTours(el, rt) {
   rt.progress.on((what) => { if (!session.active && (what.kind === 'reset' || what.kind === 'tour')) catalogue(); });
 
   rt.playerShown = () => root.offsetParent !== null;
-  if (session.active) { player(); renderStop({ focus: false }); } else catalogue();
+  // mounted while a tour is running: it was started from elsewhere (a link, the
+  // Learn card) and this workspace is shown for the first time
+  if (session.active) { player(); renderStop({ focus: ctl.focusNext }); ctl.focusNext = false; } else catalogue();
 
   return {
-    show() { if (session.active) { trackPort(); ctl.watchPlayer(els?.el || null); } },
+    show() {
+      if (!session.active) return;
+      trackPort();
+      ctl.watchPlayer(els?.el || null);
+      takeFocus();
+    },
     hide() {},
     open(id, stop) { return ctl.start(id, stop); },
   };
