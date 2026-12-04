@@ -95,6 +95,10 @@ export function createLegend(host, ctx, ui) {
     else { for (const id of Object.keys(sc.units)) { total++; if (scale.unitValue(id) != null) n++; } }
     box.appendChild(h('p', { class: 'tw-legend__desc', text: scale.description }));
     const what = scale.target === 'streams' ? 'streams' : 'units';
+    if (scale.clippedBelow > 0) {
+      box.appendChild(h('p', { class: 'tw-legend__meta' }, h('span', { class: 'tw-legend__swatch', style: { '--sw': scale.ticks[0]?.color }, 'aria-hidden': 'true' }),
+        h('span', { text: `${scale.clippedBelow} smaller value${scale.clippedBelow === 1 ? ' is' : 's are'} shown in the minimum colour (the scale spans four decades; "≤" on the first tick).` })));
+    }
     if (n < total) {
       box.appendChild(h('p', { class: 'tw-legend__meta' },
         h('span', { class: 'tw-legend__swatch tw-legend__swatch--none', 'aria-hidden': 'true' }),

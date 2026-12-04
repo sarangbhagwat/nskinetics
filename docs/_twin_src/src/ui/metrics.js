@@ -546,6 +546,10 @@ export function extraRows(extra) {
   const rows = [];
   for (const [key, raw] of Object.entries(extra ?? {})) {
     if (HIDDEN_EXTRA.has(key) || raw == null) continue;
+    // structured results (stage profiles, McCabe-Thiele construction) have their own
+    // views (stage chart, distillation lab); a key-value row cannot show them
+    if (typeof raw === 'object' && !Array.isArray(raw)) continue;
+    if (Array.isArray(raw) && raw.some((v) => v != null && typeof v === 'object')) continue;
     let label; let q;
     const m = /^(distillate|bottoms|aqueous|organic|product)_([wx])_(.+)$/.exec(key);
     if (EXTRA[key]) [label, q] = EXTRA[key];

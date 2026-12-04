@@ -433,3 +433,21 @@ test('V5: flow x displayed price = revenue / cost for every priced stream', () =
   close(e.market, raw.scenarios.A.tea.prices.ethanol);
   assert.match(e.text, /^0\.794 \$\/kg of product \(= 0\.835 \$\/kg of ethanol contained\)$/);
 });
+
+test('nits: extras render as plain values; net electricity noise is zero; mole basis skips pseudo-components', async () => {
+  const { cleanZero } = await import('../src/ui/format.js');
+  const { compositionRows } = await import('../src/ui/metrics.js');
+  for (const id of ids) for (const u of Object.values(raw.scenarios[id].units)) for (const r of extraRows(u.extra)) {
+    const ok = (v) => v == null || typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean';
+    assert.ok(Array.isArray(r.value) ? r.value.every(ok) : ok(r.value), `${r.key} is structured`);
+  }
+  const e = raw.scenarios.A.tea.electricity;
+  assert.equal(cleanZero(e.net, Math.max(e.consumed, e.produced)), 0);
+  assert.equal(cleanZero(12.5, 1000), 12.5);
+  // the beer: Ash (MW = 1) has no mole fraction; the rest sum to 1
+  const beer = Object.entries(raw.scenarios.A.streams).find(([, x]) => (x.comp?.Ash ?? 0) > 0 && (x.comp?.Ethanol ?? 0) > 0)[1];
+  const { rows, pseudo } = compositionRows(raw.chemicals, beer);
+  assert.deepEqual(pseudo, ['Ash']);
+  assert.equal(rows.find((r) => r.id === 'Ash').mol, null);
+  close(rows.reduce((a, r) => a + (r.mol ?? 0), 0), 1, 1e-9);
+});
