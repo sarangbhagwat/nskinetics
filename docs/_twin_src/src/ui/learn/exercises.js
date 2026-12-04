@@ -13,7 +13,7 @@ import { parseAnswer, checkAnswer, toleranceText } from './answers.js';
 import {
   exerciseView, pickScenario, answerText, answerKeyRow, answerKeyTSV, answerKeyMarkdown,
 } from './model.js';
-import { h, append, icon, button, clear, roving, focusHeading, copyText, levelBadge, LEVELS } from './dom.js';
+import { h, append, icon, button, clear, roving, focusHeading, scrollWithin, copyText, levelBadge, LEVELS } from './dom.js';
 
 const STATUS = {
   new: { label: 'Not started', icon: 'ring' },
@@ -493,7 +493,7 @@ export function mountExercises(el, rt) {
     rt.progress.recordReveal(c.ex.id);
     renderExercise({ focusSel: '.lrn-sol' });
     const box = root.querySelector('.lrn-sol');
-    if (box) { box.setAttribute('tabindex', '-1'); try { box.focus({ preventScroll: true }); box.scrollIntoView({ block: 'nearest' }); } catch (err) { /* older browsers */ } }
+    if (box) { box.setAttribute('tabindex', '-1'); try { box.focus({ preventScroll: true }); } catch (err) { box.focus(); } scrollWithin(box, { block: 'nearest' }); }
   }
 
   function checkNumeric() {

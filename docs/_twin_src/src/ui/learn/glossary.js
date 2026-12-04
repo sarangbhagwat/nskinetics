@@ -233,7 +233,7 @@ export function mountGlossary(el, rt) {
 
   function reveal(target, flash = true) {
     if (!target) return;
-    try { target.scrollIntoView({ block: 'start', behavior: rt.state.reducedMotion ? 'auto' : 'smooth' }); } catch (err) { target.scrollIntoView(); }
+    scrollWithin(target, { block: 'start', smooth: !rt.state.reducedMotion, margin: (tools.offsetHeight || 0) + 6 });
     try { target.focus({ preventScroll: true }); } catch (err) { target.focus(); }
     if (flash) {
       target.classList.remove('is-flash');

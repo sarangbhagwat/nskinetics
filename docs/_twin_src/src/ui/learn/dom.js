@@ -203,19 +203,44 @@ export function focusHeading(el, view = null) {
   try { el.focus({ preventScroll: true }); } catch (err) { el.focus(); }
   const scroller = scrollParent(el);
   if (scroller) { scroller.scrollTop = 0; return; }
-  const target = view || el;
-  const r = target.getBoundingClientRect();
-  if (r.top < 0 || r.top > window.innerHeight - 80) {
-    try { target.scrollIntoView({ block: 'start' }); } catch (err) { target.scrollIntoView(); }
-  }
+  scrollWithin(view || el, { block: 'start' });
 }
 
+/** Nearest ancestor that scrolls vertically and has something to scroll. */
 export function scrollParent(el) {
   for (let p = el?.parentElement; p; p = p.parentElement) {
     const oy = getComputedStyle(p).overflowY;
     if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight + 1) return p;
   }
   return null;
+}
+
+/**
+ * Bring `target` into view by scrolling only its scroll container (or the
+ * page when there is none). Unlike scrollIntoView this never shifts
+ * ancestors with `overflow: hidden`, such as an application shell.
+ * @param {Element} target
+ * @param {{block?: 'start'|'nearest', smooth?: boolean, margin?: number}} [opts]
+ *   `margin` keeps that many px free above the target (sticky headers).
+ */
+export function scrollWithin(target, { block = 'start', smooth = false, margin = 0 } = {}) {
+  if (!target || typeof target.getBoundingClientRect !== 'function') return;
+  let scroller = null;
+  for (let p = target.parentElement; p; p = p.parentElement) {
+    const oy = getComputedStyle(p).overflowY;
+    if (oy === 'auto' || oy === 'scroll') { scroller = p; break; }
+  }
+  const r = target.getBoundingClientRect();
+  let top = 0; let bottom = window.innerHeight;
+  if (scroller) { top = scroller.getBoundingClientRect().top + scroller.clientTop; bottom = top + scroller.clientHeight; }
+  let delta = 0;
+  if (block === 'start' || r.top < top + margin) delta = r.top - top - margin;
+  else if (r.bottom > bottom) delta = Math.min(r.bottom - bottom + 8, r.top - top - margin);
+  if (Math.abs(delta) < 1) return;
+  const where = scroller || window;
+  try { where.scrollBy({ top: delta, behavior: smooth ? 'smooth' : 'auto' }); } catch (err) {
+    if (scroller) scroller.scrollTop += delta; else window.scrollBy(0, delta);
+  }
 }
 
 // ----------------------------------------------------------- clipboard
