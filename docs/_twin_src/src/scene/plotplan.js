@@ -24,12 +24,13 @@
 //     wastewater treatment, stillage processing and the DDGS dryer below the
 //     beer column whose bottoms it takes, and the product tank farm with the
 //     loadout at the east gate.
-// Rows are listed from the rack outwards; short equipment goes in front of
-// tall equipment so the default view (from the south-west) hides little.
+// Rows are listed from the rack outwards. The default view looks north from
+// the south-west, so north of the rack the tall equipment stands in the back
+// rows where it hides nothing.
 
 export const PLOT_PLAN = {
   sides: {
-    north: ['receiving', 'cook', 'sugar', 'fermentation', 'distillation', 'dehydration'],
+    north: ['receiving', 'cook', 'sugar', 'fermentation', 'distillation'],
     south: ['utilities', 'wastewater', 'stillage', 'tankfarm'],
   },
   blocks: {
@@ -40,9 +41,9 @@ export const PLOT_PLAN = {
     cook: {
       areas: ['feedstock_saccharification'],
       rows: [
-        ['V307', 'E313', 'V314', 'V310', 'V321'],
-        // dosing tanks behind their consumers, the dry milling line between them
-        ['V305', 'V301', 'V303', 'V107', 'W106', 'V105', 'M104', 'MH103', 'V317', 'V319'],
+        ['V307', 'E313', 'V314', 'V310', 'V321'],          // slurry, jet cooker, liquefaction, saccharification
+        ['V305', 'V301', 'V303', 'V317', 'V319'],          // dosing tanks behind their consumers
+        ['V107', 'W106', 'V105', 'M104', 'MH103'],         // dry milling line, next to the silos
       ],
     },
     sugar: {
@@ -55,30 +56,31 @@ export const PLOT_PLAN = {
       rows: [['K330', 'V403', 'V409', 'V412'], ['V406']],
     },
     distillation: {
-      areas: ['alcohol_recovery', 'isobutanol_purification'],
-      rows: [['D201', 'D202'], ['D203', 'U202', 'D204']],
-    },
-    dehydration: {
-      areas: ['ethanol_purification'],
-      // the ethanol-only train (inactive in most scenarios) stands behind
-      rows: [['U201'], ['D205', 'D206', 'U203']],
+      areas: ['alcohol_recovery', 'ethanol_purification', 'isobutanol_purification'],
+      title: 'Distillation and dehydration',
+      rows: [
+        ['D203', 'U202', 'D204'],                          // isobutanol stripper, decanter, drying column
+        ['D201', 'D202', 'U201'],                          // beer column, rectifier, molecular sieves
+        ['D205', 'D206', 'U203'],                          // ethanol-only train (idle in most scenarios)
+      ],
     },
     utilities: {
       areas: ['boiler', 'cooling_utility_facilities', 'other_facilities', 'heat_exchanger_network'],
       title: 'Utilities',
-      rows: [['BT801', 'PWC901', 'HXN1001', 'CIP901', 'ADP901'], ['CT901', 'CWP901', 'FWT901']],
+      rows: [['BT801', 'CWP901'], ['CT901'], ['PWC901', 'HXN1001', 'CIP901', 'ADP901', 'FWT901']],
     },
     wastewater: {
       areas: ['wastewater_treatment'],
-      rows: [['R701', 'R702', 'R703', 'S704'], ['S702', 'S703', 'Upgrading']],
+      rows: [['R701', 'R702'], ['R703', 'S704', 'S702', 'S703', 'Upgrading']],
     },
     stillage: {
       areas: ['DDGS_recovery'],
-      rows: [['V601', 'C603', 'V605', 'Ev607', 'C603_2'], ['MH604', 'D610', 'X611']],
+      rows: [['V601', 'C603', 'MH604', 'V605', 'C603_2'], ['Ev607'], ['D610', 'X611']],
     },
     tankfarm: {
       areas: ['storage_and_handling'],
-      rows: [['V509', 'V511', 'V513', 'V514'], ['MH612']],
+      // product tanks at the east end of their rows: trucks load in the east aisle
+      rows: [['V509', 'V511', 'V514'], ['V513'], ['MH612']],
     },
   },
   // Quarter turns about +Y (counter-clockwise seen from above). The library

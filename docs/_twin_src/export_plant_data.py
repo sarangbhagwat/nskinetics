@@ -1949,8 +1949,10 @@ def extract_sensitivity(sm, col):
     ]
     state = lambda: [float(i) for i in (tea.TCI, tea.AOC, tea.sales, tea.IRR,
                                         tea.operating_hours, tea.income_tax)]
-    same = lambda a, b: (a == b or (math.isnan(a) and math.isnan(b))
-                         or abs(a - b) <= 1e-9 * max(abs(a), abs(b), 1e-12))
+    same = lambda a, b, rtol=1e-9: (a == b or (math.isnan(a) and math.isnan(b))
+                                    or abs(a - b) <= rtol * max(abs(a), abs(b), 1e-12))
+    # the IRR is a root found to the solver's tolerance, not a closed form
+    rtol = {'IRR': 1e-6}
     baseline, baseline_state = solve(), state()
     records = []
     for (parameter, label, units, (base, apply, restore), make_values,
@@ -1982,11 +1984,13 @@ def extract_sensitivity(sm, col):
         for name in SENSITIVITY_RESPONSES:   # the baseline point is the baseline
             i = record['baseline_index']
             if applicable and i is not None and name not in not_functions:
-                if not same(float(responses[name][i]), baseline[name]):
+                if responses[name][i] is None \
+                        or not same(float(responses[name][i]), baseline[name],
+                                    rtol.get(name, 1e-9)):
                     col.issue(f'sensitivity {parameter}: {name} at the baseline value '
                               f'is {responses[name][i]}, baseline is {baseline[name]}')
     final, final_state = solve(), state()
-    if not (all(same(final[k], baseline[k]) for k in baseline)
+    if not (all(same(final[k], baseline[k], rtol.get(k, 1e-9)) for k in baseline)
             and all(same(a, b) for a, b in zip(final_state, baseline_state))):
         col.issue(f'TEA not restored after the sensitivities: {baseline} -> {final}; '
                   f'{baseline_state} -> {final_state}')
@@ -2141,6 +2145,360 @@ def run_worker(scenario, part_path, n_sims=2, pin_tolerance=0.02, sensitivity=Tr
         print(f'[{scenario}] warning: {message}')
     return 0 if part['ok'] else 3
 
+#%% Worker: phase equilibrium (no flowsheet)
+
+P_ATM = 101325.0
+
+
+def run_thermo_worker(part_path):
+    """Compute the binary phase-equilibrium data of ``thermo`` with the
+    property package of the flowsheet and write it as a part file.
+
+    The chemicals are created exactly as ``isobutanol.system.load`` creates
+    them (the corn chemicals plus isobutanol, acetic acid and acetaldehyde,
+    default thermosteam ``Thermo``), and the curves come from the same calls
+    the units make: ``Stream.get_bubble_point(keys).solve_Ty`` (what
+    ``BinaryDistillation`` steps its McCabe-Thiele stages with) and
+    ``MultiStream.lle`` (what the decanter ``LLESettler`` runs). No unit and
+    no flowsheet is built.
+    """
+    import warnings
+    warnings.filterwarnings('ignore')
+    import numpy as np
+    import thermosteam as tmo
+    from scipy.optimize import brentq
+    from biorefineries import corn
+
+    chemicals = [c for c in corn.chemicals.create_chemicals()]
+    chemicals += [tmo.Chemical('Isobutanol'), tmo.Chemical('AceticAcid'),
+                  tmo.Chemical('Acetaldehyde')]
+    tmo.settings.set_thermo(chemicals)
+    thermo = tmo.settings.get_thermo()
+    P = P_ATM
+    probe = tmo.Stream(None, Water=1.0)
+    Tb = {ID: float(thermo.chemicals[ID].Tsat(P)) for ID in ('Ethanol', 'Isobutanol', 'Water')}
+
+    def bubble_curve(pair, x):
+        """T and y(first species) at the bubble point of each x (one liquid)."""
+        solve_Ty = probe.get_bubble_point(pair).solve_Ty
+        T, y = [], []
+        for xi in x:
+            Ti, yi = solve_Ty(np.array((xi, 1.0 - xi)), P)
+            T.append(float(Ti))
+            y.append(float(yi[0]))
+        return np.array(T), np.array(y)
+
+    def relative_volatility(pair, x):
+        """(y/x)/((1-y)/(1-x)) of the first species; its limits at the ends."""
+        xc = np.clip(x, 1e-7, 1.0 - 1e-7)
+        _, y = bubble_curve(pair, xc)
+        return (y / xc) / ((1.0 - y) / (1.0 - xc))
+
+    # ---- ethanol - water
+    pair = ('Ethanol', 'Water')
+    x = np.unique(np.concatenate([np.linspace(0.0, 0.8, 121), np.linspace(0.8, 1.0, 81)]))
+    T, y = bubble_curve(pair, x)
+    solve_Ty = probe.get_bubble_point(pair).solve_Ty
+    x_az = brentq(lambda xi: solve_Ty(np.array((xi, 1.0 - xi)), P)[1][0] - xi, 0.5, 0.999,
+                  xtol=1e-10)
+    T_az = float(solve_Ty(np.array((x_az, 1.0 - x_az)), P)[0])
+    ethanol_water = {
+        'species': list(pair), 'P': P,
+        'x': clean(x, 6), 'y': clean(y, 6), 'T': clean(T, 6),
+        'relative_volatility': clean(relative_volatility(pair, x), 5),
+        'azeotrope': {'x': float(x_az), 'T': T_az},
+        'Tb': {ID: Tb[ID] for ID in pair},
+        'by_pressure': {},
+    }
+
+    # ---- isobutanol - water (heteroazeotrope)
+    pair = ('Isobutanol', 'Water')
+    solve_Ty = probe.get_bubble_point(pair).solve_Ty
+
+    def lle(T, z=0.25):
+        """Mutual solubilities (mole fraction isobutanol) at T: aqueous, organic."""
+        ms = tmo.MultiStream(None, l=[('Isobutanol', z), ('Water', 1.0 - z)], T=T, P=P)
+        ms.lle(T=T, P=P, top_chemical='Isobutanol')
+        if ms['L'].F_mol <= 0 or ms['l'].F_mol <= 0:
+            raise RuntimeError(f'no liquid-liquid split at {T} K')
+        return (float(ms.imol['l', 'Isobutanol'] / ms['l'].F_mol),
+                float(ms.imol['L', 'Isobutanol'] / ms['L'].F_mol))
+
+    def bubble_T(xi):
+        return float(solve_Ty(np.array((xi, 1.0 - xi)), P)[0])
+
+    # three-phase temperature: the aqueous phase saturated with isobutanol boils
+    T_het = brentq(lambda T: bubble_T(lle(T)[0]) - T, 340.0, 372.0, xtol=1e-7)
+    x_aq, x_org = lle(T_het)
+    y_het = float(solve_Ty(np.array((x_aq, 1.0 - x_aq)), P)[1][0])
+    T_org, y_org = solve_Ty(np.array((x_org, 1.0 - x_org)), P)
+    consistency = {'T_bubble_organic_minus_T': float(T_org) - T_het,
+                   'y_organic_minus_y_aqueous': float(y_org[0]) - y_het}
+    x_low = np.linspace(0.0, x_aq, 41)
+    x_gap = np.linspace(x_aq, x_org, 7)[1:-1]
+    x_high = np.linspace(x_org, 1.0, 101)
+    T_low, y_low = bubble_curve(pair, x_low)
+    T_high, y_high = bubble_curve(pair, x_high)
+    x = np.concatenate([x_low, x_gap, x_high])
+    T = np.concatenate([T_low, np.full(len(x_gap), T_het), T_high])
+    y = np.concatenate([y_low, np.full(len(x_gap), y_het), y_high])
+    xh = np.unique(np.concatenate([np.linspace(0.0, 0.06, 49), np.linspace(0.06, 1.0, 95)]))
+    Th, yh = bubble_curve(pair, xh)
+    T_binodal = sorted({*np.arange(293.15, T_het, 2.5).tolist(), 313.15, float(T_het)})
+    binodal = [lle(Ti) for Ti in T_binodal]
+    decanter = lle(313.15)
+    isobutanol_water = {
+        'species': list(pair), 'P': P,
+        'x': clean(x, 6), 'y': clean(y, 6), 'T': clean(T, 6),
+        'lle': {'x_aqueous': x_aq, 'x_organic': x_org, 'T': float(T_het),
+                'y_azeotrope': y_het},
+        'homogeneous': {'x': clean(xh, 6), 'y': clean(yh, 6), 'T': clean(Th, 6)},
+        'binodal': {'T': clean(T_binodal, 6),
+                    'x_aqueous': clean([b[0] for b in binodal], 6),
+                    'x_organic': clean([b[1] for b in binodal], 6)},
+        'decanter': {'T': 313.15, 'x_aqueous': decanter[0], 'x_organic': decanter[1]},
+        'Tb': {ID: Tb[ID] for ID in pair},
+        'consistency': consistency,
+        'by_pressure': {},
+    }
+    models = {'activity': thermo.Gamma.__name__, 'fugacity': thermo.Phi.__name__,
+              'poynting': thermo.PCF.__name__, 'mixture': type(thermo.mixture).__name__}
+    C = lambda K: K - 273.15
+    part = {
+        'ok': True,
+        'thermo': {
+            'model': ('Modified UNIFAC (Dortmund) liquid activity coefficients '
+                      f'({models["activity"]}), ideal vapour phase '
+                      f'({models["fugacity"]}), no Poynting correction '
+                      f'({models["poynting"]}); thermosteam pure-component vapour '
+                      'pressures. The same models give the vapour-liquid and the '
+                      'liquid-liquid equilibria.'),
+            'models': models,
+            'P': P,
+            'convention': ('x, y: mole fraction of the FIRST-named species of each '
+                           'system (ethanol; isobutanol), binary basis. T in K, P in '
+                           'Pa. relative_volatility = (y/x)/((1-y)/(1-x)).'),
+            'column_pressures': [P],
+            'ethanol_water': ethanol_water,
+            'isobutanol_water': isobutanol_water,
+            'notes': [
+                'Computed with thermosteam and the chemicals of the flowsheet: the '
+                'bubble-point solver BinaryDistillation steps its stages with and '
+                'the LLE solver of the decanter.',
+                'Every distillation column of the flowsheet runs at 101325 Pa, so '
+                'by_pressure is empty.',
+                f'Ethanol-water: the model puts the azeotrope at x = {x_az:.4f}, '
+                f'{C(T_az):.2f} C (literature: x = 0.894 to 0.895, 78.15 to 78.2 C).',
+                f'Isobutanol-water: the model puts the heteroazeotrope at '
+                f'{C(T_het):.2f} C with y(isobutanol) = {y_het:.4f} (y(water) = '
+                f'{1 - y_het:.4f}) between liquids of x(isobutanol) = {x_aq:.4f} '
+                f'and {x_org:.4f} (literature: 89.7 to 90 C, y(water) about 0.67, '
+                'x(isobutanol) about 0.02 and 0.40 to 0.45). The exported data are '
+                'the model\'s, which is what the flowsheet uses.',
+                'isobutanol_water.x/y/T is the physical diagram: between '
+                'lle.x_aqueous and lle.x_organic two liquids coexist, so T and y '
+                'are constant (the tie line). isobutanol_water.homogeneous is the '
+                'single-liquid bubble-point curve that ignores the split; BioSTEAM '
+                'steps the McCabe-Thiele stages of the isobutanol columns on it, '
+                'and inside the miscibility gap it is metastable or unstable.',
+                'binodal: mutual solubilities from 20 C to the heteroazeotrope '
+                'temperature; decanter repeats the point at 313.15 K, the '
+                'temperature of the decanter U202.',
+                'No ternary data: the decanter loop of every scenario holds about '
+                '2e-5 mole fraction ethanol, so the binary split is the split.',
+            ],
+        },
+    }
+    write_json(part_path, clean(part), depth=5)
+    print(f'[thermo] ethanol-water azeotrope x = {x_az:.5f}, {C(T_az):.3f} C; '
+          f'Tb ethanol {C(Tb["Ethanol"]):.2f}, water {C(Tb["Water"]):.2f}, '
+          f'isobutanol {C(Tb["Isobutanol"]):.2f} C')
+    print(f'[thermo] isobutanol-water heteroazeotrope {C(T_het):.3f} C, y_IBO = '
+          f'{y_het:.5f}, x_aq = {x_aq:.5f}, x_org = {x_org:.5f}; consistency {consistency}')
+    print(f'[thermo] decanter 40 C: x_aq = {decanter[0]:.5f}, x_org = {decanter[1]:.5f}')
+    return 0
+
+#%% Worker: feeding-strategy response surface
+
+#: Default grids of the feeding-strategy surfaces: glucose target
+#: concentrations [g/L] and spike caps. The scenario's own target and cap are
+#: inserted so that its baseline is a grid point.
+SURFACE_GRIDS = {
+    'A': {'target_conc': (60, 80, 100, 120, 140, 160, 180, 200, 210, 230, 240, 250,
+                          265, 280, 300, 330, 360, 400),
+          'max_n_spikes': (0, 1, 2, 3, 4, 5, 7, 10, 16)},
+    'opt_PI_TRY_informed': {
+        'target_conc': (100, 120, 140, 160, 170, 180, 205, 220, 240, 260, 290, 320),
+        'max_n_spikes': (0, 1, 2, 3, 5, 8)},
+}
+#: name -> (units, description) of the surface metrics.
+SURFACE_METRICS = {
+    'tau': ('h', 'fermentation time'),
+    'n_spikes': ('-', 'glucose spikes actually fired (at most max_n_spikes)'),
+    'ethanol_titer': ('g/L', 'ethanol at tau, per litre of water'),
+    'isobutanol_titer': ('g/L', 'isobutanol at tau, per litre of water'),
+    'ethanol_yield': ('g/g', 'ethanol per glucose added'),
+    'isobutanol_yield': ('g/g', 'isobutanol per glucose added'),
+    'ethanol_productivity': ('g/L/h', 'ethanol titer / tau'),
+    'isobutanol_productivity': ('g/L/h', 'isobutanol titer / tau'),
+    'ethanol_production': ('kg/h', 'denatured fuel ethanol product stream'),
+    'isobutanol_production': ('kg/h', 'isobutanol product stream'),
+    'DDGS_production': ('kg/h', 'DDGS product stream'),
+    'MPSP_ethanol': ('$/kg', 'purity-adjusted ethanol MPSP at a 15 % IRR'),
+    'MPSP_isobutanol': ('$/kg', 'purity-adjusted isobutanol MPSP at a 15 % IRR'),
+    'IRR': ('-', 'IRR at market prices'),
+    'NPV': ('$', 'NPV at market prices, 15 % discount rate'),
+    'TCI': ('$', 'total capital investment'),
+    'installed_equipment_cost': ('$', 'installed equipment cost'),
+    'AOC': ('$/y', 'annual operating cost'),
+}
+
+
+def run_surface_worker(scenario, part_path, targets=None, caps=None, budget_min=25.0):
+    """Re-simulate the whole flowsheet over a grid of feeding strategies of
+    one scenario (in THIS process) and write the response surface.
+
+    The axes are the glucose target concentration and the spike cap; the
+    spike threshold follows the target at the scenario's own offset
+    (threshold = target - (baseline target - baseline threshold)), as the
+    registered scenarios have it. Each point is
+    ``model_specification(threshold_conc, target_conc, max_n_spikes)`` then
+    ``solve_TEA()``, the calls of the package's feeding sweep
+    (``analyses/feeding_strategies/evaluate_feeding_strategies.py``), and it
+    is kept only if the flowsheet converged and the fermentor's spike-feed
+    balance closed. Points are visited outward from the baseline; when
+    `budget_min` runs out the rest are left ``not_run``. The baseline is
+    simulated first and again last, to show the surface is a state function.
+    """
+    import warnings
+    warnings.filterwarnings('ignore')
+    t0 = time.time()
+    from nskinetics.biorefineries import isobutanol
+    from nskinetics.biorefineries.isobutanol import scenarios, system as sm
+
+    isobutanol.load()
+    bundle = scenarios.load_scenario(scenario)
+    spec = bundle['spec']
+    V406, tea, stream = bundle['V406'], sm.corn_EtOH_IBO_sys_tea, sm.f.stream
+    grid = SURFACE_GRIDS.get(scenario, SURFACE_GRIDS['A'])
+    base_target, base_cap = float(spec.target_conc), int(spec.max_n_spikes)
+    offset = base_target - float(spec.threshold_conc)
+    targets = sorted({float(i) for i in (targets or grid['target_conc'])} | {base_target})
+    caps = sorted({int(i) for i in (caps or grid['max_n_spikes'])} | {base_cap})
+    nT, nC = len(targets), len(caps)
+    metrics = {name: [[None] * nC for _ in range(nT)] for name in SURFACE_METRICS}
+    status = [['not_run'] * nC for _ in range(nT)]
+    messages, seconds = {}, [[None] * nC for _ in range(nT)]
+
+    def evaluate(target, cap):
+        """Simulate one feeding strategy; return (metrics, failure reason)."""
+        try:
+            bundle['model_specification'](threshold_conc=target - offset,
+                                          target_conc=target, max_n_spikes=cap)
+            solution = bundle['solve_TEA']()
+        except Exception as e:
+            return {}, f'{type(e).__name__}: {str(e)[:160]}'
+        convergence = dict(sm.last_convergence)
+        residual = getattr(V406, 'spike_feed_residual', None)
+        reason = None
+        if not convergence.get('converged'):
+            reason = f'not converged (final drift {convergence.get("final_drift")})'
+        elif residual is None or abs(residual) > scenarios.SPIKE_FEED_RESIDUAL_TOL:
+            reason = f'spike-feed residual {residual}'
+        d = V406.nsk_results_specific_tau_dict
+        tau = float(d['time'])
+        point = {
+            'tau': tau, 'n_spikes': int(round(d['curr_n_glu_spikes'])),
+            'ethanol_titer': d['[s_EtOH]'], 'isobutanol_titer': d['[s_IBO]'],
+            'ethanol_yield': d['y_EtOH_glu_added'], 'isobutanol_yield': d['y_IBO_glu_added'],
+            'ethanol_productivity': d['[s_EtOH]'] / tau if tau else None,
+            'isobutanol_productivity': d['[s_IBO]'] / tau if tau else None,
+            'ethanol_production': stream.ethanol.F_mass,
+            'isobutanol_production': stream.isobutanol.F_mass,
+            'DDGS_production': stream.DDGS.F_mass,
+            'MPSP_ethanol': solution['MPSPs']['ethanol'],
+            'MPSP_isobutanol': solution['MPSPs']['isobutanol'],
+            'IRR': solution['IRR'], 'NPV': tea.NPV, 'TCI': tea.TCI,
+            'installed_equipment_cost': tea.installed_equipment_cost, 'AOC': tea.AOC,
+        }
+        return {k: (None if v is None else float(v)) for k, v in point.items()}, reason
+
+    def part(done, baseline_first, baseline_last=None):
+        iT, iC = targets.index(base_target), caps.index(base_cap)
+        return {
+            'scenario': scenario, 'ok': True, 'complete': done,
+            'elapsed_s': round(time.time() - t0, 1),
+            'surface': {
+                'scenario': scenario,
+                'axes': {'target_conc': targets, 'max_n_spikes': caps},
+                'axis_units': {'target_conc': 'g/L', 'max_n_spikes': '-'},
+                'threshold_offset': offset,
+                'threshold_conc': [t - offset for t in targets],
+                'spike_conc': float(sm.fbs_spec.current_specifications['spike_conc']),
+                'tau_max': float(sm.fbs_spec.current_specifications['tau_max']),
+                'indexing': 'metrics[name][i][j] and status[i][j] are at '
+                            'target_conc[i], max_n_spikes[j]',
+                'status': status, 'messages': messages,
+                'metrics': metrics,
+                'units': {name: units for name, (units, _) in SURFACE_METRICS.items()},
+                'definitions': {name: text for name, (_, text) in SURFACE_METRICS.items()},
+                'baseline_point': {'target_conc': base_target, 'max_n_spikes': base_cap,
+                                   'threshold_conc': float(spec.threshold_conc),
+                                   'index': [iT, iC], 'metrics': baseline_first,
+                                   'metrics_resimulated_last': baseline_last},
+                'counts': {s: sum(row.count(s) for row in status)
+                           for s in ('ok', 'failed', 'not_run')},
+                'simulation_seconds': round(sum(s for row in seconds for s in row if s), 1),
+                'notes': (
+                    'Each point is a full re-simulation of the flowsheet at that '
+                    'feeding strategy followed by a TEA solve; everything else is '
+                    'the scenario baseline. The spike threshold is target_conc - '
+                    'threshold_offset. max_n_spikes is a cap: once the batch cannot '
+                    'absorb more spikes, larger caps give the same plant (see the '
+                    'n_spikes metric). Failed and not-run points are null in every '
+                    'metric; messages["i,j"] holds the reason.'),
+            },
+        }
+
+    baseline_first, reason = evaluate(base_target, base_cap)
+    if reason:
+        print(f'[surface {scenario}] baseline failed: {reason}')
+        write_json(part_path, clean({'scenario': scenario, 'ok': False,
+                                     'issues': [f'baseline failed: {reason}']}), depth=5)
+        return 3
+    iT0, iC0 = targets.index(base_target), caps.index(base_cap)
+    order = sorted(((i, j) for i in range(nT) for j in range(nC)),
+                   key=lambda ij: ((ij[0] - iT0) / nT) ** 2 + ((ij[1] - iC0) / nC) ** 2)
+    for n, (i, j) in enumerate(order):
+        if (time.time() - t0) / 60.0 > budget_min:
+            print(f'[surface {scenario}] budget of {budget_min} min used after {n} points')
+            break
+        t1 = time.time()
+        point, reason = evaluate(targets[i], caps[j])
+        seconds[i][j] = round(time.time() - t1, 2)
+        if reason is None:
+            status[i][j] = 'ok'
+            for name in SURFACE_METRICS:
+                metrics[name][i][j] = point[name]
+        else:
+            status[i][j] = 'failed'
+            messages[f'{i},{j}'] = reason
+        print(f'[surface {scenario}] {n + 1}/{len(order)} target {targets[i]:g} cap '
+              f'{caps[j]} -> {status[i][j]} {reason or ""} '
+              f'MPSP {point.get("MPSP_ethanol")} / {point.get("MPSP_isobutanol")} '
+              f'({seconds[i][j]} s)', flush=True)
+        if (n + 1) % 10 == 0:
+            write_json(part_path, clean(part(False, baseline_first)), depth=5)
+    baseline_last, reason = evaluate(base_target, base_cap)
+    if reason:
+        baseline_last = None
+    result = part(True, baseline_first, baseline_last)
+    write_json(part_path, clean(result), depth=5)
+    print(f'[surface {scenario}] done: {result["surface"]["counts"]}, '
+          f'{result["elapsed_s"]} s; baseline first {baseline_first.get("MPSP_ethanol")} '
+          f'last {(baseline_last or {}).get("MPSP_ethanol")}')
+    return 0
+
 #%% Parent: one worker subprocess per scenario, then merge
 
 NOTES = (
@@ -2189,27 +2547,35 @@ UNIT_CONVENTIONS = (
     '(m, m2, m3, kW, kJ/h, K, Pa, kg/h). TEA: $ and $/y.')
 
 
-def run_scenarios(scenario_ids, parts_dir, n_sims, pin_tolerance, reuse):
+def run_part(tag, arguments, part, log, reuse):
+    """Run one worker subprocess of this script to completion (they are run
+    strictly one after another) unless its part file can be reused.
+    Returns the worker's exit code (0 when reused)."""
+    if reuse and os.path.exists(part):
+        print(f'[{tag}] reusing {part}')
+        return 0
+    if os.path.exists(part):
+        os.remove(part)
+    command = [sys.executable, os.path.abspath(__file__), *arguments, '--part', part]
+    t0 = time.time()
+    print(f'[{tag}] running ... (log: {log})', flush=True)
+    with open(log, 'w', encoding='utf-8') as f:
+        code = subprocess.run(command, stdout=f, stderr=subprocess.STDOUT).returncode
+    print(f'[{tag}] exit code {code} after {time.time() - t0:.0f} s', flush=True)
+    return code
+
+
+def run_scenarios(scenario_ids, parts_dir, n_sims, pin_tolerance, reuse, sensitivity=True):
     """Run one worker subprocess per scenario, strictly one after another."""
     results = {}
     for scenario in scenario_ids:
         part = os.path.join(parts_dir, f'{scenario}.json')
         log = os.path.join(parts_dir, f'{scenario}.log')
-        if reuse and os.path.exists(part):
-            print(f'[{scenario}] reusing {part}')
-            results[scenario] = (0, part, log)
-            continue
-        if os.path.exists(part):
-            os.remove(part)
-        command = [sys.executable, os.path.abspath(__file__), '--worker', scenario,
-                   '--part', part, '--n-sims', str(n_sims),
-                   '--pin-tolerance', str(pin_tolerance)]
-        t0 = time.time()
-        print(f'[{scenario}] simulating ... (log: {log})', flush=True)
-        with open(log, 'w', encoding='utf-8') as f:
-            code = subprocess.run(command, stdout=f, stderr=subprocess.STDOUT).returncode
-        print(f'[{scenario}] exit code {code} after {time.time() - t0:.0f} s', flush=True)
-        results[scenario] = (code, part, log)
+        arguments = ['--worker', scenario, '--n-sims', str(n_sims),
+                     '--pin-tolerance', str(pin_tolerance)]
+        if not sensitivity:
+            arguments.append('--no-sensitivity')
+        results[scenario] = (run_part(scenario, arguments, part, log, reuse), part, log)
     return results
 
 
@@ -2246,8 +2612,108 @@ def apply_static_tables(part):
     return part
 
 
-def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO):
-    """Merge the part files into the plant-data and reference documents."""
+#: The plant-data file carries at most this many rows of each trajectory.
+FERMENTATION_MAX_POINTS = 400
+#: Rows are added until linear interpolation between the kept rows is within
+#: this fraction of each series' range of every row of the full output.
+FERMENTATION_TOLERANCE = 5e-4
+
+
+def downsample_fermentation(fermentation, max_points=FERMENTATION_MAX_POINTS,
+                            tolerance=FERMENTATION_TOLERANCE):
+    """Thin the trajectory of a scenario record in place.
+
+    Kept: the first and last rows, the row of every event (glucose spike,
+    end of aeration, tau) with the rows on both sides of it, both rows of
+    every step of the aeration flag, and then, repeatedly, the row with the
+    largest interpolation error of every stretch between kept rows, until
+    linear interpolation reproduces every series to `tolerance` (a fraction
+    of its range) or `max_points` rows are kept. Kept rows are unchanged
+    rows of the simulation output, so events stay exactly where they are.
+    """
+    import numpy as np
+    t = np.asarray(fermentation['t'], dtype=float)
+    n = len(t)
+    keys = list(fermentation['series'])
+    Y = np.array([fermentation['series'][k] for k in keys], dtype=float)
+    Y = Y / np.maximum(np.ptp(Y, axis=1), 1e-9)[:, None]
+    events = fermentation['events']
+    keep = {0, n - 1}
+    for time_ in [*events['spikes'], events['aeration_end'], events['tau']]:
+        i = int(np.argmin(np.abs(t - time_)))
+        keep |= {max(i - 1, 0), i, min(i + 1, n - 1)}
+    if 'aerobic' in fermentation['series']:
+        for i in np.nonzero(np.diff(np.asarray(fermentation['series']['aerobic'])))[0]:
+            keep |= {int(i), int(i) + 1}
+    error = 0.0
+    while True:
+        selected = np.array(sorted(keep))
+        approx = np.array([np.interp(t, t[selected], y[selected]) for y in Y])
+        errors = np.abs(approx - Y).max(axis=0)
+        error = float(errors.max())
+        if error <= tolerance or len(keep) >= max_points:
+            break
+        worst = []   # the worst row of every stretch that is off by more than the tolerance
+        for a, b in zip(selected[:-1], selected[1:]):
+            if b - a > 1:
+                k = a + 1 + int(np.argmax(errors[a + 1:b]))
+                if errors[k] > tolerance:
+                    worst.append((float(errors[k]), int(k)))
+        worst.sort(reverse=True)
+        keep |= {k for _, k in worst[:max_points - len(keep)]}
+    selected = sorted(keep)
+    fermentation['t'] = [fermentation['t'][i] for i in selected]
+    for k in keys:
+        fermentation['series'][k] = [fermentation['series'][k][i] for i in selected]
+    fermentation['n_full'] = n
+    fermentation['downsampling'] = {
+        'n_points': len(selected), 'n_full': n, 'max_points': max_points,
+        'tolerance': tolerance, 'max_error': error,
+        'rows': selected,
+        'method': 'event rows and their neighbours, then greedy refinement on the '
+                  'largest linear-interpolation error (fraction of each series\' '
+                  'range)',
+    }
+    fermentation['definitions'] = (
+        fermentation.get('definitions', '') + ' t and series are a downsampled view '
+        f'of the simulation output: {len(selected)} of its {n} equally spaced rows '
+        '(downsampling.rows are their indices), chosen so that straight lines '
+        'between them reproduce every series to within '
+        f'{tolerance:.2%} of its range, with the rows on both sides of every '
+        'spike, of the end of aeration and of tau kept. The full output is in '
+        'data/fermentation_reference.json.').strip()
+    return fermentation
+
+
+def load_part(path):
+    """Return the JSON of an optional part file, or None."""
+    if not path or not os.path.exists(path):
+        return None
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO,
+          thermo_part=None, surface_parts=None):
+    """Merge the part files into the plant-data and reference documents.
+
+    Parameters
+    ----------
+    results : dict
+        {scenario: (exit code, part path, log path)}.
+    scenario_order : list of str
+        Order of the scenarios in the output.
+    default_scenario : str, optional
+        ``defaultScenario`` and the source of the static topology.
+    thermo_part : str, optional
+        Part file of ``run_thermo_worker``.
+    surface_parts : dict, optional
+        {scenario: part path} of ``run_surface_worker``.
+
+    Returns
+    -------
+    data, reference, excluded
+    """
     parts, excluded, warnings = {}, [], []
     for scenario in scenario_order:
         code, path, log = results[scenario]
@@ -2293,14 +2759,36 @@ def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO):
         'excluded': excluded,
         'warnings': warnings,
     }
+    thermo = load_part(thermo_part)
+    if thermo_part and (thermo is None or not thermo.get('ok')):
+        warnings.append('thermo: the phase-equilibrium worker failed; thermo is null')
+        thermo = None
+    surfaces = {}
+    for scenario, path in (surface_parts or {}).items():
+        surface = load_part(path)
+        if surface is None or not surface.get('ok'):
+            warnings.append(f'feeding_surface {scenario}: the worker failed'
+                            + (f' ({surface["issues"]})' if surface else ''))
+            continue
+        if not surface.get('complete'):
+            warnings.append(f'feeding_surface {scenario}: the worker stopped early; '
+                            'the points it did not reach are not_run')
+        counts = surface['surface']['counts']
+        if counts['failed'] or counts['not_run']:
+            warnings.append(f'feeding_surface {scenario}: {counts["failed"]} failed and '
+                            f'{counts["not_run"]} not-run grid points (null)')
+        surfaces[scenario] = surface['surface']
+    reference_rows = {scenario: part['reference'] for scenario, part in parts.items()}
+    for part in parts.values():
+        downsample_fermentation(part['record']['fermentation'])
     data = {
         'meta': meta,
         'defaultScenario': base_id,
         'chemicals': chemicals,
         'areas': base['areas'], 'units': base['units'], 'streams': base['streams'],
         'scenarios': {scenario: part['record'] for scenario, part in parts.items()},
-        'thermo': None,
-        'feeding_surface': None,
+        'thermo': thermo['thermo'] if thermo else None,
+        'feeding_surface': surfaces or None,
     }
     reference = {
         'generated': meta['generated'], 'versions': meta['versions'],
@@ -2313,7 +2801,7 @@ def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO):
                        'feeding': part['record']['feeding'],
                        'events': part['record']['fermentation']['events'],
                        'results': part['record']['fermentation']['results'],
-                       **part['reference']}
+                       **reference_rows[scenario]}
             for scenario, part in parts.items()},
     }
     return data, reference, excluded
@@ -2340,13 +2828,41 @@ def main(argv=None):
     parser.add_argument('--pin-tolerance', type=float, default=0.02,
                         help='relative MPSP deviation from the documented pin '
                              'that is flagged (default 0.02)')
+    parser.add_argument('--no-sensitivity', action='store_true',
+                        help='skip the one-at-a-time TEA sensitivities '
+                             '(tea.sensitivity is then [])')
+    parser.add_argument('--no-thermo', action='store_true',
+                        help='skip the phase-equilibrium curves (thermo is then null)')
+    parser.add_argument('--feeding-surface', nargs='*', default=None, metavar='SCENARIO',
+                        help='scenarios whose feeding-strategy response surface '
+                             'is simulated (about 20 minutes each). Default: '
+                             f'{" ".join(SURFACE_GRIDS)} for a full export, none '
+                             'when --scenarios is given; pass the option without '
+                             'a value for none')
+    parser.add_argument('--surface-budget-min', type=float, default=25.0,
+                        help='minutes after which a surface stops and leaves '
+                             'the remaining grid points not_run (default 25)')
+    parser.add_argument('--surface-targets', nargs='+', type=float, default=None,
+                        help='glucose target concentrations of the surface grid '
+                             '[g/L] (default: SURFACE_GRIDS)')
+    parser.add_argument('--surface-caps', nargs='+', type=int, default=None,
+                        help='spike caps of the surface grid (default: SURFACE_GRIDS)')
     parser.add_argument('--worker', default=None, help=argparse.SUPPRESS)
+    parser.add_argument('--thermo-worker', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--surface-worker', default=None, help=argparse.SUPPRESS)
     parser.add_argument('--part', default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     if args.worker is not None:
         return run_worker(args.worker, args.part, n_sims=args.n_sims,
-                          pin_tolerance=args.pin_tolerance)
+                          pin_tolerance=args.pin_tolerance,
+                          sensitivity=not args.no_sensitivity)
+    if args.thermo_worker:
+        return run_thermo_worker(args.part)
+    if args.surface_worker is not None:
+        return run_surface_worker(args.surface_worker, args.part,
+                                  targets=args.surface_targets, caps=args.surface_caps,
+                                  budget_min=args.surface_budget_min)
 
     registered = list(SCENARIO_INFO)
     requested = args.scenarios or registered
@@ -2360,15 +2876,49 @@ def main(argv=None):
         parts_dir = temporary.name
     os.makedirs(parts_dir, exist_ok=True)
 
-    results = run_scenarios(requested, parts_dir, args.n_sims,
-                            args.pin_tolerance, args.reuse_parts)
+    if args.feeding_surface is None:
+        surface_ids = [] if args.scenarios else list(SURFACE_GRIDS)
+    else:
+        surface_ids = [s for s in args.feeding_surface if s != 'none']
+    unknown = [s for s in surface_ids if s not in registered]
+    if unknown:
+        parser.error(f'unknown --feeding-surface scenario(s) {unknown}')
+
+    # every worker below is its own process and they run one after another
+    results = run_scenarios(requested, parts_dir, args.n_sims, args.pin_tolerance,
+                            args.reuse_parts, sensitivity=not args.no_sensitivity)
+    failed = []
+    thermo_part = os.path.join(parts_dir, 'thermo.json')
+    if not args.no_thermo:
+        if run_part('thermo', ['--thermo-worker'], thermo_part,
+                    os.path.join(parts_dir, 'thermo.log'), args.reuse_parts):
+            failed.append('thermo')
+    surface_part = lambda s: os.path.join(parts_dir, f'feeding_surface_{s}.json')
+    for scenario in surface_ids:
+        arguments = ['--surface-worker', scenario,
+                     '--surface-budget-min', str(args.surface_budget_min)]
+        if args.surface_targets:
+            arguments += ['--surface-targets', *map(str, args.surface_targets)]
+        if args.surface_caps:
+            arguments += ['--surface-caps', *map(str, args.surface_caps)]
+        if run_part(f'surface {scenario}', arguments, surface_part(scenario),
+                    os.path.join(parts_dir, f'feeding_surface_{scenario}.log'),
+                    args.reuse_parts):
+            failed.append(f'feeding_surface {scenario}')
     if args.reuse_parts:  # merge every part already present, in registry order
         for scenario in registered:
             part = os.path.join(parts_dir, f'{scenario}.json')
             if scenario not in results and os.path.exists(part):
                 results[scenario] = (0, part, os.path.join(parts_dir, f'{scenario}.log'))
+            if scenario not in surface_ids and os.path.exists(surface_part(scenario)):
+                surface_ids.append(scenario)
     order = [s for s in registered if s in results]
-    data, reference, excluded = merge(results, order)
+    data, reference, excluded = merge(
+        results, order,
+        thermo_part=None if args.no_thermo and not os.path.exists(thermo_part) else thermo_part,
+        surface_parts={s: surface_part(s) for s in registered if s in surface_ids})
+    for name in failed:
+        print(f'FAILED worker: {name}')
     for entry in excluded:
         print(f'EXCLUDED {entry["scenario"]}:')
         for reason in entry['reasons']:
@@ -2386,7 +2936,7 @@ def main(argv=None):
         print(f'warning: {warning}')
     if temporary is not None:
         temporary.cleanup()
-    return 2 if excluded else 0
+    return 2 if excluded or failed else 0
 
 
 if __name__ == '__main__':

@@ -416,6 +416,7 @@ export function barChart(el, options) {
   function renderHorizontal() {
     const bars = opt.bars ?? [];
     const series = (opt.series ?? []).map((s, i) => ({ ...s, color: seriesColor(s.color, i) }));
+    const focusedId = wrap.contains(document.activeElement) ? document.activeElement.dataset?.id : null;
     wrap.replaceChildren();
     wrap.setAttribute('role', opt.onClick ? 'group' : 'img');
     wrap.setAttribute('aria-label', opt.ariaLabel ?? summarizeBars(opt, fmtv));
@@ -491,6 +492,7 @@ export function barChart(el, options) {
       list.appendChild(row);
     });
     wrap.appendChild(list);
+    if (focusedId != null) [...list.children].find((r) => r.dataset.id === focusedId)?.focus();
     if (opt.stacked && series.length) {
       const lg = html('ul', 'tw-chart__legend');
       for (const s of series) {

@@ -12,9 +12,13 @@
 //
 // URL hash (parameters joined by "&"):
 //   #V406                 isolate one unit            #unit=V406 is the same
+//   #unit=D202,V513,P311  a few units
 //   #kind=pump            only units of one kind
-//   #theme=dark  #cutaway=1  #detail=low  #scenario=B  #ports=1  #labels=0
 //   #kinds=1              one representative unit per kind
+//   #theme=dark  #cutaway=1  #detail=low  #scenario=B  #ports=1  #labels=0
+//   #best=0               size inactive units from the selected scenario only
+//                         (default: from the first scenario where they are active)
+//   #animate=0  #shadows=0  #az=35&el=22&dist=1   (automation / screenshots)
 //
 // Automation: `window.__gallery` (see the bottom of this file).
 import * as THREE from 'three';
@@ -25,8 +29,8 @@ import {
 } from '../equipment/index.js';
 
 // ---------------------------------------------------------------- data
-// Accepts plant_data.json (README section 1) or the raw probe list
-// [{id, cls, line, ins, outs, design}] used before the exporter had run.
+// plant_data.json (README section 1). A bare list of unit records
+// [{id, cls, line, ins, outs, design}] is accepted too, for quick experiments.
 function normalise(raw) {
   if (Array.isArray(raw)) {
     const seen = new Map();
@@ -157,7 +161,7 @@ function unitStateOf(unit) {
 
 function selectedUnits() {
   let units = data.units;
-  if (params.unit) units = units.filter((u) => u.id === params.unit || u.label === params.unit);
+  if (params.unit) { const want = new Set(params.unit.split(',')); units = units.filter((u) => want.has(u.id) || want.has(u.label)); }
   if (params.kind) units = units.filter((u) => kindOf(u) === params.kind);
   if (params.kinds === '1') {
     const seen = new Set();
@@ -276,9 +280,10 @@ function step(dt) {
 }
 function render() {
   for (const it of items.values()) {
-    // constant on-screen label size
+    // constant on-screen label size; in the full grid the labels are capped
+    // in world size so the overview is not buried under them
     const d = camera.position.distanceTo(it.label.position);
-    const s = d * 0.028;
+    const s = Math.min(d * 0.028, items.size > 12 ? 2.4 : Infinity);
     it.label.scale.set(s * it.label.userData.aspect, s, 1);
   }
   renderer.render(scene, camera);

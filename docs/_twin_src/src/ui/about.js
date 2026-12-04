@@ -1,0 +1,85 @@
+// NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+// Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+//
+// This module is under the MIT open-source license. See
+// https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+// for license details.
+//
+// About workspace: what this is, data provenance, notes and caveats, how to
+// cite, keyboard shortcuts, licence.
+import { h } from './dom.js';
+import { section, kv, pill } from './widgets.js';
+import { num } from './format.js';
+
+export const SHORTCUTS = [
+  ['?', 'Show this list'],
+  ['/', 'Search units and streams (Explore)'],
+  ['1 – 9', 'Open a workspace by its position in the left rail'],
+  ['[  ]', 'Collapse or open the workspace panel / the inspector'],
+  ['Esc', 'Close a dialog or menu; otherwise clear the selection'],
+  ['H', 'Home view: the whole plant'],
+  ['O  Shift+O', 'Next / previous colour overlay'],
+  ['L', 'Labels on or off'],
+  ['F', 'Flow animation on or off'],
+  ['X', 'Cutaway view on or off'],
+  ['T', 'Theme: auto, light, dark'],
+  [',  .', 'Previous / next scenario'],
+  ['C', 'Compare all scenarios'],
+  ['Tab', 'Move between controls; Enter or Space activates'],
+  ['← →', 'In a chart: move the read-out cursor (Shift: bigger steps)'],
+];
+
+export function shortcutList() {
+  return h('table', { class: 'tw-table tw-table--dense tw-shortcuts' },
+    h('caption', { class: 'tw-sr', text: 'Keyboard shortcuts' }),
+    h('thead', {}, h('tr', {}, h('th', { scope: 'col', text: 'Key' }), h('th', { scope: 'col', text: 'Action' }))),
+    h('tbody', {}, ...SHORTCUTS.map(([k, v]) => h('tr', {}, h('td', {}, ...k.split(/\s{2,}/).map((x) => h('kbd', { text: x }))), h('td', { text: v })))));
+}
+
+const DOCS = 'https://nskinetics.readthedocs.io/en/latest/';
+const CASE = 'https://nskinetics.readthedocs.io/en/latest/case_studies/isobutanol/index.html';
+const REPO = 'https://github.com/sarangbhagwat/nskinetics';
+
+export function mountAbout(el, ctx) {
+  const { data } = ctx;
+  const m = data.meta;
+  const raw = data.raw;
+  const ext = (href, text) => h('a', { href, target: '_blank', rel: 'noopener', text });
+  const has = (x) => (Array.isArray(x) ? x.length > 0 : x != null && !(typeof x === 'object' && !Object.keys(x).length));
+  const sensCount = data.scenarioIds.filter((id) => has(data.scenario(id).tea?.sensitivity)).length;
+  const availability = [
+    ['Scenarios', `${data.scenarioIds.length}: ${data.scenarioIds.map((id) => data.scenario(id).label).join(' · ')}`],
+    ['TEA sensitivity', sensCount ? `exported for ${sensCount} of ${data.scenarioIds.length} scenarios` : 'not exported'],
+    ['Phase-equilibrium curves', has(raw.thermo) ? `exported (${Object.keys(raw.thermo).join(', ')})` : 'not exported'],
+    ['Feeding-strategy surface', has(raw.feeding_surface) ? 'exported' : 'not exported'],
+  ];
+  const body = h('div', { class: 'tw-ws__pad tw-about' },
+    h('p', { class: 'tw-ws__lead', text: 'An interactive 3D model of a corn dry-grind biorefinery that makes fuel ethanol and isobutanol, built for chemical engineering courses. Every number comes from a converged BioSTEAM simulation of nskinetics.biorefineries.isobutanol; the fermentation lab re-runs the same kinetic model in your browser.' }),
+    section('Data provenance', h('div', {},
+      kv([
+        ['Exported', m.generated ?? '—'],
+        ['Schema version', m.schema_version != null ? String(m.schema_version) : '—'],
+        ['Operating time', `${num(m.operating_hours, '0f')} h per year`],
+        ['Cost basis', `CEPCI ${num(m.cepci, '1f')}, ${m.price_year ?? '—'} dollars`],
+        m.python ? ['Python', m.python] : null,
+      ]),
+      h('h4', { class: 'tw-subhead', text: 'Package versions' }),
+      kv(Object.entries(m.versions ?? {}).map(([k, v]) => [k, h('span', { class: 'tw-mono', text: String(v) })]), 'tw-kv--dense'),
+      h('h4', { class: 'tw-subhead', text: 'What this build contains' }),
+      kv(availability.map(([k, v]) => [k, /not exported/.test(v) ? pill(v, 'neutral') : v])),
+      m.unit_conventions ? h('p', { class: 'tw-note', text: m.unit_conventions }) : null), { id: 'prov' }),
+    section(`Notes and caveats (${(m.notes ?? []).length})`, h('ol', { class: 'tw-list tw-list--num' }, ...(m.notes ?? []).map((n) => h('li', { text: n }))), { id: 'notes' }),
+    (m.warnings?.length || m.excluded?.length) ? section('Warnings from the export', h('ul', { class: 'tw-list' },
+      ...(m.warnings ?? []).map((w) => h('li', { text: typeof w === 'string' ? w : JSON.stringify(w) })),
+      ...(m.excluded ?? []).map((x) => h('li', { text: `Excluded: ${typeof x === 'string' ? x : `${x.scenario ?? x.id}: ${x.reason ?? ''}`}` }))), { id: 'warn' }) : null,
+    section('How to cite and read more', h('div', {},
+      h('p', { text: 'Cite the NSKinetics package and the BioSTEAM software it builds on. The case study, its scenarios and the documented minimum selling prices are described in the NSKinetics documentation.' }),
+      h('ul', { class: 'tw-list' },
+        h('li', {}, ext(CASE, 'Isobutanol biorefinery case study'), ' (scenarios, assumptions, documented MPSPs)'),
+        h('li', {}, ext(DOCS, 'NSKinetics documentation')),
+        h('li', {}, ext(REPO, 'NSKinetics source code on GitHub')),
+        h('li', {}, ext('https://biosteam.readthedocs.io/en/latest/', 'BioSTEAM documentation')))), { id: 'cite' }),
+    section('Keyboard shortcuts', shortcutList(), { id: 'keys', open: false }),
+    section('Licence', h('p', {}, 'NSKinetics and this digital twin are released under the MIT licence. ', ext(`${REPO}/blob/main/LICENSE`, 'Read the licence'), '. Three.js (MIT) renders the 3D view.'), { id: 'licence', open: false }));
+  el.appendChild(body);
+}

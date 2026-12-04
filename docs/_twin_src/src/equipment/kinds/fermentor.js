@@ -216,7 +216,7 @@ export function fermentor(b, d) {
   // spike beacons: rings on the spike-feed nozzles, shown only while pulsing
   const beaconMat = new THREE.MeshBasicMaterial({ color: paletteColor('accent', b.theme), transparent: true, opacity: 0.9, depthWrite: false });
   beaconMat.userData.eqFluid = true;
-  const beacon = new THREE.InstancedMesh(new THREE.TorusGeometry(0.5, 0.09, 6, 20), beaconMat, spikeSites.length);
+  const beacon = new THREE.InstancedMesh(new THREE.TorusGeometry(0.9, 0.13, 6, 28).rotateX(Math.PI / 2), beaconMat, spikeSites.length);
   beacon.name = 'spike-beacons';
   beacon.visible = false;
   beacon.frustumCulled = false;
@@ -364,6 +364,7 @@ export function fermentor(b, d) {
     };
 
     apply();
+    dyn.placeRipples(0, yLiq0 + (Number.isFinite(st.hLiq) ? st.hLiq : 0) + 0.03);
     dyn.animateBubbles(0);
   });
 }

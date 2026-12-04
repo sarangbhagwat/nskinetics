@@ -164,8 +164,10 @@ export function distillation_column(b, d) {
   b.pipe([[r * 0.45, yk + rk - 0.02, zk], [r * 0.45, yT + H * 0.075, zk], [r * 0.45, yT + H * 0.075, -r * 0.88]], rl * 1.3, 'insulation', { bend: rl * 3 });
   const xb = kx0 + Lk * 0.9;
   const yb = Math.max(0.3, yk - rk - 0.35);
-  b.pipe([[xb, yk - rk + 0.02, zk], [xb, yb, zk], [kx0 + Lk + 0.5, yb, zk]], rl * 0.8, 'pipe', { bend: 0.2 });
-  b.port('out', [kx0 + Lk + 0.5, yb, zk], [1, 0, 0], { r: rl * 0.8, index: 1 });
+  // bottoms run at grade past the overhead structure, so the nozzle ends on the east edge of the plot
+  const xbo = Math.max(kx0 + Lk + 0.5, zk < -1.5 ? sx1 + 0.35 : 0);
+  b.pipe([[xb, yk - rk + 0.02, zk], [xb, yb, zk], [xbo, yb, zk]], rl * 0.8, 'pipe', { bend: 0.2 });
+  b.port('out', [xbo, yb, zk], [1, 0, 0], { r: rl * 0.8, index: 1 });
   b.restPorts('out', (k) => ({ pos: [r * Math.cos(-0.6 - k * 0.3), yFeed + spacing * 4 * (k + 1), r * Math.sin(-0.6 - k * 0.3)], dir: [Math.cos(-0.6 - k * 0.3), 0, Math.sin(-0.6 - k * 0.3)], r: rf * 0.8 }));
 
   b.info = { diameter: D, height: H, stages: n, drawnTrays: drawn, feedTray, feedFraction: feedFrac, traySpacing: spacing };

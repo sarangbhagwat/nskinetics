@@ -167,7 +167,7 @@ export function membrane_bioreactor(b, d) {
   F.pad(b, Lt + 13, W + 3, 0.2, 1.0, 0);
   b.box(0, 0.2, 0, Lt + 2 * wall + 0.6, 0.3, W + 0.6, 'concrete');                               // base slab
   // walls: outer walls and train dividers; they turn translucent in the cutaway
-  const wopt = { layer: 'shell', ghost: 0.22 };
+  const wopt = { layer: 'shell', ghost: 0.12 };
   for (let i = 0; i <= trains; i++) b.box(0, yb, z0 + wall / 2 + i * (Wt + wall), Lt + 2 * wall, Hw, wall, 'concrete', wopt);
   for (const sx of [-1, 1]) b.box(sx * (Lt / 2 + wall / 2), yb, 0, wall, Hw, W - 0.002, 'concrete', wopt);
   const yt = yb + Hw;
@@ -248,7 +248,7 @@ export function membrane_bioreactor(b, d) {
 
   b.internals((c) => {
     // mixed liquor
-    for (let i = 0; i < trains; i++) c.box(0, yb + 0.02, zT(i), Lt - 0.04, Hw * 0.86, Wt - 0.04, 'sludge', { layer: 'glass', alpha: 0.32 });
+    for (let i = 0; i < trains; i++) c.box(0, yb + 0.02, zT(i), Lt - 0.04, Hw * 0.86, Wt - 0.04, 'sludge', { layer: 'glass', alpha: 0.24 });
     // cassettes: frame, hollow-fibre curtain block, permeate collectors
     const frame = [];
     const bar = (x, y, z, w, h, dd) => frame.push(G.box(w, h, dd).translate(x, y, z));
@@ -428,7 +428,10 @@ export function belt_thickener(b, d) {
     b.pipe([ps.discharge, [ps.discharge.x, 1.5, ps.discharge.z], [1.5, 1.5, ps.discharge.z]], ps.rd, 'svcWater', { bend: 0.15 });
     b.port('out', [1.5, 1.5, ps.discharge.z], [1, 0, 0], { r: Math.max(0.08, ps.rd), index: 0 });
   });
-  b.port('out', [L / 2 + 0.35 * s, 0.2 + yBelt - 0.1 - 1.0 * s, zlast], [0, -1, 0], { r: 0.2 * s, len: 0.12, index: 1 });
+  // thickened sludge leaves the chute through a short screw to the south
+  const yCh = 0.2 + yBelt - 0.1 - 1.0 * s;
+  b.box(L / 2 + 0.35 * s, yCh - 0.3 * s, zlast + W * 0.25, 0.5 * s, 0.32 * s, W * 0.5 + 0.5 * s, 'galvanized');
+  b.port('out', [L / 2 + 0.35 * s, yCh - 0.14 * s, zlast + W * 0.5 + 0.25 * s], [0, 0, 1], { r: 0.13 * s, len: 0.3, index: 1 });
   b.restPorts('in', (k) => ({ pos: [xf, yfb + hf * (0.3 + 0.15 * k), rf - 0.02], dir: [0, 0, 1], r: 0.08 }));
   b.restPorts('out', (k) => ({ pos: [L / 2 + 0.2, 0.6 + k * 0.4, zlast + W / 2], dir: [0, 0, 1], r: 0.08 }));
   b.info = { machines: n, beltWidth: W - 0.1, beltLength: L };

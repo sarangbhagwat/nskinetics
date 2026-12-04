@@ -36,6 +36,7 @@ export function num(x, spec = 'auto', filters = [], hours) {
   if (spec !== 'auto') return formatValue(v, [spec]);
   const a = Math.abs(v);
   if (a === 0) return '0';
+  if (Number.isInteger(v)) return formatValue(v, ['0f']);
   if (a >= 1e4) return formatValue(v, ['0f']);
   if (a >= 1e-3) return formatValue(v, ['sig3']);
   return sci(v, 2);
@@ -195,3 +196,13 @@ export function humanize(key) {
 
 export const PHASE_LABEL = { l: 'Liquid', g: 'Vapor', s: 'Solid', mixed: 'Mixed' };
 export const ROLE_LABEL = { feed: 'Feed', product: 'Product', waste: 'Waste', internal: 'Internal', utility: 'Utility' };
+
+/** Money in $: "1.50 M$" from 1e6 up, else "31.7 k$" (or "$" below 1000). */
+export function money(x, perYear = false) {
+  if (!isNum(x)) return DASH;
+  const sfx = perYear ? '/y' : '';
+  const a = Math.abs(x);
+  if (a >= 1e6) return `${formatValue(x / 1e6, ['sig3'])}${NBSP}M$${sfx}`;
+  if (a >= 1e3) return `${formatValue(x / 1e3, ['sig3'])}${NBSP}k$${sfx}`;
+  return `${formatValue(x, ['sig3'])}${NBSP}$${sfx}`;
+}

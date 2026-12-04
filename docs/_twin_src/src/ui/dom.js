@@ -20,7 +20,11 @@ export function h(tag, attrs = {}, ...children) {
     else if (k === 'html') el.innerHTML = v;
     else if (k === 'on') for (const [e, fn] of Object.entries(v)) el.addEventListener(e, fn);
     else if (k === 'dataset') Object.assign(el.dataset, v);
-    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k === 'style' && typeof v === 'object') {
+      for (const [p, x] of Object.entries(v)) {
+        if (p.startsWith('--')) el.style.setProperty(p, x); else el.style[p] = x;
+      }
+    }
     else if (k in el && typeof v !== 'string' && k !== 'list') el[k] = v;
     else el.setAttribute(k, v === true ? '' : v);
   }

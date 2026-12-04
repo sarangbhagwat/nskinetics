@@ -60,10 +60,12 @@ export function mountExercises(el, rt) {
         dataset: { course: id },
       },
       h('span', { class: 'lrn-course__name', text: name }),
-      h('span', { class: 'lrn-course__n', text: `${solved}/${all.length}` }),
-      h('span', { class: 'lrn-progress__bar', 'aria-hidden': 'true' }, h('span', { class: 'lrn-progress__fill', style: `width:${(100 * solved) / all.length}%` }))));
+      h('span', { class: 'lrn-progress__bar', 'aria-hidden': 'true' }, h('span', { class: 'lrn-progress__fill', style: `width:${(100 * solved) / all.length}%` })),
+      h('span', { class: 'lrn-course__n' }, `${solved}/${all.length}`, h('span', { class: 'lrn-visually-hidden', text: ' solved' }))));
     });
-    return h('ul', { class: 'lrn-courses-sum', 'aria-label': 'Solved exercises by course. Select a course to filter.' }, rows);
+    return h('div', { class: 'lrn-courses-box' },
+      h('div', { class: 'lrn-subhead', id: 'lrn-courses-h', text: 'Solved by course · select one to filter' }),
+      h('ul', { class: 'lrn-courses-sum', 'aria-labelledby': 'lrn-courses-h' }, rows));
   }
 
   function select(label, key, options) {
@@ -97,11 +99,8 @@ export function mountExercises(el, rt) {
       statusIcon(status),
       h('span', { class: 'lrn-exrow__main' },
         h('span', { class: 'lrn-exrow__title', text: ex.title }),
-        h('span', { class: 'lrn-exrow__sub' },
-          h('span', { text: COURSES[ex.course] || ex.course }),
-          h('span', { text: `Level ${ex.level}` }),
-          h('span', { text: TYPES[typeOf(ex)] }),
-          h('span', { class: 'lrn-visually-hidden', text: STATUS[status].label }))),
+        h('span', { class: 'lrn-exrow__sub', text: `Level ${ex.level} · ${TYPES[typeOf(ex)]} · ${COURSES[ex.course] || ex.course}` }),
+        h('span', { class: 'lrn-visually-hidden', text: ` ${STATUS[status].label}` })),
       icon('chevronRight', 'lrn-exrow__go')));
     });
     const listEl = h('ul', { class: 'lrn-exlist', 'aria-label': 'Exercises' }, items);
@@ -121,15 +120,14 @@ export function mountExercises(el, rt) {
         h('p', { class: 'lrn-ws__lead', text: `${total} problems on the data of this plant. ${solved} solved${attempted ? `, ${attempted} in progress` : ''}.` })),
       courseSummary(),
       h('div', { class: 'lrn-filters', role: 'group', 'aria-label': 'Filter the exercises' },
-        select('Course', 'course', [['', 'All courses'], ...Object.entries(COURSES)]),
-        select('Level', 'level', [['', 'All levels'], ...Object.entries(LEVELS).map(([k, v]) => [k, `${k} · ${v}`])]),
-        select('Type', 'type', [['', 'All types'], ...Object.entries(TYPES)]),
-        select('Status', 'status', [['', 'Any status'], ...Object.entries(STATUS).map(([k, v]) => [k, v.label])])),
+        select('Level', 'level', [['', 'All'], ...Object.keys(LEVELS).map((k) => [k, `Level ${k}`])]),
+        select('Type', 'type', [['', 'All'], ['numeric', 'Calculation'], ['choice', 'Choice']]),
+        select('Status', 'status', [['', 'Any'], ...Object.entries(STATUS).map(([k, v]) => [k, v.label])])),
       h('div', { class: 'lrn-listhead' },
         h('span', { class: 'lrn-listhead__n', role: 'status', text: anyFilter ? `${list.length} of ${total} exercises` : `${total} exercises` }),
         anyFilter ? button({ label: 'Clear filters', small: true, kind: 'ghost', icon: 'close' }, () => {
           for (const k of Object.keys(filters)) filters[k] = '';
-          catalogue({ focus: '#lrn-f-course' });
+          catalogue({ focus: '#lrn-f-level' });
         }) : null),
       rt.instructor ? answerKey(list) : (list.length ? listEl : h('p', { class: 'lrn-empty', text: 'No exercise matches these filters.' })),
       h('footer', { class: 'lrn-ws__foot' },
@@ -453,7 +451,7 @@ export function mountExercises(el, rt) {
       clear(root).append(h('article', { class: 'lrn-ex', dataset: { exercise: ex.id }, 'aria-labelledby': 'lrn-ex-h' }, frag));
       heading.id = 'lrn-ex-h';
       if (root.offsetParent === null) return;
-      if (focus) focusHeading(heading);
+      if (focus) focusHeading(heading, root);
       else if (focusSel) { const t = root.querySelector(focusSel); if (t) { try { t.focus({ preventScroll: false }); } catch (err) { t.focus(); } } }
       if (announce) {
         // re-insert so a screen reader announces the new feedback
@@ -552,6 +550,14 @@ export function mountExercises(el, rt) {
     renderExercise();
   });
   rt.progress.on((what) => { if (!current && what.kind === 'reset') catalogue(); });
+
+  // Printing the page with the answer key open prints the worked solutions too.
+  let openedForPrint = [];
+  window.addEventListener('beforeprint', () => {
+    openedForPrint = [...root.querySelectorAll('.lrn-key__sol:not([open])')];
+    for (const d of openedForPrint) d.open = true;
+  });
+  window.addEventListener('afterprint', () => { for (const d of openedForPrint) d.open = false; openedForPrint = []; });
 
   const pending = rt.pending.exercise;
   rt.pending.exercise = undefined;

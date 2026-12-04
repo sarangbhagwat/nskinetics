@@ -147,7 +147,8 @@ export function section(store, key, title, body, { open = false, count = null, i
       count != null && h('span', { class: 'lrn-sec__count', text: String(count) })),
     h('div', { class: 'lrn-sec__body' }, body));
   if (isOpen) el.open = true;
-  el.addEventListener('toggle', () => { if (store) store.setSection(key, el.open); });
+  // `toggle` also fires for the initial state: store only what the reader changed
+  el.addEventListener('toggle', () => { if (store && store.section(key, open) !== el.open) store.setSection(key, el.open); });
   return el;
 }
 
@@ -191,13 +192,22 @@ export function roving(container, selector, { orientation = 'vertical' } = {}) {
   return { sync };
 }
 
-/** Move keyboard focus to a heading (made focusable) without scrolling jumps. */
-export function focusHeading(el) {
+/**
+ * Move keyboard focus to a heading (made focusable) and show the top of the
+ * view it belongs to: the scrolling panel is rewound, or, when the page
+ * itself scrolls, `view` (default: the heading) is brought into sight.
+ */
+export function focusHeading(el, view = null) {
   if (!el) return;
   el.setAttribute('tabindex', '-1');
   try { el.focus({ preventScroll: true }); } catch (err) { el.focus(); }
   const scroller = scrollParent(el);
-  if (scroller) scroller.scrollTop = 0;
+  if (scroller) { scroller.scrollTop = 0; return; }
+  const target = view || el;
+  const r = target.getBoundingClientRect();
+  if (r.top < 0 || r.top > window.innerHeight - 80) {
+    try { target.scrollIntoView({ block: 'start' }); } catch (err) { target.scrollIntoView(); }
+  }
 }
 
 export function scrollParent(el) {

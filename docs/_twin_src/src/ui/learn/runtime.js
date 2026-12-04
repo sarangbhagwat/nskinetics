@@ -23,7 +23,7 @@ import { TOURS } from '../../content/tours.js';
 import { EXERCISES } from '../../content/exercises.js';
 import { KIND_INFO, UNIT_INFO } from '../../content/units.js';
 import { renderLive, createGlossaryMatcher, buildWhereIndex } from './text.js';
-import { createProgressStore, createTourSession } from './model.js';
+import { createProgressStore, createTourSession, parseLearnHash } from './model.js';
 import { h, button } from './dom.js';
 
 export const WORKSPACES = { tours: 'tours', exercises: 'exercises', glossary: 'glossary' };
@@ -170,18 +170,13 @@ function createRuntime(ctx) {
 
     /** Handle a location hash; true when it was one of ours. */
     route(hash) {
-      let name = String(hash || '').replace(/^#/, '');
-      try { name = decodeURIComponent(name); } catch (err) { /* keep as typed */ }
-      const m = /^(tour|exercise|glossary)-([a-z0-9][a-z0-9_-]*)$/i.exec(name);
-      if (!m) return false;
-      const [, kind, id] = m;
-      if (kind === 'glossary') return matcher.entry(id) ? (rt.openGlossary(id), true) : false;
-      if (kind === 'exercise') return EXERCISES.some((e) => e.id === id) ? (rt.openExercise(id), true) : false;
-      if (TOURS.some((t) => t.id === id)) return rt.startTour(id, 0);
-      // "#tour-<id>-<n>": start at the n-th stop (1-based)
-      const s = /^(.*)-(\d+)$/.exec(id);
-      if (s && TOURS.some((t) => t.id === s[1])) return rt.startTour(s[1], Number(s[2]) - 1);
-      return false;
+      const link = parseLearnHash(hash, {
+        tours: TOURS.map((t) => t.id), exercises: EXERCISES.map((e) => e.id), glossary: GLOSSARY.map((g) => g.id),
+      });
+      if (!link) return false;
+      if (link.kind === 'glossary') return rt.openGlossary(link.id);
+      if (link.kind === 'exercise') return rt.openExercise(link.id);
+      return rt.startTour(link.id, link.stop);
     },
     /** Address of this page with a hash, for "copy link". */
     linkTo(hash) {

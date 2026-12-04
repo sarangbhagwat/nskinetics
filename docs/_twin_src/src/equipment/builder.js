@@ -373,6 +373,12 @@ export class Builder {
   /** Add a ready-made Object3D (instanced internals, animated liquids). */
   object(obj) {
     obj.applyMatrix4(this.M);
+    // contract: every mesh carries its base colour; hand-made meshes are left alone by tintEquipment
+    obj.traverse((o) => {
+      if (!o.isMesh || o.userData.baseColor || !o.material?.color) return;
+      o.userData.baseColor = o.material.color.clone();
+      if (!o.userData.eqRanges) o.userData.eqNoTint = true;
+    });
     this.extras.push(obj);
     return obj;
   }

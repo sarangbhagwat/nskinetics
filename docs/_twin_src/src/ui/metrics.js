@@ -380,3 +380,52 @@ export function extraRows(extra) {
 }
 
 export { sum as _sum };
+
+// ------------------------------------------------------------ stream table
+/**
+ * One row per stream of a scenario, in SI-based display units, for the
+ * Streams workspace and its CSV export.
+ * {id, label, name, source, sink, role, phase, areas: [areaIds], F_mass (kg/h),
+ *  F_mol (kmol/h), F_vol (m3/h), T_C, P_bar, H_MW, price ($/kg), cost ($/h),
+ *  x_solids, comp: {chem: kg/h}}
+ */
+export function streamTableRows(raw, scId) {
+  const sc = raw.scenarios[scId];
+  const T = topo(raw);
+  return raw.streams.map((s) => {
+    const st = sc.streams[s.id] ?? {};
+    const areas = [s.source, s.sink].map((u) => T.unit.get(u)?.area).filter(Boolean);
+    return {
+      id: s.id, label: s.label ?? '', name: s.name ?? '', source: s.source ?? '', sink: s.sink ?? '',
+      sourceLabel: T.unit.get(s.source)?.label ?? '', sinkLabel: T.unit.get(s.sink)?.label ?? '',
+      role: s.role, phase: st.F_mass > 0 ? st.phase : null, areas: [...new Set(areas)],
+      F_mass: st.F_mass ?? 0, F_mol: st.F_mol ?? 0, F_vol: st.F_vol ?? 0,
+      T_C: isNum(st.T) ? st.T - 273.15 : null, P_bar: isNum(st.P) ? st.P / 1e5 : null,
+      H_MW: isNum(st.H) ? st.H / 3.6e6 : null, price: st.price ?? 0, cost: st.cost ?? 0,
+      x_solids: st.x_solids ?? null, comp: st.comp ?? {},
+    };
+  });
+}
+
+/** Columns of the stream table / export: [{key, label, units, get(row), spec}]. */
+export function streamColumns(raw) {
+  const base = [
+    { key: 'id', label: 'Stream', get: (r) => r.id, text: true },
+    { key: 'name', label: 'Name', get: (r) => r.name, text: true },
+    { key: 'source', label: 'From', get: (r) => r.sourceLabel, text: true },
+    { key: 'sink', label: 'To', get: (r) => r.sinkLabel, text: true },
+    { key: 'role', label: 'Role', get: (r) => r.role, text: true },
+    { key: 'phase', label: 'Phase', get: (r) => r.phase, text: true },
+    { key: 'F_mass', label: 'Mass flow', units: 'kg/h', get: (r) => r.F_mass, spec: 'auto' },
+    { key: 'F_mol', label: 'Molar flow', units: 'kmol/h', get: (r) => r.F_mol, spec: 'auto' },
+    { key: 'F_vol', label: 'Volumetric flow', units: 'm³/h', get: (r) => r.F_vol, spec: 'auto' },
+    { key: 'T_C', label: 'T', units: '°C', get: (r) => (r.F_mass > 0 ? r.T_C : null), spec: '1f' },
+    { key: 'P_bar', label: 'P', units: 'bar', get: (r) => (r.F_mass > 0 ? r.P_bar : null), spec: 'sig3' },
+    { key: 'H_MW', label: 'Enthalpy flow', units: 'MW', get: (r) => r.H_MW, spec: 'sig3' },
+    { key: 'price', label: 'Price', units: '$/kg', get: (r) => r.price || null, spec: 'sig3' },
+    { key: 'cost', label: 'Value', units: '$/h', get: (r) => r.cost || null, spec: 'auto' },
+  ];
+  const comps = raw.chemicals.map((c) => ({ key: `comp:${c.id}`, label: c.name ?? c.id, units: 'kg/h', chem: c.id,
+    get: (r) => r.comp[c.id] ?? 0, spec: 'auto' }));
+  return { base, comps };
+}

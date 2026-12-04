@@ -33,9 +33,10 @@ export function splitSentences(text) {
   let m;
   while ((m = re.exec(masked))) {
     const end = m.index + m[0].length;
-    // do not split after a one-letter or known abbreviation ("e.g.", "i.e.", "vs.", "approx.")
+    // do not split after a known abbreviation ("e.g.", "i.e.", "vs.", "approx."); a
+    // single letter is not one: sentences here often end in a unit ("... 4.5 h.")
     const before = masked.slice(start, m.index + 1);
-    if (/(?:\b(?:e\.g|i\.e|vs|approx|ca|cf|Fig|No|Eq)\.|\b\p{L}\.)$/u.test(before) && m[0][0] === '.') continue;
+    if (/\b(?:e\.g|i\.e|vs|approx|ca|cf|Fig|No|Eq)\.$/.test(before) && m[0][0] === '.') continue;
     parts.push(masked.slice(start, end));
     start = end;
   }

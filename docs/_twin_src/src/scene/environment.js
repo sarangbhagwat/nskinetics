@@ -1,0 +1,441 @@
+// NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+// Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+//
+// This module is under the MIT open-source license. See
+// https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+// for license details.
+//
+// Everything of the site that is not equipment or piping: ground, area
+// pads, roads, the steel of the pipe rack and of the sub-racks, painted
+// area names, north arrow and scale bar, fence, trucks at the loading
+// points, the sky and the light rig.
+//
+// Cost: the whole environment is ~10 draw calls. Flat layers (ground, apron,
+// roads, pads, paint) are merged per material and separated by polygon
+// offset instead of height, so they never z-fight however far the camera is;
+// steel is one InstancedMesh; one 4096 px shadow map covers the site and is
+// re-rendered only when something that casts a shadow changes.
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import {
+  RACK_HALF, SUB_WIDTH, AISLE, ROAD_WIDTH, Y_EW, Y_NS, TIER_STEP,
+} from './constants.js';
+
+const UP = new THREE.Vector3(0, 1, 0);
+
+/** Flat rectangle in the ground plane as a (non-indexed-safe) geometry. */
+function rect(x0, z0, x1, z1, y = 0) {
+  const g = new THREE.PlaneGeometry(Math.abs(x1 - x0), Math.abs(z1 - z0));
+  g.rotateX(-Math.PI / 2);
+  g.translate((x0 + x1) / 2, y, (z0 + z1) / 2);
+  return g;
+}
+
+function flatMaterial(layer, extra = {}) {
+  // layer 0 is the lowest; higher layers win the depth test where they overlap
+  return new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, polygonOffset: true,
+    polygonOffsetFactor: -layer, polygonOffsetUnits: -4 * layer, ...extra });
+}
+
+/** White text on a transparent canvas; the material colour tints it per theme. */
+function textTexture(lines, { width = 1024, height = 256, sizes = [110, 64], align = 'left' } = {}) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width; canvas.height = height;
+  const c = canvas.getContext('2d');
+  c.fillStyle = '#fff';
+  c.textBaseline = 'alphabetic';
+  c.textAlign = align;
+  let y = 0;
+  lines.forEach((line, i) => {
+    const size = sizes[Math.min(i, sizes.length - 1)];
+    c.font = `${i === 0 ? 700 : 500} ${size}px "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif`;
+    y += size * 1.08;
+    let text = line;
+    const max = width - 16;
+    while (c.measureText(text).width > max && text.length > 4) text = `${text.slice(0, -2).trimEnd()}…`;
+    c.fillText(text, align === 'left' ? 8 : width / 2, y);
+  });
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.generateMipmaps = true;
+  return tex;
+}
+
+function compassTexture(scale) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512; canvas.height = 512;
+  const c = canvas.getContext('2d');
+  c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 10; c.lineJoin = 'round';
+  // north arrow (north is up on the canvas = -Z in the scene)
+  c.beginPath(); c.arc(256, 190, 120, 0, Math.PI * 2); c.stroke();
+  c.beginPath(); c.moveTo(256, 90); c.lineTo(316, 270); c.lineTo(256, 230); c.lineTo(196, 270); c.closePath(); c.fill();
+  c.font = '700 84px "Segoe UI", system-ui, sans-serif'; c.textAlign = 'center';
+  c.fillText('N', 256, 66);
+  // scale bar: the canvas spans 2 * scale metres, the bar is `scale` metres long
+  c.fillRect(128, 400, 256, 14);
+  c.fillRect(128, 380, 10, 44); c.fillRect(374, 380, 10, 44); c.fillRect(251, 388, 10, 30);
+  c.font = '600 56px "Segoe UI", system-ui, sans-serif';
+  c.fillText(`${scale} m`, 256, 486);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+function glowTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128; canvas.height = 128;
+  const c = canvas.getContext('2d');
+  const g = c.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, 'rgba(255,214,150,0.85)');
+  g.addColorStop(0.35, 'rgba(255,196,120,0.32)');
+  g.addColorStop(1, 'rgba(255,180,100,0)');
+  c.fillStyle = g; c.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** A parked road tanker (liquids) or tipper (solids) around the origin, along +X. */
+function truckGeometry(solid, palette) {
+  const parts = [];
+  const paint = (g, hex) => {
+    const c = new THREE.Color(hex);
+    const n = g.getAttribute('position').count;
+    const col = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    parts.push(g.index ? g.toNonIndexed() : g);
+  };
+  paint(new THREE.BoxGeometry(2.3, 2.5, 2.45).translate(4.6, 1.75, 0), palette.truck);            // cab
+  paint(new THREE.BoxGeometry(11.5, 0.3, 2.3).translate(-0.3, 1.05, 0), palette.truckDark);        // chassis
+  if (solid) paint(new THREE.BoxGeometry(8.6, 2.2, 2.5).translate(-1.6, 2.3, 0), palette.truckTank);
+  else paint(new THREE.CylinderGeometry(1.2, 1.2, 8.8, 18).rotateZ(Math.PI / 2).translate(-1.6, 2.45, 0), palette.truckTank);
+  for (const x of [4.3, -3.6, -5.0, 1.6]) {
+    for (const z of [-1.05, 1.05]) paint(new THREE.CylinderGeometry(0.52, 0.52, 0.4, 12).rotateX(Math.PI / 2).translate(x, 0.52, z), palette.truckDark);
+  }
+  const g = mergeGeometries(parts);
+  for (const p of parts) p.dispose();
+  return g;
+}
+
+export class Environment {
+  constructor(renderer, scene) {
+    this.renderer = renderer;
+    this.scene = scene;
+    this.group = new THREE.Group();
+    this.group.name = 'environment';
+    scene.add(this.group);
+    this.disposables = [];
+    this.palette = null;
+    this.shadowDirty = true;
+
+    // --- sky: a gradient dome that follows the camera
+    this.skyUniforms = { uTop: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() }, uBottom: { value: new THREE.Color() } };
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), new THREE.ShaderMaterial({
+      uniforms: this.skyUniforms, side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false,
+      vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); vec4 p = modelViewMatrix * vec4(position, 0.0); gl_Position = projectionMatrix * vec4(p.xyz, 1.0); gl_Position.z = gl_Position.w; }',
+      fragmentShader: `uniform vec3 uTop, uHorizon, uBottom; varying vec3 vDir;
+        void main(){ float h = normalize(vDir).y;
+          vec3 c = h > 0.0 ? mix(uHorizon, uTop, pow(clamp(h, 0.0, 1.0), 0.55)) : mix(uHorizon, uBottom, clamp(-h * 6.0, 0.0, 1.0));
+          gl_FragColor = vec4(c, 1.0);
+          #include <colorspace_fragment>
+        }`,
+    }));
+    this.sky.frustumCulled = false;
+    this.sky.renderOrder = -100;
+    scene.add(this.sky);
+
+    // --- lights
+    this.hemi = new THREE.HemisphereLight(0xffffff, 0x888888, 1);
+    this.sun = new THREE.DirectionalLight(0xffffff, 2);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(4096, 4096);
+    this.sun.shadow.bias = -0.0006;
+    this.sun.shadow.normalBias = 0.06;
+    scene.add(this.hemi, this.sun, this.sun.target);
+    scene.fog = new THREE.Fog(0xffffff, 100, 1000);
+    this.pmrem = null;
+    this.envTarget = null;
+  }
+
+  track(...objs) { for (const o of objs) this.disposables.push(o); return objs[0]; }
+
+  /** Build the static site from the plot plan. */
+  build(layout) {
+    this.layout = layout;
+    const { site, bounds, pads, aisles } = layout;
+    this.radius = Math.hypot(bounds.x1 - bounds.x0, bounds.z1 - bounds.z0) / 2;
+    this.centre = new THREE.Vector3((site.x0 + site.x1) / 2, 0, (site.z0 + site.z1) / 2);
+
+    // ---- flat layers
+    const far = this.radius * 14;
+    this.mGround = this.track(flatMaterial(0));
+    const ground = new THREE.Mesh(this.track(rect(this.centre.x - far, this.centre.z - far, this.centre.x + far, this.centre.z + far)), this.mGround);
+    this.mApron = this.track(flatMaterial(1));
+    const apron = new THREE.Mesh(this.track(rect(bounds.x0, bounds.z0, bounds.x1, bounds.z1)), this.mApron);
+
+    // roads: a ring road around the blocks, the aisles between them, a gate road to the east
+    const ring = { x0: site.x0 - 9, x1: site.x1 + 9, z0: site.z0 - 12, z1: site.z1 + 12 };
+    const hw = ROAD_WIDTH / 2;
+    const roads = [
+      rect(ring.x0 - hw, ring.z0 - hw, ring.x1 + hw, ring.z0 + hw), rect(ring.x0 - hw, ring.z1 - hw, ring.x1 + hw, ring.z1 + hw),
+      rect(ring.x0 - hw, ring.z0 - hw, ring.x0 + hw, ring.z1 + hw), rect(ring.x1 - hw, ring.z0 - hw, ring.x1 + hw, ring.z1 + hw),
+      rect(ring.x1 + hw, -hw, bounds.x1 + far * 0.2, hw), rect(bounds.x0 - far * 0.2, -hw, ring.x0 - hw, hw),
+    ];
+    const lines = [];
+    const dash = (x0, z0, x1, z1) => {
+      const len = Math.hypot(x1 - x0, z1 - z0), n = Math.floor(len / 9);
+      const dx = (x1 - x0) / len, dz = (z1 - z0) / len;
+      for (let i = 0; i < n; i++) {
+        const a = i * 9 + 2, b = a + 4;
+        const ax = x0 + dx * a, az = z0 + dz * a, bx = x0 + dx * b, bz = z0 + dz * b;
+        lines.push(rect(Math.min(ax, bx) - (dz ? 0.09 : 0), Math.min(az, bz) - (dx ? 0.09 : 0), Math.max(ax, bx) + (dz ? 0.09 : 0), Math.max(az, bz) + (dx ? 0.09 : 0)));
+      }
+    };
+    dash(ring.x0, ring.z0, ring.x1, ring.z0); dash(ring.x0, ring.z1, ring.x1, ring.z1);
+    dash(ring.x0, ring.z0, ring.x0, ring.z1); dash(ring.x1, ring.z0, ring.x1, ring.z1);
+    dash(ring.x1 + hw, 0, bounds.x1 + 60, 0);
+    for (const a of aisles) {
+      const zEdge = a.side * (RACK_HALF + 0.9), zRing = a.side < 0 ? ring.z0 : ring.z1;
+      roads.push(rect(a.x - 3, Math.min(zEdge, zRing), a.x + 3, Math.max(zEdge, zRing)));
+    }
+    this.mRoad = this.track(flatMaterial(2));
+    const road = new THREE.Mesh(this.track(mergeGeometries(roads)), this.mRoad);
+    roads.forEach((g) => g.dispose());
+
+    const padGeos = pads.map((p) => rect(p.x0, p.z0, p.x1, p.z1));
+    // the rack runs on its own strip of concrete
+    padGeos.push(rect(site.x0 + 1, -RACK_HALF - 0.4, site.x1 - 1, RACK_HALF + 0.4));
+    this.mPad = this.track(flatMaterial(3));
+    const pad = new THREE.Mesh(this.track(mergeGeometries(padGeos)), this.mPad);
+    padGeos.forEach((g) => g.dispose());
+
+    // paint: pad borders and road markings
+    for (const p of pads) {
+      const t = 0.14;
+      lines.push(rect(p.x0, p.z0, p.x1, p.z0 + t), rect(p.x0, p.z1 - t, p.x1, p.z1), rect(p.x0, p.z0, p.x0 + t, p.z1), rect(p.x1 - t, p.z0, p.x1, p.z1));
+    }
+    this.mPaint = this.track(flatMaterial(4, { roughness: 0.8 }));
+    const paint = new THREE.Mesh(this.track(mergeGeometries(lines)), this.mPaint);
+    lines.forEach((g) => g.dispose());
+    for (const m of [ground, apron, road, pad, paint]) { m.receiveShadow = true; m.matrixAutoUpdate = false; this.group.add(m); }
+    this.groundMesh = ground;
+
+    // ---- painted area names (readable from the south, like the default view)
+    this.decalMaterials = [];
+    const decalGeos = [];
+    for (const p of pads) {
+      const w = Math.min(p.x1 - p.x0 - 3, 46), h = w / 4;
+      const tex = this.track(textTexture([p.code || p.title, p.code ? p.title : ''], { sizes: [120, 60] }));
+      const mat = this.track(new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true,
+        polygonOffsetFactor: -5, polygonOffsetUnits: -20, opacity: 0.6 }));
+      // outside the pad, on the far side from the rack, where no equipment stands
+      const zc = p.side < 0 ? p.z0 - h / 2 - 0.6 : p.z1 + h / 2 + 0.6;
+      const mesh = new THREE.Mesh(this.track(rect(p.x0 + 1, zc - h / 2, p.x0 + 1 + w, zc + h / 2)), mat);
+      mesh.renderOrder = 2;
+      this.decalMaterials.push(mat);
+      this.group.add(mesh);
+      decalGeos.push(mesh);
+    }
+    {
+      const scale = 50;
+      const tex = this.track(compassTexture(scale));
+      const mat = this.track(new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true,
+        polygonOffsetFactor: -5, polygonOffsetUnits: -20, opacity: 0.6 }));
+      const s = scale * 2;
+      const x = bounds.x0 + 1, z = bounds.z1 - s - 1;
+      const mesh = new THREE.Mesh(this.track(rect(x, z, x + s, z + s)), mat);
+      mesh.renderOrder = 2;
+      this.decalMaterials.push(mat);
+      this.group.add(mesh);
+    }
+
+    // ---- steel: rack bents, sub-rack bents, aisle bridges, fence (one InstancedMesh)
+    const boxes = [];                 // [cx, cy, cz, sx, sy, sz, kind]
+    const box = (cx, cy, cz, sx, sy, sz, kind = 0) => boxes.push([cx, cy, cz, sx, sy, sz, kind]);
+    const top = Y_EW + TIER_STEP + 0.45;
+    const zc = RACK_HALF - 0.15;
+    const bay = 6;
+    for (let x = site.x0 + 3; x <= site.x1 - 3 + 1e-6; x += bay) {
+      box(x, top / 2, -zc, 0.3, top, 0.3); box(x, top / 2, zc, 0.3, top, 0.3);
+      box(x, Y_EW - 0.42, 0, 0.24, 0.3, 2 * zc); box(x, Y_EW + TIER_STEP - 0.42, 0, 0.24, 0.3, 2 * zc);
+    }
+    const L = site.x1 - site.x0 - 6;
+    for (const z of [-zc, zc]) { box(this.centre.x, top, z, L, 0.22, 0.22); box(this.centre.x, Y_EW - 0.42, z, L, 0.2, 0.2); }
+    for (const p of pads) {
+      for (const sr of p.subracks) {
+        const zs = SUB_WIDTH / 2 - 0.1, h = Y_EW + 0.3;
+        const n = Math.max(1, Math.round((sr.x1 - sr.x0 - 2) / bay));
+        const step = (sr.x1 - sr.x0 - 2) / n;
+        for (let i = 0; i <= n; i++) {
+          const x = sr.x0 + 1 + i * step;
+          box(x, h / 2, sr.z - zs, 0.22, h, 0.22); box(x, h / 2, sr.z + zs, 0.22, h, 0.22);
+          box(x, Y_EW - 0.4, sr.z, 0.2, 0.24, 2 * zs);
+        }
+        box((sr.x0 + sr.x1) / 2, h, sr.z - zs, sr.x1 - sr.x0 - 2, 0.16, 0.16);
+        box((sr.x0 + sr.x1) / 2, h, sr.z + zs, sr.x1 - sr.x0 - 2, 0.16, 0.16);
+      }
+    }
+    for (const ch of layout.channels) {
+      if (ch.axis !== 'z') continue;
+      // pipe bridge over the aisle road: portals wide enough for a truck
+      const h = Y_NS + 0.45, half = 3.4;
+      const z0 = ch.lo < 0 ? ch.lo : RACK_HALF + 1.2, z1 = ch.hi > 0 ? ch.hi : -RACK_HALF - 1.2;
+      const n = Math.max(1, Math.round(Math.abs(z1 - z0) / bay));
+      for (let i = 0; i <= n; i++) {
+        const z = z0 + (z1 - z0) * (i / n);
+        box(ch.c - half, h / 2, z, 0.22, h, 0.22); box(ch.c + half, h / 2, z, 0.22, h, 0.22);
+        box(ch.c, Y_NS - 0.38, z, 2 * half, 0.24, 0.2);
+      }
+    }
+    // fence
+    const f = { x0: bounds.x0 + 3, x1: bounds.x1 - 3, z0: bounds.z0 + 3, z1: bounds.z1 - 3 };
+    for (const [x0, z0, x1, z1] of [[f.x0, f.z0, f.x1, f.z0], [f.x0, f.z1, f.x1, f.z1], [f.x0, f.z0, f.x0, f.z1], [f.x1, f.z0, f.x1, f.z1]]) {
+      const len = Math.hypot(x1 - x0, z1 - z0), n = Math.round(len / 5);
+      for (let i = 0; i <= n; i++) box(x0 + (x1 - x0) * (i / n), 1.1, z0 + (z1 - z0) * (i / n), 0.07, 2.2, 0.07, 1);
+      for (const y of [2.15, 1.2]) box((x0 + x1) / 2, y, (z0 + z1) / 2, Math.abs(x1 - x0) + 0.05, 0.05, Math.abs(z1 - z0) + 0.05, 1);
+    }
+    this.mSteel = this.track(new THREE.MeshStandardMaterial({ roughness: 0.65, metalness: 0.25 }));
+    const steel = new THREE.InstancedMesh(this.track(new THREE.BoxGeometry(1, 1, 1)), this.mSteel, boxes.length);
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
+    boxes.forEach((b, i) => { steel.setMatrixAt(i, m4.compose(v.set(b[0], b[1], b[2]), q, sc.set(b[3], b[4], b[5]))); });
+    this.steelKinds = boxes.map((b) => b[6]);
+    steel.instanceMatrix.needsUpdate = true;
+    steel.castShadow = true; steel.receiveShadow = true;
+    steel.frustumCulled = false;
+    this.steel = steel;
+    this.group.add(steel);
+
+    // ---- lamps (night shift): heads on every third rack bent + pools of light on the ground
+    const lamps = [];
+    for (let x = site.x0 + 3; x <= site.x1 - 3; x += bay * 3) { lamps.push([x, top + 0.2, -zc - 0.5], [x, top + 0.2, zc + 0.5]); }
+    for (const p of pads) {
+      const zOut = p.side < 0 ? p.z0 : p.z1;
+      for (let x = p.x0 + 6; x < p.x1 - 3; x += 24) lamps.push([x, 9, zOut]);
+    }
+    this.mLamp = this.track(new THREE.MeshBasicMaterial({ color: 0xffe2b0, fog: false }));
+    const heads = new THREE.InstancedMesh(this.track(new THREE.SphereGeometry(0.28, 8, 6)), this.mLamp, lamps.length);
+    lamps.forEach((p, i) => heads.setMatrixAt(i, m4.makeTranslation(p[0], p[1], p[2])));
+    heads.frustumCulled = false;
+    const pools = mergeGeometries(lamps.map((p) => rect(p[0] - 11, p[2] - 11, p[0] + 11, p[2] + 11)));
+    this.mPool = this.track(new THREE.MeshBasicMaterial({ map: this.track(glowTexture()), transparent: true, depthWrite: false,
+      blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -24, opacity: 0.5, fog: true }));
+    const pool = new THREE.Mesh(this.track(pools), this.mPool);
+    pool.renderOrder = 3;
+    // lamp posts on the pads belong to the steel look but are few: reuse the lamp head material's instancing budget
+    this.lampGroup = new THREE.Group();
+    this.lampGroup.add(heads, pool);
+    this.group.add(this.lampGroup);
+
+    // ---- trucks (positions come from the pipe router)
+    this.truckGroup = new THREE.Group();
+    this.group.add(this.truckGroup);
+    this.shadowDirty = true;
+  }
+
+  /** @param {Array<{x, z, yaw, solid}>} list  parking positions (yaw in quarter turns) */
+  setTrucks(list) {
+    this.truckList = list;
+    for (const m of this.truckGroup.children) m.geometry.dispose();
+    this.truckGroup.clear();
+    if (!this.mTruck) this.mTruck = this.track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.2 }));
+    for (const t of list) {
+      const mesh = new THREE.Mesh(truckGeometry(t.solid, this.palette), this.mTruck);
+      mesh.position.set(t.x, 0, t.z);
+      mesh.rotation.y = t.yaw * Math.PI / 2;
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      this.truckGroup.add(mesh);
+    }
+    this.shadowDirty = true;
+  }
+
+  setTheme(palette) {
+    this.palette = palette;
+    this.skyUniforms.uTop.value.setHex(palette.skyTop);
+    this.skyUniforms.uHorizon.value.setHex(palette.skyHorizon);
+    this.skyUniforms.uBottom.value.setHex(palette.skyBottom);
+    this.scene.fog.color.setHex(palette.fog);
+    this.hemi.color.setHex(palette.hemiSky); this.hemi.groundColor.setHex(palette.hemiGround); this.hemi.intensity = palette.hemiIntensity;
+    this.sun.color.setHex(palette.sun); this.sun.intensity = palette.sunIntensity;
+    this.renderer.toneMappingExposure = palette.exposure;
+    if (this.layout) {
+      this.mGround.color.setHex(palette.ground); this.mApron.color.setHex(palette.apron);
+      this.mRoad.color.setHex(palette.road); this.mPad.color.setHex(palette.pad); this.mPaint.color.setHex(palette.roadLine);
+      for (const m of this.decalMaterials) m.color.setHex(palette.paint);
+      const c = new THREE.Color(), steelC = new THREE.Color(palette.rackSteel), fenceC = new THREE.Color(palette.fence);
+      this.steelKinds.forEach((k, i) => this.steel.setColorAt(i, c.copy(k ? fenceC : steelC)));
+      this.steel.instanceColor.needsUpdate = true;
+      this.lampGroup.visible = palette.lamps > 0;
+      this.scene.fog.near = this.radius * palette.fogNear;
+      this.scene.fog.far = this.radius * palette.fogFar;
+      this.placeSun();
+      if (this.truckList) this.setTrucks(this.truckList);
+    }
+    this.buildEnvMap();
+    this.shadowDirty = true;
+  }
+
+  /** Aim the single shadow map at the site: an orthographic frustum that just contains it. */
+  placeSun() {
+    const { bounds } = this.layout;
+    const dir = new THREE.Vector3(...this.palette.sunDir).normalize();
+    const target = this.centre.clone();
+    this.sun.target.position.copy(target);
+    this.sun.position.copy(target).addScaledVector(dir, this.radius * 2.2);
+    this.sun.target.updateMatrixWorld();
+    this.sun.updateMatrixWorld();
+    const cam = this.sun.shadow.camera;
+    cam.position.copy(this.sun.position);
+    cam.up.copy(UP);
+    cam.lookAt(target);
+    cam.updateMatrixWorld();
+    const inv = cam.matrixWorld.clone().invert();
+    const box = new THREE.Box3();
+    const p = new THREE.Vector3();
+    for (const x of [bounds.x0 + 14, bounds.x1 - 14]) for (const z of [bounds.z0 + 14, bounds.z1 - 14]) for (const y of [0, 70]) box.expandByPoint(p.set(x, y, z).applyMatrix4(inv));
+    cam.left = box.min.x; cam.right = box.max.x; cam.bottom = box.min.y; cam.top = box.max.y;
+    cam.near = Math.max(1, -box.max.z - 5); cam.far = -box.min.z + 5;
+    cam.updateProjectionMatrix();
+    this.shadowDirty = true;
+  }
+
+  /** Image-based light from the sky gradient itself, so metals have something to reflect. */
+  buildEnvMap() {
+    try {
+      this.pmrem ??= new THREE.PMREMGenerator(this.renderer);
+      const s = new THREE.Scene();
+      const dome = new THREE.Mesh(this.sky.geometry, this.sky.material.clone());
+      dome.material.depthTest = false;
+      dome.scale.setScalar(50);
+      s.add(dome);
+      const old = this.envTarget;
+      this.envTarget = this.pmrem.fromScene(s, 0.03, 1, 200);
+      dome.material.dispose();
+      this.scene.environment = this.envTarget.texture;
+      this.scene.environmentIntensity = this.palette.envIntensity;
+      old?.dispose();
+    } catch (err) {
+      console.warn('[scene] environment map unavailable', err);
+      this.scene.environment = null;
+    }
+  }
+
+  update(camera) {
+    this.sky.position.copy(camera.position);
+    this.sky.scale.setScalar(camera.far * 0.9);
+  }
+
+  dispose() {
+    for (const m of this.truckGroup?.children ?? []) m.geometry.dispose();
+    for (const d of this.disposables) d.dispose?.();
+    this.steel?.dispose();
+    this.sky.geometry.dispose(); this.sky.material.dispose();
+    this.sun.shadow.map?.dispose();
+    this.envTarget?.dispose();
+    this.pmrem?.dispose();
+    this.scene.environment = null;
+    this.scene.remove(this.group, this.sky, this.hemi, this.sun, this.sun.target);
+  }
+}

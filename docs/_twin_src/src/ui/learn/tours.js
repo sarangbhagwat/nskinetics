@@ -414,7 +414,7 @@ export function mountTours(el, rt) {
     const afterIco = els.next.querySelector('.lrn-ico');
     afterIco.replaceWith(icon(last ? 'check' : 'arrowRight'));
     renderAuto();
-    if (focus && root.offsetParent !== null) focusHeading(els.heading);
+    if (focus && root.offsetParent !== null) focusHeading(els.heading, root);
   }
 
   // --------------------------------------------------------- wiring

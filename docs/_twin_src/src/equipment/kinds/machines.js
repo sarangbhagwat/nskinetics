@@ -31,7 +31,7 @@ export function compressor(b, d) {
   const y0 = 0.55, ya = y0 + 1.25 * s;                                         // shaft axis
   // motor
   const rm = 0.62 * s, Lm = 2.2 * s;
-  b.along([L / 2 - 0.2 * s, ya, 0], [-1, 0, 0], () => F.motor(b, rm, Lm, { feet: false }));
+  b.along([L / 2 - 0.2 * s - Lm, ya, 0], [1, 0, 0], () => F.motor(b, rm, Lm, { feet: false }));    // shaft end towards the gearbox
   b.box(L / 2 - 0.2 * s - Lm * 0.55, y0, 0, Lm * 0.7, ya - rm * 0.95 - y0, rm * 1.7, 'motor', { shade: 0.8 });
   // gearbox (speed increaser) and coupling guards
   const xg = L / 2 - 0.2 * s - Lm - 0.75 * s;
@@ -55,7 +55,7 @@ export function compressor(b, d) {
   const ri = 0.3 * s, zi = -(W / 2 + 0.9 * s);
   for (let k = 0; k < stages; k++) {
     const yi = 0.25 + 0.5 + ri + k * (ri * 2 + 0.25);
-    F.exchangerBody(b, xc0 - 0.2 * s, yi, zi, ri, Lc + 0.9 * s, { key: k === stages - 1 ? 'steel' : 'steel', headKey: 'svcWater' });
+    F.exchangerBody(b, xc0 - 0.2 * s, yi, zi, ri, Lc + 0.9 * s, { headKey: 'svcWater' });
     // stage discharge -> cooler -> next stage suction
     const xs = xc0 + Lc * (0.06 + k * 0.3 + 0.12);
     b.pipe([[xs, ya - rc * 0.8, -rc * 0.3], [xs, yi, -rc * 0.3 - 0.3], [xs, yi, zi + ri - 0.02]], 0.13 * s, 'pipe', { bend: 0.3 * s });
@@ -177,9 +177,9 @@ export function centrifuge(b, d) {
   b.rod([xL, yd - 0.8, zA], [xL, yd - 0.8, Dp / 2 + 0.5], 0.14 * s, 'pipe');
   b.box(xS, yd - 1.6, (zA + zB) / 2 + 0.3, 0.7, 0.5, zB - zA + 2.2, 'galvanized');                             // cake conveyor
   for (const zz of [zA - 0.5, zB + 1.0]) b.box(xS, 0.15, zz, 0.15, yd - 1.75, 0.15, 'steelDark');
-  const solidsPort = () => b.port('out', [xS, yd - 1.35, zB + 1.4], [0, 0, 1], { r: 0.22, len: 0.3, index: sludge ? 1 : 0 });
-  const liquidPort = () => b.port('out', [xL, yd - 0.8, Dp / 2 + 0.5], [0, 0, 1], { r: 0.14 * s, index: sludge ? 0 : 1 });
-  solidsPort(); liquidPort();
+  // BioSTEAM orders the outlets [solids, liquid] for the DDGS decanter and [centrate, sludge] for the sludge centrifuge
+  b.port('out', [xS, yd - 1.35, zB + 1.4], [0, 0, 1], { r: 0.22, len: 0.3, index: sludge ? 1 : 0 });
+  b.port('out', [xL, yd - 0.8, Dp / 2 + 0.5], [0, 0, 1], { r: 0.14 * s, index: sludge ? 0 : 1 });
   b.restPorts('in', (k) => ({ pos: [-W / 2, yf + 0.5 + k * 0.3, 0], dir: [-1, 0, 0], r: 0.08 }));
   b.restPorts('out', (k) => ({ pos: [W / 2, yf + 0.5 + k * 0.3, 0], dir: [1, 0, 0], r: 0.08 }));
   b.info = { flow_m3h: Q, machines: n, bowlDiameter: 2 * rb, bowlLength: Lb, type: 'decanter' };

@@ -420,3 +420,27 @@ export function createTourSession(host) {
   };
   return api;
 }
+
+// ------------------------------------------------------------ deep links
+/**
+ * Read a location hash of the learning UI:
+ *   #tour-<id>          -> {kind: 'tour', id, stop: 0}
+ *   #tour-<id>-<n>      -> {kind: 'tour', id, stop: n - 1}   (n-th stop, 1-based)
+ *   #exercise-<id>      -> {kind: 'exercise', id}
+ *   #glossary-<id>      -> {kind: 'glossary', id}
+ * Returns null for any other hash, and for ids that do not exist.
+ * `known` = {tours: [id], exercises: [id], glossary: [id]}.
+ */
+export function parseLearnHash(hash, known) {
+  let name = String(hash || '').replace(/^#/, '');
+  try { name = decodeURIComponent(name); } catch (err) { /* keep as typed */ }
+  const m = /^(tour|exercise|glossary)-([A-Za-z0-9][A-Za-z0-9_-]*)$/.exec(name);
+  if (!m) return null;
+  const [, kind, id] = m;
+  if (kind === 'glossary') return known.glossary.includes(id) ? { kind, id } : null;
+  if (kind === 'exercise') return known.exercises.includes(id) ? { kind, id } : null;
+  if (known.tours.includes(id)) return { kind, id, stop: 0 };
+  const s = /^(.*)-(\d+)$/.exec(id);
+  if (s && known.tours.includes(s[1]) && Number(s[2]) >= 1) return { kind, id: s[1], stop: Number(s[2]) - 1 };
+  return null;
+}

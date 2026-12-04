@@ -70,7 +70,6 @@ export function createLearnCard(unitId, ctx) {
 
     // ---- essence: what it is here, and what it is in general
     frag.append(h('header', { class: 'lrn-card__head' },
-      h('div', { class: 'lrn-eyebrow' }, icon('cap'), h('span', { text: 'How it works' })),
       h('h3', { class: 'lrn-card__title', text: kind?.title || unit.name || unit.label })));
     if (info?.role) {
       frag.append(h('div', { class: 'lrn-role' },
@@ -94,7 +93,7 @@ export function createLearnCard(unitId, ctx) {
       frag.append(section(rt.progress, 'card.notes', `In scenario ${rt.scenarioShort(sc)}`, list(notes, 'lrn-list lrn-list--notes'), { open: true, count: notes.length }));
     }
 
-    if (kind?.how) frag.append(section(rt.progress, 'card.how', 'How it works', h('p', null, rt.rich(kind.how)), { open: true }));
+    if (kind?.how) frag.append(section(rt.progress, 'card.how', 'How it operates', h('p', null, rt.rich(kind.how)), { open: true }));
 
     if (kind?.principles?.length) {
       frag.append(section(rt.progress, 'card.principles', 'Key principles',

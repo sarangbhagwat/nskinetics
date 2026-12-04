@@ -181,7 +181,8 @@ export function computeLayout(model, sizes, plan = PLOT_PLAN) {
   // ----------------------------------------------------- block geometry
   const gapBetween = (a, b) => {
     const da = dims(a), db = dims(b);
-    return Math.min(6.5, GAP_MAIN + 0.045 * Math.max(da.w, da.d, db.w, db.d));
+    // room for the risers of both units, growing with the size of the larger one
+    return Math.min(6.5, GAP_MAIN + 0.1 * Math.max(da.w, da.d, db.w, db.d));
   };
   const units = new Map();
   const channels = [];

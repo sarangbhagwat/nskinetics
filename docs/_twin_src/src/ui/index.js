@@ -10,8 +10,10 @@
 //   const ui = createUI(root, ctx);
 //   ui.viewport                      element the scene renders into (fills the window below the top bar)
 //   ui.attachScene(scene)            after createScene; uses scene.setInsets / scene.pipeLegend when present
-//   ui.registerWorkspace({id, title, icon?, order?, mount(el, ctx), onShow?(), onHide?()})
+//   ui.registerWorkspace({id, title, icon?, order?, mount(el, ctx), onShow?(), onHide?(), short?, wide?})
 //        icon: a name of the shell icon set (dom.js ICON_NAMES), an SVG string, or a Node
+//        short: label under the rail icon (default title); wide: widen the panel while shown
+//        mount's container fills the panel body (class tw-ws); it scrolls with the body
 //   ui.openWorkspace(id)
 //   ui.toast(message, kind?)         kind: 'info' | 'good' | 'warn' | 'bad'
 //   ui.openDialog({title, body: Node, wide?}) -> {close()}
@@ -113,8 +115,8 @@ export function createUI(root, ctx) {
   }
   function clampWidths() {
     const w = main.clientWidth || window.innerWidth;
-    const railW = mode === 'phone' ? 0 : 52;
-    const minView = mode === 'wide' ? 260 : 0;
+    const railW = mode === 'phone' ? 0 : 68;
+    const minView = mode === 'wide' ? 380 : 0;
     panels.side.width = Math.round(Math.min(Math.max(panels.side.width, 280), Math.max(280, w * 0.6)));
     panels.insp.width = Math.round(Math.min(Math.max(panels.insp.width, 300), Math.max(300, w * 0.5)));
     if (mode === 'wide' && panels.side.open && panels.insp.open) {
@@ -136,9 +138,13 @@ export function createUI(root, ctx) {
     root.dataset.layout = mode;
     const w = main.clientWidth || window.innerWidth;
     const widths = clampWidths();
-    const sideW = panels.side.wide && mode === 'wide' ? Math.round(Math.min(w * 0.62, Math.max(widths.side, 720))) : widths.side;
-    main.style.setProperty('--side-w', `${mode === 'compact' ? Math.min(sideW, w - 52) : sideW}px`);
-    main.style.setProperty('--insp-w', `${mode === 'compact' ? Math.min(widths.insp, w - 52) : widths.insp}px`);
+    let sideW = widths.side;
+    if (panels.side.wide && mode === 'wide') {
+      const room = w - 68 - (panels.insp.open ? widths.insp : 0) - 260; // keep 260 px of 3D visible
+      sideW = Math.round(Math.max(widths.side, Math.min(w * 0.62, 760, room)));
+    }
+    main.style.setProperty('--side-w', `${mode === 'compact' ? Math.min(sideW, w - 68) : sideW}px`);
+    main.style.setProperty('--insp-w', `${mode === 'compact' ? Math.min(widths.insp, w - 68) : widths.insp}px`);
     root.classList.toggle('is-side-open', panels.side.open);
     root.classList.toggle('is-insp-open', panels.insp.open);
     side.hidden = false;
@@ -150,25 +156,22 @@ export function createUI(root, ctx) {
     sideExpand.setAttribute('aria-label', panels.side.wide ? 'Narrow panel' : 'Widen panel');
     sideExpand.dataset.tip = panels.side.wide ? 'Narrow the panel' : 'Widen the panel (tables, charts)';
     sideExpand.setAttribute('aria-pressed', String(!!panels.side.wide));
+    sideClose.replaceChildren(icon(mode === 'phone' ? 'chevronDown' : 'chevronLeft'));
     updateRailState();
     renderBottomNav();
     requestAnimationFrame(reportInsets);
   }
   function reportInsets() {
-    const m = main.getBoundingClientRect();
-    const cover = (el, open) => (open ? el.getBoundingClientRect() : null);
+    // From layout sizes (offset*), not from rects: panels slide with a
+    // transform, and the scene needs the final insets, not a mid-animation one.
     let left = 0; let right = 0; let bottom = 0;
     if (mode === 'phone') {
-      const nav = bottomNav.getBoundingClientRect();
-      bottom = nav.height;
-      const sheet = panels.side.open ? side : panels.insp.open ? inspEl : null;
-      if (sheet) bottom = Math.max(bottom, m.bottom - sheet.getBoundingClientRect().top);
+      bottom = bottomNav.offsetHeight;
+      if (panels.side.open) bottom += side.offsetHeight + rail.offsetHeight;
+      else if (panels.insp.open) bottom += inspEl.offsetHeight;
     } else {
-      left = rail.getBoundingClientRect().right - m.left;
-      const s = cover(side, panels.side.open);
-      if (s) left = Math.max(left, s.right - m.left);
-      const i = cover(inspEl, panels.insp.open);
-      if (i) right = m.right - i.left;
+      left = rail.offsetWidth + (panels.side.open ? side.offsetWidth : 0);
+      right = panels.insp.open ? inspEl.offsetWidth : 0;
     }
     const insets = { left: Math.round(left), right: Math.round(right), top: 0, bottom: Math.round(bottom) };
     main.style.setProperty('--inset-left', `${insets.left}px`);
@@ -193,14 +196,14 @@ export function createUI(root, ctx) {
     layout();
   }
   sideClose.addEventListener('click', () => { setPanel('side', false); railTabs.get(state.workspace)?.focus(); });
-  sideExpand.addEventListener('click', () => { panels.side.wide = !panels.side.wide; persist(); layout(); });
+  sideExpand.addEventListener('click', () => { panels.side.wide = !panels.side.wide; panels.side.autoWide = false; persist(); layout(); });
   inspToggle.addEventListener('click', () => { setPanel('insp', true); inspEl.querySelector('.tw-insp__body')?.focus({ preventScroll: true }); });
 
   function resizer(handle, which, sign) {
     let startX = 0; let startW = 0;
     const move = (e) => {
       panels[which].width = startW + sign * (e.clientX - startX);
-      if (which === 'side') panels.side.wide = false;
+      if (which === 'side') { panels.side.wide = false; panels.side.autoWide = false; }
       layout();
     };
     const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); root.classList.remove('is-resizing'); persist(); };
@@ -299,6 +302,10 @@ export function createUI(root, ctx) {
       }
     }
     ws.el.hidden = false;
+    // workspaces that hold wide tables (wide: true) widen the panel while shown,
+    // unless the user has set the width by hand since
+    if (ws.wide && !panels.side.wide && mode === 'wide') { panels.side.wide = true; panels.side.autoWide = true; layout(); }
+    else if (!ws.wide && panels.side.autoWide) { panels.side.wide = false; panels.side.autoWide = false; layout(); }
     sideTitle.textContent = ws.title;
     shownWs = ws;
     try { ws.onShow?.(); } catch (e) { console.error(e); }
@@ -357,8 +364,10 @@ export function createUI(root, ctx) {
   const inspector = createInspector(inspEl, ctx, ui, { close: () => setPanel('insp', false) });
 
   registerWorkspace({ id: 'explore', title: 'Explore', icon: 'explore', order: 0, mount: (el) => mountExplore(el, ctx, ui) });
-  registerWorkspace({ id: 'economics', title: 'Economics', icon: 'economics', order: 60, mount: (el) => mountEconomics(el, ctx, ui) });
-  registerWorkspace({ id: 'streams', title: 'Streams', icon: 'table', order: 70, mount: (el) => mountStreams(el, ctx, ui) });
+  let econ = null;
+  registerWorkspace({ id: 'economics', title: 'Economics', icon: 'economics', order: 60,
+    mount: (el) => { econ = mountEconomics(el, ctx, ui); }, onHide: () => econ?.onHide?.() });
+  registerWorkspace({ id: 'streams', title: 'Streams', icon: 'table', order: 70, wide: true, mount: (el) => mountStreams(el, ctx, ui) });
   registerWorkspace({ id: 'about', title: 'About', icon: 'about', order: 100, mount: (el) => mountAbout(el, ctx, ui) });
 
   function attachScene(s) {

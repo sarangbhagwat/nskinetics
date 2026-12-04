@@ -274,7 +274,10 @@ export function jet_cooker(b, d) {
     if (k % 2 === 0) pts.push([xa, y, 0], [xb, y, 0]); else pts.push([xb, y, 0], [xa, y, 0]);
   }
   const yTop = y0 + (passes - 1) * dz;
-  b.pipe(pts, rh, 'insulation', { bend: dz / 2, steps: b.hi ? 8 : 4 });
+  // the first pass is a sectionable shell so the cutaway can show the mash inside
+  const run = b.shell(xa - 0.02, y0, 0, { axis: 'x', gap: 2.2 });
+  run.lathe([[0, 0], [rh, 0], [rh, Lp * 0.86], [0, Lp * 0.86]], 'insulation');
+  b.pipe([[xa + Lp * 0.84, y0, 0], ...pts.slice(1)], rh, 'insulation', { bend: dz / 2, steps: b.hi ? 8 : 4 });
   // support rack
   for (const x of [xa + 0.6, 0, xb - 0.6]) {
     for (const z of [-rh - 0.15, rh + 0.15]) b.box(x, 0.2, z, 0.12, yTop + rh + 0.2, 0.12, 'steelDark');
@@ -282,7 +285,8 @@ export function jet_cooker(b, d) {
   }
   // hydroheater: venturi body with the steam inlet on top
   const xj = xa - 1.6;
-  b.lathe(xj - 0.9, y0, 0, [[0, 0], [rh * 0.7, 0], [rh * 0.7, 0.3], [rh * 1.5, 0.5], [rh * 1.5, 1.1], [rh * 0.8, 1.6], [rh, 2.0], [rh, 2.5], [0, 2.5]], 'stainless', { axis: 'x' });
+  const hh = b.shell(xj - 0.9, y0, 0, { axis: 'x', gap: 2.2 });
+  hh.lathe([[0, 0], [rh * 0.7, 0], [rh * 0.7, 0.3], [rh * 1.5, 0.5], [rh * 1.5, 1.1], [rh * 0.8, 1.6], [rh, 2.0], [rh, 2.5], [0, 2.5]], 'stainless');
   b.box(xj - 0.1, 0.2, 0, 0.5, y0 - rh * 1.5 - 0.2, rh * 2, 'steelDark');
   b.port('in', [xj - 0.9, y0, 0], [-1, 0, 0], { r: rh * 0.7, len: 0.35, index: 0 });
   b.rod([xj - 0.1, y0, 0], [xj - 0.1, y0 + rh * 1.5 + 0.5, 0], rh * 0.6, 'insulation');
@@ -308,6 +312,9 @@ export function jet_cooker(b, d) {
   // cutaway: the venturi and steam nozzle inside the hydroheater
   b.internals((c) => {
     c.lathe(xj - 0.9, y0, 0, [[rh * 0.65, 0.3], [rh * 0.25, 1.1], [rh * 0.25, 1.4], [rh * 0.9, 2.3]], 'accent', { axis: 'x' });
+    // steam jet meeting the slurry in the combining tube, cooked mash filling the hold tube
+    c.lathe(xj - 0.9, y0, 0, [[0, 0.75], [rh * 0.2, 0.8], [rh * 0.22, 1.5], [0, 2.2]], 'svcSteam', { axis: 'x', layer: 'glass', alpha: 0.7 });
+    c.rod([xa, y0, 0], [xa + Lp * 0.84, y0, 0], rh * 0.93, 'slurry', { layer: 'glass', alpha: 0.75 });
   });
 }
 

@@ -9,7 +9,7 @@
 // the plant overview when nothing is selected.
 import { h, icon, iconButton } from './dom.js';
 import { section, kv, pill, tag, sortableTable, deltaEl } from './widgets.js';
-import { num, qty, pct, delta, toSI, conv, agentName, streamName, PHASE_LABEL, ROLE_LABEL, DASH } from './format.js';
+import { num, qty, pct, delta, toSI, conv, money, agentName, streamName, PHASE_LABEL, ROLE_LABEL, DASH } from './format.js';
 import { unitBalance, unitEnergy, plantMetrics, areaSummary, extraRows, closureTone } from './metrics.js';
 import { lineChart, barChart, compositionBar, chemColor } from './charts.js';
 import { getUnitInfo, unitNoteTexts, noteApplies } from '../content/units.js';
@@ -21,7 +21,9 @@ let learnPromise = null;
 function loadLearn() {
   if (!learnPromise) {
     const suffix = '';
-    learnPromise = import(`./learn${suffix}.js`).then((m) => (typeof m.createLearnCard === 'function' ? m : null)).catch(() => null);
+    // a missing file makes the bundled glob throw synchronously: start inside then()
+    learnPromise = Promise.resolve().then(() => import(`./learn${suffix}.js`))
+      .then((m) => (typeof m.createLearnCard === 'function' ? m : null)).catch(() => null);
   }
   return learnPromise;
 }
@@ -69,6 +71,7 @@ export function createInspector(el, ctx, ui, { close }) {
   focusBtn.addEventListener('click', () => { const s = state.selection; if (s) bus.emit('camera:focus', { type: s.type, id: s.id }); });
   clearBtn.addEventListener('click', () => setState({ selection: null }));
   collapseBtn.addEventListener('click', () => close());
+  bus.on('ui:layout', ({ mode }) => collapseBtn.replaceChildren(icon(mode === 'phone' ? 'chevronDown' : 'chevronRight')));
 
   const select = (sel) => ui.select(sel, { focus: true });
   const unitBtn = (id, { withName = false } = {}) => {
@@ -204,10 +207,10 @@ export function createInspector(el, ctx, ui, { close }) {
           ['Throughput', qty(Math.max(bal?.in ?? 0, st?.F_mass_in ?? 0), 'kg/h'), 'Total mass flow of the inlet streams.'],
           en && en.power ? ['Electricity', qty(en.power, 'kW'), en.power < 0 ? 'Negative: the unit produces electricity.' : 'Electric power drawn.'] : null,
           en && en.net ? ['Net heat duty', qty(conv(en.net, 'MW'), 'MW'), 'Sum of the utility duties: + heating, − cooling.'] : null,
-          st?.installed_cost ? ['Installed cost', qty(conv(st.installed_cost, 'M$'), 'M$', 'sig3'), 'Purchase cost times the bare-module factor.'] : null,
+          st?.installed_cost ? ['Installed cost', money(st.installed_cost), 'Purchase cost times the bare-module factor.'] : null,
           ...keyRows.map(extraKv),
         ]),
-        notes.length ? h('ul', { class: 'tw-notes' }, ...notes.map((t) => h('li', { text: t }))) : null), { id: 'summary' }));
+        notes.length ? h('ul', { class: 'tw-notes', 'data-fallback-notes': '' }, ...notes.map((t) => h('li', { text: t }))) : null), { id: 'summary' }));
     }
 
     // how it works
@@ -215,8 +218,16 @@ export function createInspector(el, ctx, ui, { close }) {
     wrap.appendChild(section('How it works', learnHost, { id: 'learn', open: true }));
     loadLearn().then((m) => {
       if (!m || !learnHost.isConnected) return;
-      try { learnHost.replaceChildren(m.createLearnCard(id, ctx)); } catch (e) { console.error('[ui] createLearnCard failed', e); }
+      try {
+        learnHost.replaceChildren(m.createLearnCard(id, ctx));
+        wrap.querySelector('[data-fallback-notes]')?.remove(); // the card shows the scenario notes itself
+      } catch (e) { console.error('[ui] createLearnCard failed', e); }
     });
+
+    // fermentor: the batch behind the unit
+    if (u.kind === 'fermentor' && active && data.scenario().fermentation?.t?.length) {
+      wrap.appendChild(section('Batch trajectory', batchChart(data.scenario().fermentation), { id: 'batch' }));
+    }
 
     // streams in/out
     wrap.appendChild(section('Streams in and out', streamTable(u), { id: 'streams' }));
@@ -262,6 +273,25 @@ export function createInspector(el, ctx, ui, { close }) {
     else if (typeof r.value === 'number') v = r.pct ? pct(r.value) : qty(r.value, r.units);
     else v = String(r.value);
     return [r.label, v, null];
+  }
+
+  function batchChart(f) {
+    const host = h('div');
+    const meta = f.seriesMeta ?? {};
+    const keys = ['glucose', 'ethanol', 'isobutanol', 'cells'].filter((k) => Array.isArray(f.series?.[k]) && f.series[k].some((v) => v > 1e-6));
+    const colors = { glucose: 'glucose', ethanol: 'ethanol', isobutanol: 'isobutanol', cells: 'cells' };
+    const ev = f.events ?? {};
+    const markers = [
+      ...(ev.spikes ?? []).map((t, i) => ({ x: t, label: i === 0 ? 'spikes' : '' })),
+      Number.isFinite(ev.aeration_end) ? { x: ev.aeration_end, label: 'air off' } : null,
+      Number.isFinite(ev.tau) ? { x: ev.tau, label: 'τ', color: 'accent' } : null,
+    ].filter(Boolean);
+    lineChart(host, {
+      series: keys.map((k) => ({ id: k, label: meta[k]?.label ?? k, color: colors[k], x: f.t, y: f.series[k] })),
+      xLabel: 'Time', xUnits: 'h', yLabel: 'Concentration', yUnits: meta.glucose?.units ?? 'g/L', height: 210, markers,
+      format: { x: (v) => num(v, '0f'), y: (v) => num(v, 'sig3') },
+    });
+    return h('div', {}, host, h('p', { class: 'tw-note', text: `Concentrations per litre of water, from the kinetic model of this scenario. ${(ev.spikes ?? []).length} glucose spikes${Number.isFinite(ev.aeration_end) ? `, aeration ends at ${num(ev.aeration_end, '1f')} h` : ''}, batch ends at τ = ${num(ev.tau, '1f')} h. Run your own batch in the fermentation lab.` }));
   }
 
   function fallbackLearn(kind) {
@@ -371,10 +401,11 @@ export function createInspector(el, ctx, ui, { close }) {
           h('td', { class: 'is-num', text: num(a.flow) })))));
       wrap.appendChild(h('div', { class: 'tw-tablewrap' }, t));
     }
+    const hasHeat = en.agents.length > 0;
     wrap.appendChild(kv([
-      ['Heating', qty(conv(en.heating, 'MW'), 'MW', 'sig3'), 'Sum of positive utility duties.'],
-      ['Cooling', qty(conv(en.cooling, 'MW'), 'MW', 'sig3'), 'Sum of negative utility duties.'],
-      ['Net duty', qty(conv(en.net, 'MW'), 'MW', 'sig3'), 'Booked net duty: + heating, − cooling.'],
+      hasHeat ? ['Heating', qty(conv(en.heating, 'MW'), 'MW', 'sig3'), 'Sum of positive utility duties.'] : null,
+      hasHeat ? ['Cooling', qty(conv(en.cooling, 'MW'), 'MW', 'sig3'), 'Sum of negative utility duties.'] : null,
+      hasHeat ? ['Net duty', qty(conv(en.net, 'MW'), 'MW', 'sig3'), 'Booked net duty: + heating, − cooling.'] : null,
       ['Electricity', qty(en.power, 'kW'), en.power < 0 ? 'Negative: produced.' : 'Consumed.'],
       ['Utility cost', h('span', {}, qty(en.utilityCost, '$/h'), h('span', { class: 'tw-units', text: ` · ${num(conv(en.utilityCost, 'M$/y', hours), 'sig3')} M$/y` })), 'Cost of purchased utilities booked to this unit.'],
     ]));
@@ -452,8 +483,8 @@ export function createInspector(el, ctx, ui, { close }) {
     }
     const bmf = st.purchase_cost > 0 ? st.installed_cost / st.purchase_cost : null;
     wrap.appendChild(kv([
-      ['Purchase cost', qty(conv(st.purchase_cost, 'M$'), 'M$', 'sig3'), 'Free-on-board equipment price.'],
-      ['Installed cost', qty(conv(st.installed_cost, 'M$'), 'M$', 'sig3'), 'Equipment set in place with piping, instruments, foundations and labour.'],
+      ['Purchase cost', money(st.purchase_cost), 'Free-on-board equipment price.'],
+      ['Installed cost', money(st.installed_cost), 'Equipment set in place with piping, instruments, foundations and labour.'],
       bmf ? ['Installed / purchase', num(bmf, '0.2f'), 'Effective bare-module factor of this unit.'] : null,
       tea.installed_equipment_cost ? ['Share of plant', pct(st.installed_cost / tea.installed_equipment_cost, 2), 'Of the installed equipment cost of the whole plant.'] : null,
       ['Utility cost', h('span', {}, qty(st.utility_cost, '$/h'), h('span', { class: 'tw-units', text: ` · ${num(conv(st.utility_cost, 'M$/y', hours), 'sig3')} M$/y` })), 'Purchased utilities (mostly electricity) at the plant\'s prices.'],
@@ -506,7 +537,7 @@ export function createInspector(el, ctx, ui, { close }) {
       const barHost = h('div');
       compositionBar(barHost, { parts: rows.map((r) => ({ id: r.id, label: r.name, value: r.kg, color: chemColor(r.id, r.group) })), legend: 5, height: 14 });
       const t = sortableTable([
-        { key: 'name', label: 'Component', header: true, get: (r) => r.name, render: (r) => h('span', { class: 'tw-chemcell' }, h('span', { class: 'tw-chemcell__dot', style: { '--sw': chemColor(r.id, r.group) } }), h('span', { text: r.name }), r.formula ? h('span', { class: 'tw-units tw-mono', text: ` ${r.formula}` }) : null) },
+        { key: 'name', label: 'Component', header: true, get: (r) => r.name, render: (r) => h('span', { class: 'tw-chemcell', title: r.formula ? `${r.name}, ${r.formula}` : r.name }, h('span', { class: 'tw-chemcell__dot', style: { '--sw': chemColor(r.id, r.group) } }), h('span', { text: r.name })) },
         { key: 'kg', label: 'Flow', units: 'kg/h', num: true, get: (r) => r.kg, render: (r) => num(r.kg) },
         { key: 'wt', label: 'Mass', units: 'wt %', num: true, get: (r) => r.wt, render: (r) => (r.wt == null ? DASH : num(r.wt * 100, r.wt < 0.001 ? 'sig2' : '2f')) },
         { key: 'mol', label: 'Mole', units: 'mol %', num: true, get: (r) => r.mol, render: (r) => (r.mol == null ? DASH : num(r.mol * 100, r.mol < 0.001 ? 'sig2' : '2f')) },

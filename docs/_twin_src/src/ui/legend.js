@@ -15,7 +15,8 @@ const TRANSFORM_NOTE = { log: 'log scale', 'signed-sqrt': 'signed √ scale', li
 
 export function createLegend(host, ctx, ui) {
   const { bus, state, data } = ctx;
-  let collapsed = store.get('tw.legend.collapsed', false);
+  let collapsed = store.get('tw.legend.collapsed', null);
+  if (collapsed == null) collapsed = window.innerWidth < 600; // phones: start folded, the 3D area is small
   const box = h('section', { class: 'tw-legend', 'aria-label': 'Overlay legend' });
   host.appendChild(box);
 

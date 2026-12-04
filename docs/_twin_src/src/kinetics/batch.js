@@ -113,6 +113,15 @@ const HARD_VOLUME_RATIO = 1e6;
 const EVENT_NONE = 0, EVENT_SPIKE = 1, EVENT_X = 2;
 // Concentrations below this (g/L; 1000x under the absolute tolerance) are reported as 0.
 const ROUND_OFF = 1e-13;
+// A step that drives a concentration below -NEGATIVE_TOL (g/L) is rejected and
+// retried shorter. Without this guard the stepper can jump over the narrow
+// zero of a rate law that is even in its substrate (r3 ~ pyr^4/(pyr^4 + K_3),
+// half-saturated at 0.027 g/L): a step from +1 g/L that lands on -1 g/L finds
+// the same rate on both sides, passes the error test, and pyruvate then
+// drains to -100 g/L while ethanol exceeds its theoretical yield. CVODE does
+// not do this (checked on scenario opt_PI_TRY_informed with k_13 = 0); the
+// tolerance is 20x below the smallest pole of a rate law (-K_2 = -2e-5 g/L).
+const NEGATIVE_TOL = 1e-6;
 
 // Global quantities of the RoadRunner model that are not rate-law constants
 // (events, bookkeeping, rate-rule states): accepted in `parameters` silently.
@@ -439,6 +448,13 @@ function run(cfg) {
     rowEnv[row] = run_.env; rowTot[row] = run_.totVol; rowN[row] = run_.nSp; rowAer[row] = run_.aer;
   }
 
+  // Did the last ATTEMPTED step push a concentration below zero (see NEGATIVE_TOL)?
+  function crossedZero() {
+    const yn = st.yNew;
+    for (let i = 0; i < N_SPECIES; i++) if (yn[i] < -NEGATIVE_TOL && yn[i] < y[i]) return true;
+    return false;
+  }
+
   // Root of s*(dense(theta) - level) on (0, 1] of the last ATTEMPTED step,
   // positive at 0 and <= 0 at 1 (Illinois-type regula falsi).
   function rootTrial(idx, level, sgn) {
@@ -518,9 +534,10 @@ function run(cfg) {
         return false;
       }
       let err = st.attempt(hTry);
-      if (!(err <= 1)) {
+      const wentNegative = err <= 1 && crossedZero();
+      if (!(err <= 1) || wentNegative) {
         st.reject();
-        h = hTry * st.factorFor(err);
+        h = wentNegative ? 0.25 * hTry : hTry * st.factorFor(err);
         if (!(h > 1e-14 * Math.max(1, run_.t))) {
           status = 'integration_failed';
           message = `The step size collapsed at t = ${run_.t.toPrecision(4)} h `
@@ -536,10 +553,10 @@ function run(cfg) {
         hTry *= evTheta; hitStop = false;
         steps++;
         err = st.attempt(hTry);
-        if (!(err <= 1)) { redoFailed = true; break; }
+        if (!(err <= 1) || crossedZero()) { redoFailed = true; break; }
         detect();
       }
-      if (redoFailed) { st.reject(); h = hTry * st.factorFor(err); continue; }
+      if (redoFailed) { st.reject(); h = err <= 1 ? 0.25 * hTry : hTry * st.factorFor(err); continue; }
 
       st.accept(err);
       const tOld = st.tOld, hOld = st.hOld;

@@ -41,8 +41,8 @@ export function boiler_turbogenerator(b, d) {
   if (b.hi) {
     for (const y of [levels[1], levels[3]]) {
       F.handrail(b, [[fx0, fz0], [fx1, fz0], [fx1, fz1], [fx0, fz1], [fx0, fz0]], y);
-      b.box((fx0 + fx1) / 2, y - 0.05, fz0 + 0.5, fx1 - fx0, 0.05, 1.0, 'galvanized');
-      b.box((fx0 + fx1) / 2, y - 0.05, fz1 - 0.5, fx1 - fx0, 0.05, 1.0, 'galvanized');
+      b.box((fx0 + fx1) / 2, y + 0.005, fz0 + 0.5, fx1 - fx0, 0.04, 1.0, 'galvanized');     // grating laid on the beams
+      b.box((fx0 + fx1) / 2, y + 0.005, fz1 - 0.5, fx1 - fx0, 0.04, 1.0, 'galvanized');
     }
   }
   let yPrev = 0.25;
@@ -68,7 +68,7 @@ export function boiler_turbogenerator(b, d) {
   // ---- convective back pass (superheater / economiser / air heater) and gas crossover
   const bx = S(4.2), bw = S(2.6), bd = S(6), by0 = S(8), by1 = S(20);
   b.box(bx, by0, 0, bw, by1 - by0, bd, 'insulation', ghost);
-  b.box((fxc + fw / 2 + bx - bw / 2) / 2, S(17), 0, bx - bw / 2 - fxc - fw / 2 + 0.1, S(3), bd * 0.9, 'insulation', ghost);
+  b.box((fxc + fw / 2 + bx - bw / 2) / 2, S(17), 0, bx - bw / 2 - fxc - fw / 2 + 0.1, S(2.8), bd * 0.9, 'insulation', ghost);
   b.add(G.frustum(bw, bd, S(0.8), S(0.8), by0 - S(5.6)).rotateX(Math.PI).translate(bx, by0, 0), 'insulation', ghost);
   // ---- fuel feed: inclined conveyor gallery to the metering bin on the front (west) wall
   const xFront = fxc - fw / 2;
@@ -139,13 +139,13 @@ export function boiler_turbogenerator(b, d) {
   F.handrail(b, [[hx0, -hd2 / 2], [hx0 + hw, -hd2 / 2], [hx0 + hw, hd2 / 2], [hx0, hd2 / 2], [hx0, -hd2 / 2]], hy1);
   F.ladder(b, hx0 + hw * 0.8, hd2 / 2 + 0.02, 0.25, hy1, 0, {});
   // lime (sorbent) silo with injection line into the duct ahead of the baghouse
-  const lx = S(8.2), lz = S(-5.6), lr = S(1.3);
+  const lx = S(8.2), lz = S(-6.8), lr = S(1.3);
   F.legs(b, lx, lz, lr * 0.9, 4, 0.25, S(4.2), 0.1);
   const lv = b.vessel(lx, S(4.2) + lr * 1.1, lz, { r: lr, h: S(4.5), key: 'steel', top: { kind: 'cone', depth: lr * 0.25, r: 0.1 }, bottom: { kind: 'cone', depth: lr * 1.1, r: S(0.15) } });
   b.cyl(lx, S(4.2) + lr * 1.1 + S(2.2), lz, lr + 0.012, S(0.4), 'svcChem', { open: true });
   b.pipe([[lx, S(4.25), lz], [lx, S(3.2), lz], [lx, S(3.2), -S(1.4)], [lx, S(7.7), -S(1.4)]], S(0.08), 'pipe', { bend: S(0.3) });
-  b.pipe([[lx - lr - 0.25, 1.1, lz], [lx - lr - 0.25, lv.yTop + 0.3, lz], [lx - 0.2, lv.yTop + 0.3, lz]], S(0.08), 'pipe', { bend: S(0.3) });   // pneumatic fill line
-  b.port('in', [lx - lr - 0.25, 1.1, lz], [-1, 0, 0], { r: S(0.08), len: 0.5, index: 4 });
+  b.pipe([[lx, 1.1, lz - lr - 0.25], [lx, lv.yTop + 0.3, lz - lr - 0.25], [lx, lv.yTop + 0.3, lz - 0.2]], S(0.08), 'pipe', { bend: S(0.3) });   // pneumatic fill line
+  b.port('in', [lx, 1.1, lz - lr - 0.25], [0, 0, -1], { r: S(0.08), len: 0.5, index: 4 });
   // ash drag conveyor under the hoppers to a skip
   const yAsh = S(1.7);
   b.box((fxc + hx0 + hw * 5 / 6) / 2, yAsh, 0, hx0 + hw * 5 / 6 - fxc + S(0.8), S(0.5), S(0.7), 'steelDark');
