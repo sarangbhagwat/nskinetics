@@ -111,9 +111,10 @@ matter, because they are teaching points:
   output. The lab's live runs use a JavaScript port of the same model that
   is tested against RoadRunner. Plant-wide results for a changed feeding
   strategy are read from full flowsheet simulations on a grid of feeding
-  settings; they are shown only at simulated grid points, never
-  interpolated across a change in the number of spikes or fermentors, and
-  are not offered when a strain parameter is changed.
+  settings. Between two grid points with the same plant configuration the
+  lab shows a labelled estimate bracketed by the two simulations; it gives
+  none across a change in the number of spikes or fermentors, and none when
+  a strain parameter is changed.
 - The "your design" duties, sizes and actual tray counts in the
   distillation lab are estimates calibrated to the simulated column, and
   are labelled as such.
