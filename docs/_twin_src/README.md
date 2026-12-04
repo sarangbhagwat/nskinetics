@@ -419,3 +419,16 @@ export function registerDistillationLab(ctx)
   covered by chrome) and calls `scene.setInsets(...)` then `scene.resize()`
   on every layout change. `scene.pipeLegend()` returns
   `[{label, color, dashed?, description?}]`.
+- **Data, stage 2.** `thermo` (ethanol–water and isobutanol–water phase
+  equilibria from the flowsheet's property package, including the
+  heteroazeotrope, the binodal and the single-liquid `homogeneous` curve
+  BioSTEAM steps stages on), each column's `extra.mccabe_thiele` /
+  `mccabe_thiele_valid` / `mccabe_thiele_reason`, `tea.sensitivity` (twelve
+  one-at-a-time TEA re-solves per scenario) and `feeding_surface` (full
+  flowsheet re-simulations over target concentration × spike cap for
+  scenarios `A` and `opt_PI_TRY_informed`) are documented field by field in
+  the exporter's module docstring. Read y between grid points by
+  interpolating `relative_volatility`, not y. `scenarios[id].fermentation` is
+  a downsampled view (`downsampling.rows` index the 1000-row output kept in
+  `data/fermentation_reference.json`); `t` is increasing but not equally
+  spaced.

@@ -52,7 +52,7 @@ export function valueText(v, decimals) {
   if (a >= 100) return fix(v, 0);
   if (a >= 10) return fix(v, 1);
   if (a >= 1) return fix(v, 2);
-  return a < 0.001 ? sig(v, 2) : fix(v, 3);
+  return a < 0.0005 ? (v < 0 ? '>−0.001' : '<0.001') : fix(v, 3);
 }
 
 const interp = (run, key, time) => {
@@ -78,7 +78,7 @@ const DASHES = { main: null, plant: '5 4', pin0: '1.5 3.5', pin1: '9 3 2 3', pin
  * @returns {{el, legend, update(model), setPlayhead(t), setCursor(t), destroy()}}
  *
  * model = {
- *   xMax, yUnits, yLabel, yFloor?: number|'auto' (default 0),
+ *   xMax, yUnits, yLabel, yFloor?: number|'auto' (default 0), yMinSpan?: number,
  *   series: [{key, label, short, color, decimals?, dash?}],
  *   runs:   [{id, label, kind: 'main'|'plant'|'pin', slot?, run: {t, series}}],
  *   hidden: Set<key>, markers: {spikes: number[], aerationEnd, tau}, shadeFrom?: number,
@@ -154,7 +154,11 @@ export function createLineChart({ height = 210, label, onSeek, onHover, onToggle
     for (const ln of model.lines ?? []) { if (isNum(ln.value)) { lo = Math.min(lo, ln.value); hi = Math.max(hi, ln.value); } }
     if (!isNum(lo)) { lo = 0; hi = 1; }
     if (model.yFloor !== 'auto') { lo = Math.min(lo, model.yFloor ?? 0); if (hi <= lo) hi = lo + 1; }
+    if (isNum(model.yMinSpan) && hi - lo < model.yMinSpan) { const mid = (hi + lo) / 2; lo = mid - model.yMinSpan / 2; hi = mid + model.yMinSpan / 2; }
     ys = niceScale(lo, hi, height < 170 ? 3 : 4);
+    // room for the widest tick label
+    const longest = Math.max(...ys.ticks.map((v) => tickText(v, ys.step).length));
+    x0 = Math.max(M.l, 10 + 6.1 * longest);
   }
 
   function draw() {

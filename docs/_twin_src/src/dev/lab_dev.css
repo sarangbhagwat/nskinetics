@@ -25,7 +25,7 @@ body { background: var(--bg); color: var(--text); font: 13px/1.4 var(--font-ui);
 .ld-toast { padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 6px; box-shadow: var(--shadow); max-width: 320px; }
 .ld-toast--good { border-left-color: var(--good); } .ld-toast--warn { border-left-color: var(--warn); } .ld-toast--bad { border-left-color: var(--bad); }
 .ld-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--bg) 55%, rgba(0, 0, 0, .45)); }
-.ld-dialog { display: flex; flex-direction: column; width: min(560px, 100%); max-height: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); }
+.ld-dialog { display: flex; flex-direction: column; width: min(560px, 100%); max-height: calc(100vh - 32px); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); }
 .ld-dialog--wide { width: min(1240px, 100%); }
 .ld-dialog__head { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--border); }
 .ld-dialog__head h2 { margin: 0; font-size: 14px; }

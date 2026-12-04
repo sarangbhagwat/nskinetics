@@ -301,7 +301,12 @@ export async function createScene(container, ctx) {
     const box = boxOf(target);
     if (!box) return false;
     atHome = false;
-    rig.frameBox(box, { duration });
+    const opts = { duration };
+    // Low equipment (pumps, tees, exchangers on the pump strip) stands next to
+    // a pipe way: look down steeply, so the pipes overhead do not hide it.
+    // (from 13 m at 18 degrees off the vertical the sight line clears the top of the rack next to it)
+    if (target.type === 'unit' && plant.entries.get(target.id).geo.h < 4.5) { opts.polar = 0.32; opts.minDistance = 13; }
+    rig.frameBox(box, opts);
     return true;
   }
   function home({ duration } = {}) { rig.home({ duration }); atHome = true; return true; }

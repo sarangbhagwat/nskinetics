@@ -42,6 +42,8 @@ export function s(tag, attrs, ...kids) {
   return append(el, kids);
 }
 export const clear = (el) => { el.replaceChildren(); return el; };
+/** Append children like h() does: arrays are flattened, null / undefined / false skipped. */
+export const add = (el, ...kids) => append(el, kids);
 
 let seq = 0;
 export const uid = (prefix = 'lab') => `${prefix}-${(seq += 1)}`;

@@ -7,7 +7,7 @@
 //
 // Guided experiments: question first, a prediction, then the two runs and an
 // explanation written from them (experiments.js holds the definitions).
-import { h, clear, button, uid } from './dom.js';
+import { h, clear, button, uid, add } from './dom.js';
 import { fix } from './fmt.js';
 import { EXPERIMENTS, EXPERIMENT_BY_ID, comparison } from './experiments.js';
 
@@ -30,7 +30,7 @@ export function createExperiments(api) {
     if (!env?.scenario) return;
     const usable = EXPERIMENTS.filter((e) => e.applies(env));
     const other = EXPERIMENTS.length - usable.length;
-    el.append(h('p', { class: 'lab-sec__intro', text: 'Each experiment asks a question, lets you predict, then runs two batches of this scenario and explains the difference from their numbers.' }),
+    add(el, h('p', { class: 'lab-sec__intro', text: 'Each experiment asks a question, lets you predict, then runs two batches of this scenario and explains the difference from their numbers.' }),
       h('ol', { class: 'lab-exp__list' }, usable.map((e) => h('li', { class: 'lab-exp__item' },
         h('button', { type: 'button', class: 'lab-exp__open', onclick: () => { active = { id: e.id, stage: 'predict', choice: null }; render(); el.querySelector('input,button')?.focus(); } },
           h('span', { class: 'lab-exp__title', text: e.title }), h('span', { class: 'lab-exp__summary', text: e.summary }))))),
@@ -45,7 +45,7 @@ export function createExperiments(api) {
       render();
       el.querySelector('.lab-exp__verdict')?.focus();
     } });
-    el.append(h('div', { class: 'lab-exp__card' },
+    add(el, h('div', { class: 'lab-exp__card' },
       h('h3', { class: 'lab-exp__h', text: e.title }),
       h('p', { class: 'lab-exp__q', text: e.question }),
       h('fieldset', { class: 'lab-exp__choices' }, h('legend', { text: 'Your prediction' }),
@@ -59,14 +59,14 @@ export function createExperiments(api) {
   function result(e) {
     const card = h('div', { class: 'lab-exp__card' }, h('h3', { class: 'lab-exp__h', text: e.title }), h('p', { class: 'lab-exp__q', text: e.question }));
     if (active.error) {
-      card.append(h('p', { class: 'lab-exp__verdict is-miss', tabindex: -1, text: `The experiment could not be run: ${active.error}` }));
+      add(card, h('p', { class: 'lab-exp__verdict is-miss', tabindex: -1, text: `The experiment could not be run: ${active.error}` }));
     } else {
       const { ref, test } = active;
       const outcome = e.outcome(ref, test);
       const predicted = e.choices.find((c) => c.id === active.choice);
       const happened = e.choices.find((c) => c.id === outcome);
       const hit = outcome === active.choice;
-      card.append(
+      add(card, 
         h('p', { class: `lab-exp__verdict ${hit ? 'is-hit' : 'is-miss'}`, tabindex: -1 },
           h('b', { text: hit ? 'As you predicted. ' : 'Not what you predicted. ' }),
           hit ? predicted.text
@@ -82,10 +82,10 @@ export function createExperiments(api) {
         h('p', { class: 'lab-exp__look' }, h('b', { text: 'Look: ' }), e.lookAt.text, ' ',
           button(e.lookAt.chart === 'main' ? 'Show the chart' : 'Open it', { cls: 'lab-btn--small', onclick: () => api.lookAt(e.lookAt.chart) })));
     }
-    card.append(h('div', { class: 'lab-exp__actions' },
+    add(card, h('div', { class: 'lab-exp__actions' },
       button('Restore my inputs', { icon: 'reset', onclick: () => { api.restore(); active = null; render(); } }),
       button('Keep these and explore', { onclick: () => { active = null; render(); } })));
-    el.append(card);
+    add(el, card);
   }
 
   function render() {

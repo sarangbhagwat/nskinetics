@@ -23,7 +23,7 @@
 // The simulation never runs while the workspace is hidden.
 import './lab.css';
 import { simulateBatch } from '../kinetics/index.js';
-import { h, clear, button, icon, uid } from './dom.js';
+import { h, clear, button, icon, uid, add } from './dom.js';
 import { fix, delta, pct, DASH } from './fmt.js';
 import { baselineInputs, resolveInputs, applyPatch, carryEdits, describeEdits, editKinds } from './inputs.js';
 import { THEORY, statusReport, productRows } from './analysis.js';
@@ -55,14 +55,15 @@ const SERIES = {
   r13: ['r13 ALS', 'r13', '--c-glucose'], r14: ['r14 KARI', 'r14', '--c-water'], r15: ['r15 DHAD', 'r15', '--c-oxygen'],
   r16: ['r16 KDC', 'r16', '--c-cells'], r17: ['r17 Adh6 (→ isobutanol)', 'r17', '--c-isobutanol'],
   OUR_demand: ['Oxygen the cells ask for', 'demand', '--c-isobutanol'], OUR: ['Oxygen uptake (OUR)', 'OUR', '--c-oxygen'],
-  OTR_max: ['Transfer limit kLa·C*', 'OTRmax', '--c-gas', '6 3'], f_O2: ['Oxygen factor f_O2 (1 = enough)', 'f_O2', '--c-oxygen'],
+  OTR_max: ['Transfer limit kLa·C*', 'limit', '--c-gas', '6 3'], f_O2: ['Oxygen factor f_O2 (1 = enough)', 'f_O2', '--c-oxygen'],
   mu: ['Specific growth rate μ', 'μ', '--c-cells'], qs: ['Specific glucose uptake qs', 'qs', '--c-glucose'],
   volume: ['Working volume', 'V', '--c-water'], feed_volume_added: ['Feed added', 'feed', '--c-glucose'],
   n_spikes: ['Spikes fired', 'spikes', '--c-glucose'],
   ethanol_yield: ['Ethanol yield', 'EtOH', '--c-ethanol'], isobutanol_yield: ['Isobutanol yield', 'IBO', '--c-isobutanol'],
   carbon_recovery: ['Carbon recovered', 'C', '--c-solids'],
 };
-const serie = (key) => ({ key, label: SERIES[key][0], short: SERIES[key][1], color: `var(${SERIES[key][2]})`, dash: SERIES[key][3] });
+const DECIMALS = { n_spikes: 0, f_O2: 2, volume: 3, feed_volume_added: 3, carbon_recovery: 4 };
+const serie = (key) => ({ key, label: SERIES[key][0], short: SERIES[key][1], color: `var(${SERIES[key][2]})`, dash: SERIES[key][3], decimals: DECIMALS[key] });
 const MAIN_SERIES = ['glucose', 'ethanol', 'isobutanol', 'cells', 'acetate', 'pyruvate', 'acetaldehyde', 'active_cells'];
 const MAIN_HIDDEN = ['pyruvate', 'acetaldehyde', 'active_cells'];
 
@@ -85,7 +86,7 @@ const DETAILS = [
     note: 'Every spike adds feed volume and dilutes everything else.' },
   { id: 'yields', label: 'Yields over time', panels: [{ yLabel: 'Yield on glucose added', units: 'g/g', keys: ['ethanol_yield', 'isobutanol_yield'], theory: true }],
     note: 'The yield at harvest is the one the plant reports. Dotted: theoretical maxima.' },
-  { id: 'carbon', label: 'Carbon recovery', panels: [{ yLabel: 'Carbon recovered', units: 'fraction', keys: ['carbon_recovery'], yFloor: 'auto' }],
+  { id: 'carbon', label: 'Carbon recovery', panels: [{ yLabel: 'Carbon recovered', units: 'fraction', keys: ['carbon_recovery'], yFloor: 'auto', yMinSpan: 0.02 }],
     note: 'Carbon found in sugar, products, cells, by-products and CO₂ over carbon fed. It must stay at 1.' },
 ];
 const LOOK = { main: null, cells: 'cells', intermediates: 'intermediates', oxygen: 'oxygen', volume: 'volume' };
@@ -196,7 +197,7 @@ export function createLab(el, ctx) {
     });
     tabButtons[id] = tab;
     tabPanels[id] = h('div', { class: `lab-panel lab-panel--${id}`, role: 'tabpanel', id: pid, 'aria-labelledby': `${pid}-tab`, hidden: true });
-    tablist.append(tab);
+    add(tablist, tab);
   }
 
   const controls = createControls({
@@ -204,7 +205,7 @@ export function createLab(el, ctx) {
     edit: (patch) => { S.edits = applyPatch(S.scenario, S.edits, patch); invalidate(); },
   });
   const controlsHost = h('div', { class: 'lab-controls-host' }, controls.el);
-  tabPanels.controls.append(controlsHost);
+  add(tabPanels.controls, controlsHost);
 
   // more charts
   const detailSelect = h('select', { class: 'lab-select', 'aria-label': 'Which chart', onchange: (e) => { S.detail = e.target.value; buildDetail(); renderCharts(); } },
@@ -212,10 +213,10 @@ export function createLab(el, ctx) {
   const detailNote = h('p', { class: 'lab-note' });
   const detailHost = h('div', { class: 'lab-detail' });
   let detailCharts = [];
-  tabPanels.charts.append(h('div', { class: 'lab-toolbar' }, detailSelect), detailNote, detailHost);
+  add(tabPanels.charts, h('div', { class: 'lab-toolbar' }, detailSelect), detailNote, detailHost);
 
   const pathway = createPathway({ onMode: (m) => { S.pathMode = m; S.pathModeSet = true; renderPathway(); } });
-  tabPanels.pathway.append(pathway.el);
+  add(tabPanels.pathway, pathway.el);
 
   const plantView = createPlantView({
     plantData: () => data.raw, scenario: () => S.scenario, scenarioId: () => S.scenarioId,
@@ -226,7 +227,7 @@ export function createLab(el, ctx) {
       invalidate();
     },
   });
-  tabPanels.plant.append(plantView.el);
+  add(tabPanels.plant, plantView.el);
 
   const experiments = createExperiments({
     env: () => (S.scenario ? { scenario: S.scenario, base: baselineInputs(S.scenario), baseRun: S.baseRun, plantData: data.raw } : null),
@@ -244,7 +245,7 @@ export function createLab(el, ctx) {
       target.scrollIntoView({ block: 'nearest', behavior: ctx.state.reducedMotion ? 'auto' : 'smooth' });
     },
   });
-  tabPanels.experiments.append(experiments.el);
+  add(tabPanels.experiments, experiments.el);
 
   // export
   const diagBox = h('input', { type: 'checkbox' });
@@ -258,11 +259,11 @@ export function createLab(el, ctx) {
   const left = h('div', { class: 'lab-left' });
   const right = h('div', { class: 'lab-right' }, resultsEl, statusEl, chartSec, playEl, tablist, Object.values(tabPanels), footer, modelNote);
   const body = h('div', { class: 'lab-body' }, left, right);
-  root.append(bar, body);
+  add(root, bar, body);
   const placeholder = h('div', { class: 'lab-away', hidden: true },
     h('p', { text: 'The lab is open in the large view.' }), button('Bring it back here', { icon: 'shrink', onclick: () => toggleExpand(false) }));
   el.classList.add('lab-host');
-  el.append(root, placeholder);
+  add(el, root, placeholder);
 
   // ------------------------------------------------------------ simulation
   function invalidate() {
@@ -305,12 +306,13 @@ export function createLab(el, ctx) {
     scenarioName.title = S.scenario.description ?? '';
     const kinds = editKinds(S.scenario, S.edits);
     const parts = ['feeding', 'initial', 'aeration', 'strain'].filter((k) => kinds[k]).map((k) => `${kinds[k]} ${k === 'initial' ? 'charge' : k}`);
-    changedText.textContent = kinds.total ? `Changed: ${parts.join(', ')}` : 'Inputs as the plant ran it';
+    changedText.textContent = kinds.total ? `${kinds.total} input${kinds.total === 1 ? '' : 's'} changed` : 'Inputs as the plant ran it';
+    changedText.title = kinds.total ? `Changed: ${parts.join(', ')}` : '';
     changedText.classList.toggle('is-changed', kinds.total > 0);
     resetAll.disabled = kinds.total === 0;
     const rep = statusReport(S.run, S.resolved.values);
     statusPill.className = `lab-pill lab-pill--${rep.tone}`;
-    clear(statusPill).append(icon(rep.tone === 'good' ? 'check' : 'warn'), h('span', { text: rep.label }));
+    add(clear(statusPill), icon(rep.tone === 'good' ? 'check' : 'warn'), h('span', { text: rep.label }));
     // key numbers, always in view
     const r = S.run.results ?? {}, b = S.baseRun.results ?? {};
     const cell = (label, v, base, decimals, unit) => {
@@ -320,7 +322,7 @@ export function createLab(el, ctx) {
         h('span', { class: 'lab-kpi__value' }, fix(v, decimals), h('span', { class: 'lab-kpi__unit', text: ` ${unit}` })),
         h('span', { class: `lab-kpi__delta${moved ? ' is-moved' : ''}`, text: moved ? delta(d, decimals) : kinds.total ? 'no change' : 'plant' }));
     };
-    clear(kpis).append(cell('Ethanol', r.ethanol_titer, b.ethanol_titer, 1, 'g/L'), cell('Isobutanol', r.isobutanol_titer, b.isobutanol_titer, 1, 'g/L'),
+    add(clear(kpis), cell('Ethanol', r.ethanol_titer, b.ethanol_titer, 1, 'g/L'), cell('Isobutanol', r.isobutanol_titer, b.isobutanol_titer, 1, 'g/L'),
       cell('Batch time τ', r.tau, b.tau, 1, 'h'), cell('Yield, both', r.combined_yield, b.combined_yield, 3, 'g/g'));
   }
 
@@ -342,7 +344,7 @@ export function createLab(el, ctx) {
       h('span', { class: 'lab-tile__label', text: label }),
       h('span', { class: 'lab-tile__value' }, fix(v, decimals), unit ? h('span', { class: 'lab-tile__unit', text: ` ${unit}` }) : null),
       h('span', { class: 'lab-tile__delta', text: extra ?? (isNum(v) && isNum(base) && Math.abs(v - base) >= 0.5 * 10 ** -decimals ? `${delta(v - base, decimals)} vs plant` : '') }));
-    clear(resultsEl).append(
+    add(clear(resultsEl), 
       h('div', { class: 'lab-scroll' }, h('table', { class: 'lab-table' },
         h('caption', { class: 'lab-sr', text: 'Titer, yield and productivity at harvest, with the change against the plant batch' }),
         h('thead', h('tr', h('th', { scope: 'col' }, h('span', { class: 'lab-sr', text: 'Product' })),
@@ -364,7 +366,7 @@ export function createLab(el, ctx) {
     clear(statusEl);
     statusEl.className = `lab-status lab-status--${rep.tone}`;
     statusEl.hidden = rep.tone === 'good' && !rep.advice.length && !notes.length;
-    statusEl.append(h('p', { class: 'lab-status__text' }, h('b', { text: `${rep.label}. ` }), rep.text),
+    add(statusEl, h('p', { class: 'lab-status__text' }, h('b', { text: `${rep.label}. ` }), rep.text),
       rep.advice.length ? h('ul', { class: 'lab-status__advice' }, rep.advice.map((a) => h('li', { text: a }))) : null,
       notes.map((n) => h('p', { class: 'lab-note', text: n })));
   }
@@ -376,7 +378,9 @@ export function createLab(el, ctx) {
   function chartRuns(keys) {
     const has = (run) => keys.some((k) => run.series?.[k]);
     const runs = [{ id: 'main', label: 'This batch', short: 'This', kind: 'main', run: S.run }];
-    if (S.showPlant && has(plantRun())) runs.push({ id: 'plant', label: 'Plant: the scenario as exported', short: 'Plant', kind: 'plant', run: plantRun() });
+    // the exported trajectory where it has every series of the chart, else the same inputs recomputed here
+    const exported = plantRun();
+    if (S.showPlant && keys.every((k) => exported.series?.[k])) runs.push({ id: 'plant', label: 'Plant: the scenario as exported', short: 'Plant', kind: 'plant', run: exported });
     else if (S.showPlant && has(S.baseRun)) runs.push({ id: 'plant', label: 'Plant inputs, recomputed', short: 'Plant', kind: 'plant', run: S.baseRun });
     S.pins.forEach((p, i) => { if (has(p.run)) runs.push({ id: p.id, label: p.name, short: `Pin ${i + 1}`, kind: 'pin', slot: i, run: p.run }); });
     return runs;
@@ -403,7 +407,7 @@ export function createLab(el, ctx) {
       const def = DETAILS.find((d) => d.id === S.detail);
       if (detailCharts.length !== def.panels.length) buildDetail();
       def.panels.forEach((p, i) => {
-        detailCharts[i].update({ xMax: xMax(), yLabel: p.yLabel, yUnits: p.units, yFloor: p.yFloor, series: p.keys.map(serie), runs: chartRuns(p.keys), hidden: new Set(),
+        detailCharts[i].update({ xMax: xMax(), yLabel: p.yLabel, yUnits: p.units, yFloor: p.yFloor, yMinSpan: p.yMinSpan, series: p.keys.map(serie), runs: chartRuns(p.keys), hidden: new Set(),
           markers: markers(), shadeFrom: S.fullRun ? tau : null,
           lines: p.theory ? [{ value: THEORY.ethanol.value, label: 'ethanol max' }, ...(S.run.results?.isobutanol_titer > 0.05 ? [{ value: THEORY.isobutanol.value, label: 'isobutanol max' }] : [])] : [] });
         detailCharts[i].setPlayhead(playheadShown() ? clock.t : null);
@@ -417,7 +421,7 @@ export function createLab(el, ctx) {
     detailNote.textContent = def.note;
     detailCharts = def.panels.map((p) => createLineChart({ height: p.small ? 140 : 200, label: `${p.yLabel} over the batch`,
       onSeek: (t) => seek(t, true), onHover: (t) => syncCursor(t, null) }));
-    clear(detailHost).append(detailCharts.map((c) => c.el));
+    add(clear(detailHost), detailCharts.map((c) => c.el));
   }
   function syncCursor(t, from) {
     for (const c of [mainChart, ...detailCharts]) if (c !== from) c.setCursor(t);
@@ -432,7 +436,7 @@ export function createLab(el, ctx) {
     S.pins.forEach((p, i) => {
       const name = h('input', { type: 'text', class: 'lab-pin__name', value: p.name, maxlength: 40, 'aria-label': `Name of pinned run ${i + 1}`,
         onchange: (e) => { p.name = e.target.value.trim() || `Pin ${i + 1}`; e.target.value = p.name; renderCharts(); } });
-      pinsEl.append(h('div', { class: 'lab-pin', dataset: { id: p.id } }, h('span', { class: 'lab-pin__tag', text: `Pin ${i + 1}` }), name,
+      add(pinsEl, h('div', { class: 'lab-pin', dataset: { id: p.id } }, h('span', { class: 'lab-pin__tag', text: `Pin ${i + 1}` }), name,
         h('button', { type: 'button', class: 'lab-btn lab-btn--icon lab-btn--ghost', 'aria-label': `Remove pinned run ${p.name}`, title: 'Remove',
           onclick: () => { S.pins = S.pins.filter((x) => x !== p); renderCharts(); } }, icon('close'))));
     });
@@ -465,7 +469,7 @@ export function createLab(el, ctx) {
     if (document.activeElement !== scrub || clock.playing) scrub.value = tau > 0 ? Math.round(1000 * t / tau) : 1000;
     scrub.setAttribute('aria-valuetext', `${fix(t, 1)} of ${fix(tau, 1)} hours`);
     timeText.textContent = ok ? `${fix(t, 1)} / ${fix(tau, 1)} h` : DASH;
-    clear(playBtn).append(icon(clock.playing ? 'pause' : 'play'), h('span', { text: clock.playing ? 'Pause' : 'Play' }));
+    add(clear(playBtn), icon(clock.playing ? 'pause' : 'play'), h('span', { text: clock.playing ? 'Pause' : 'Play' }));
     const ph = ok && playheadShown() ? Math.min(t, xMax()) : null;
     mainChart.setPlayhead(ph);
     detailCharts.forEach((c) => c.setPlayhead(ph));
@@ -585,7 +589,7 @@ export function createLab(el, ctx) {
     if (wide === S.wide) return;
     S.wide = wide;
     tabButtons.controls.hidden = wide;
-    if (wide) { left.append(controlsHost); if (S.tab === 'controls') setTab('charts'); } else { tabPanels.controls.append(controlsHost); }
+    if (wide) { add(left, controlsHost); if (S.tab === 'controls') setTab('charts'); } else { add(tabPanels.controls, controlsHost); }
     setTab(S.tab);
   }
   const ro = typeof ResizeObserver === 'function' ? new ResizeObserver((entries) => applyWidth(entries[0].contentRect.width)) : null;
@@ -595,7 +599,7 @@ export function createLab(el, ctx) {
     if (open && !dialog && ctx.ui?.openDialog) {
       const holder = h('div', { class: 'lab-dialog' });
       placeholder.hidden = false;
-      holder.append(root);
+      add(holder, root);
       let closed = false;
       const back = () => {
         if (closed) return;
@@ -603,7 +607,7 @@ export function createLab(el, ctx) {
         dialog = null;
         el.insertBefore(root, placeholder);
         placeholder.hidden = true;
-        clear(expandBtn).append(icon('expand'));
+        add(clear(expandBtn), icon('expand'));
         expandBtn.setAttribute('aria-label', 'Open the lab in a large view');
         mo?.disconnect();
       };
@@ -611,7 +615,7 @@ export function createLab(el, ctx) {
       // shells that do not call onClose: notice when the holder leaves the page
       const mo = typeof MutationObserver === 'function' ? new MutationObserver(() => { if (!holder.isConnected) back(); }) : null;
       mo?.observe(document.body, { childList: true, subtree: true });
-      clear(expandBtn).append(icon('shrink'));
+      add(clear(expandBtn), icon('shrink'));
       expandBtn.setAttribute('aria-label', 'Back to the side panel');
     } else if (!open && dialog) {
       const d = dialog;

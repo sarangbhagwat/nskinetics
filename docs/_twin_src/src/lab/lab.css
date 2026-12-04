@@ -55,6 +55,7 @@
 
 /* layout */
 .lab-body { display: block; }
+.lab-right { container: labr / inline-size; min-width: 0; }
 .lab-right > * + * { margin-top: var(--lab-gap); }
 .lab-right > .lab-results { margin-top: 10px; }
 .lab--wide .lab-body { display: grid; grid-template-columns: minmax(280px, 34%) minmax(0, 1fr); gap: 0 16px; align-items: start; }
@@ -80,9 +81,12 @@
 .lab-basis summary { color: var(--muted); font-size: var(--lab-small); cursor: pointer; width: fit-content; }
 .lab-basis p { margin-top: 4px; }
 .lab-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
-.lab--roomy .lab-tiles { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-.lab--roomy .lab-tiles--plant { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .lab-tiles--plant { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container labr (min-width: 600px) {
+  .lab-tiles { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .lab-tiles--plant { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .lab-exp__list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .lab-tile { display: flex; flex-direction: column; min-width: 0; padding: 5px 7px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); text-align: left; color: inherit; font: inherit; }
 .lab-tile__label { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lab-tile__value { font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -262,7 +266,6 @@ button.lab-legend__toggle { cursor: pointer; }
 
 /* experiments */
 .lab-exp__list { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; counter-reset: exp; }
-.lab--roomy .lab-exp__list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .lab-exp__open { display: grid; gap: 1px; width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .lab-exp__open:hover { background: var(--surface-2); border-color: var(--accent); }
 .lab-exp__title { font-weight: 650; }

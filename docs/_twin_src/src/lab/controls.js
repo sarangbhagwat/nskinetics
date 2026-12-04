@@ -9,7 +9,7 @@
 // its units, a one-line physical meaning, a "changed" marker and its own
 // Reset. The descriptors come from inputs.js (ranges and meanings from the
 // model metadata); nothing here knows a parameter by name.
-import { h, clear, icon, uid } from './dom.js';
+import { h, clear, icon, uid, add } from './dom.js';
 import { fix } from './fmt.js';
 import {
   SECTIONS, buildControls, rangeFor, decimalsOf, toSlider, fromSlider, isModified,
@@ -135,7 +135,7 @@ export function createControls(api) {
       return h('section', { class: 'lab-ctl-group' }, h('h4', { class: 'lab-ctl-group__title', text: title }), made.map((r) => r.el));
     };
     const extra = controls.filter((c) => c.kind !== 'strain' && !c.featured);
-    allBody.append(
+    add(allBody, 
       strainGroups(scenario).map((g) => group(`${g.label}${g.reactions.length ? ` (${g.reactions.join(', ')})` : ''}`, g.controls)),
       group('Inoculum and oxygen details', extra));
     allRows.forEach((r) => r.sync());
@@ -164,7 +164,7 @@ export function createControls(api) {
         for (const c of controls.filter((x) => x.section === sec.id && x.featured)) { const r = createRow(c, controlIO(c)); rows.push(r); body.push(r.el); }
       }
       const count = h('span', { class: 'lab-sec__count' });
-      el.append(h('section', { class: 'lab-sec', dataset: { section: sec.id } },
+      add(el, h('section', { class: 'lab-sec', dataset: { section: sec.id } },
         h('h3', { class: 'lab-sec__title' }, sec.title, count), h('p', { class: 'lab-sec__intro', text: sec.intro }), body));
     }
     const total = controls.filter((c) => c.kind === 'strain' || !c.featured).length;
@@ -175,7 +175,7 @@ export function createControls(api) {
       h('summary', { class: 'lab-all__summary' }, icon('chevron'), h('span', { text: `All parameters (${total})` }), h('span', { class: 'lab-all__count' })),
       h('div', { class: 'lab-search' }, icon('search'), search), empty, allBody);
     allDetails.addEventListener('toggle', () => { if (allDetails.open) { buildAll(); filter(); } });
-    el.append(allDetails);
+    add(el, allDetails);
     sync();
   }
 

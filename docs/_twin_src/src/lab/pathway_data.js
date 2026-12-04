@@ -46,7 +46,7 @@ const NODES = [
 // markers: inhibition (product inhibition term in the rate law), repression
 // (glucose repression), oxygen: 'full' | 'partial'.
 const EDGES = [
-  ['r1', 'glu', 'pyr', [0, 17], [0, -17], [160, 86, 'end'], 'glycolysis', { inhibition: true }],
+  ['r1', 'glu', 'pyr', [0, 17], [0, -17], [160, 94, 'end'], 'glycolysis', { inhibition: true }],
   ['r3', 'pyr', 'ald', [0, 17], [0, -17], [184, 206, 'start'], 'Pdc', {}],
   ['r6', 'ald', 'eth', [0, 17], [0, -17], [184, 328, 'start'], 'Adh1', { inhibition: true }],
   ['r7', 'glu', 'bm', [-33, 0], [30, 0], [102, 50, 'middle'], 'growth', { inhibition: true, oxygen: 'partial' }],

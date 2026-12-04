@@ -861,12 +861,14 @@ test('plant_data.json: every scenario trajectory is reproduced from its kinetics
     const out = K.simulateBatch(inputs);
     assert.equal(out.status, kin.tau_rule.success === false ? 'stalled' : 'ok', `${id}: ${out.message}`);
     assert.deepEqual(out.warnings.filter((w) => !/Glucose is left/.test(w)), [], id);
-    const n = f.t.length, dt = f.events.tau_max / (n - 1);
+    // plant_data.json carries a downsampled view of the trajectory:
+    // f.downsampling.rows are the rows of the full output that it kept
+    const n = f.n_full ?? f.t.length, dt = f.events.tau_max / (n - 1);
+    const rows = f.downsampling?.rows ?? Array.from({ length: n }, (_, i) => i);
     assert.equal(out.t.length, n);
-    for (let i = 0; i < n; i += 37) assert.ok(Math.abs(out.t[i] - f.t[i]) <= 1e-4 * Math.max(1, f.t[i]));
+    for (let k = 0; k < rows.length; k += 7) assert.ok(Math.abs(out.t[rows[k]] - f.t[k]) <= 1e-4 * Math.max(1, f.t[k]));
 
     // series: same keys, same meta, values within 0.5 % of range away from events
-    const rows = Array.from({ length: n }, (_, i) => i);
     const eventRows = [...f.events.spikes, f.events.aeration_end].map((ts) => Math.round(ts / dt));
     const skip = (row) => eventRows.some((r) => Math.abs(row - r) <= 1);
     let worst = 0, where = '';

@@ -10,7 +10,7 @@
 // size_batch; NRELAnaerobicBatchBioreactor with a volume cap), as a worked
 // calculation next to the exported design of V406, and (b) the plant-wide
 // response read from the precomputed feeding surface when it applies.
-import { h, clear } from './dom.js';
+import { h, clear, add } from './dom.js';
 import { fix, sig, pct, delta } from './fmt.js';
 import { exportedBattery, estimateBattery, glucoseThroughput, plantResponse, SURFACE_METRICS, pointOk } from './plant.js';
 import { createHeatmap } from './chart.js';
@@ -47,12 +47,12 @@ export function createPlantView(api) {
     clear(battery);
     const exported = exportedBattery(api.unitState());
     const run = api.run(), base = api.baseRun();
-    if (!exported) { battery.append(h('p', { class: 'lab-note', text: 'This scenario has no exported design for V406.' })); return; }
+    if (!exported) { add(battery, h('p', { class: 'lab-note', text: 'This scenario has no exported design for V406.' })); return; }
     const glucose = glucoseThroughput(api.scenario(), api.unit());
     const est = run?.results && isNum(run.results.tau) ? estimateBattery({ exported, baseResults: base.results, results: run.results, glucose }) : null;
     const plantSize = estimateBattery({ exported, baseResults: base.results, results: base.results, glucose });
     if (!est || !plantSize) {
-      battery.append(h('p', { class: 'lab-note', text: 'No battery can be sized for this batch: it has no harvest time or made no product. Fix the batch first (see the status above).' }));
+      add(battery, h('p', { class: 'lab-note', text: 'No battery can be sized for this batch: it has no harvest time or made no product. Fix the batch first (see the status above).' }));
       return;
     }
     const changedFlow = Math.abs(est.flow_scale - 1) > 1e-6;
@@ -62,7 +62,7 @@ export function createPlantView(api) {
     const headline = est.N === exported.N && Math.abs(dV) < 0.005
       ? `Your batch needs the same battery as the plant: ${exported.N} fermentors of ${f0(exported.reactor_volume)} m³.`
       : `Your batch needs ${est.N} fermentors of ${f0(est.reactor_volume)} m³ (plant: ${exported.N} of ${f0(exported.reactor_volume)} m³): ${pct(Math.abs(dV), 0)} ${dV > 0 ? 'more' : 'less'} installed fermentor volume.`;
-    battery.append(
+    add(battery, 
       h('p', { class: 'lab-plant__headline', text: headline }),
       h('div', { class: 'lab-scroll' }, h('table', { class: 'lab-calc' },
         h('thead', h('tr', h('th', { scope: 'col', text: 'Step' }), h('th', { scope: 'col', text: 'Plant' }), h('th', { scope: 'col', text: 'Your batch' }), h('th', { scope: 'col' }, h('span', { class: 'lab-sr', text: 'Units' })))),
@@ -90,16 +90,16 @@ export function createPlantView(api) {
     if (lastSurface !== (res.surface ?? null)) { heat?.destroy(); heat = null; lastSurface = res.surface ?? null; }
     const surface = res.surface;
     if (!surface) {
-      response.append(h('p', { class: 'lab-plant__why', text: res.message }),
+      add(response, h('p', { class: 'lab-plant__why', text: res.message }),
         h('p', { class: 'lab-note', text: 'When it is there, this section shows the minimum product selling price, IRR, capital cost and production of the whole plant for your feeding strategy, interpolated between real flowsheet simulations.' }));
       return;
     }
     const synthetic = surface.synthetic === true;
-    if (synthetic) response.append(h('p', { class: 'lab-plant__dev', text: 'DEV: synthetic surface (invented numbers, not flowsheet results).' }));
+    if (synthetic) add(response, h('p', { class: 'lab-plant__dev', text: 'DEV: synthetic surface (invented numbers, not flowsheet results).' }));
     const base = surface.baseline_point;
     if (!res.available) {
       const canReset = res.code === 'strain_changed' || res.code === 'other_changed';
-      response.append(h('p', { class: 'lab-plant__why' }, res.message, ' ',
+      add(response, h('p', { class: 'lab-plant__why' }, res.message, ' ',
         canReset ? h('button', { type: 'button', class: 'lab-link', onclick: () => api.resetNonFeeding(), text: 'Reset them' }) : null));
     } else {
       const v = res.interpolation.values;
@@ -115,7 +115,7 @@ export function createPlantView(api) {
         h('span', { class: 'lab-tile__delta', text: d === null ? '' : better ? `${delta(d, m.decimals)} vs plant (${better})` : 'as the plant' }));
       });
       const corners = res.interpolation.corners;
-      response.append(
+      add(response, 
         h('p', { class: 'lab-plant__headline', text: res.interpolation.exact
           ? 'This feeding strategy was simulated with the full flowsheet:'
           : `Interpolated between ${corners.length} full flowsheet simulations (outlined on the map):` }),
@@ -143,12 +143,12 @@ export function createPlantView(api) {
     const select = h('select', { class: 'lab-select', 'aria-label': 'Metric shown on the map', onchange: (e) => { metric = e.target.value; drawResponse(); } },
       SURFACE_METRICS.filter((x) => surface.metrics[x.id]).map((x) => h('option', { value: x.id, selected: x.id === m.id, text: `${x.label} (${x.units})` })));
     const showCell = (cell) => {
-      if (!cell) { heatInfo.textContent = 'Rows: glucose target (g/L). Columns: spike cap. Darker is better. ◆ plant, ◎ your batch, × no converged simulation.'; return; }
+      if (!cell) { heatInfo.textContent = 'Rows: glucose target (g/L). Columns: spike cap. A stronger colour is better. ◆ plant, ◎ your batch, × no converged simulation.'; return; }
       const ok = pointOk(surface, cell.i, cell.j);
       const msg = surface.messages?.[`${cell.i},${cell.j}`];
       heatInfo.textContent = `Target ${fix(T[cell.i], 0)} g/L, cap ${C[cell.j]}: ${ok ? `${m.label} ${fix(grid[cell.i][cell.j] * scale, m.decimals)} ${m.units}` : `no result${msg ? ` (${msg})` : ''}`}`;
     };
-    response.append(h('div', { class: 'lab-heat__bar' }, h('span', { class: 'lab-heat__title', text: 'Simulated grid' }), select), heat.el, heatInfo);
+    add(response, h('div', { class: 'lab-heat__bar' }, h('span', { class: 'lab-heat__title', text: 'Simulated grid' }), select), heat.el, heatInfo);
     const p = res.point ?? (res.available ? null : { target_conc: api.values()['feeding.target_conc'], max_n_spikes: api.values()['feeding.max_n_spikes'] });
     const onGrid = res.available || ['missing_point', 'cap_outside'].includes(res.code);
     heat.update({

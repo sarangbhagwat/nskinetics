@@ -29,7 +29,7 @@ export function syntheticFeedingSurface(plantData, scenarios = ['A', 'opt_PI_TRY
     const T = [...new Set([40, 70, 100, 150, 200, 250, 300, baseT])].sort((a, b) => a - b);
     const C = [...new Set([0, 1, 2, 4, 7, 10, 15, baseC])].sort((a, b) => a - b);
     const tea = sc.tea ?? {};
-    const mpsp0 = tea.MPSP ?? tea.mpsp ?? 0.9;
+    const mpsp0 = typeof tea.MPSP === 'number' ? tea.MPSP : 0.9;
     const f = (i, j) => {
       const u = (T[i] - baseT) / 150, v = (C[j] - baseC) / 8;
       return 1 + 0.08 * u * u + 0.05 * v * v - 0.02 * u * v;

@@ -150,8 +150,10 @@ magnitudes below 1e-12 are written as 0; non-finite numbers as ``null``.
     feed as used; ``q_feed`` before BioSTEAM nudges a saturated liquid to
     0.9999), ``y_top``, ``x_bot``, ``Rmin``, ``R``, ``k`` (= R / Rmin),
     ``rectifying_line``, ``stripping_line`` and ``q_line`` (each ``slope``
-    and ``intercept`` of y = slope x + intercept), ``x_m`` / ``y_m`` (where
-    the three lines meet) and ``equilibrium``: the ``thermo`` ``system`` the
+    and ``intercept`` of y = slope x + intercept; the q-line of a saturated
+    liquid is nearly vertical, so draw it from (zf, zf) to (x_m, y_m)),
+    ``x_m`` / ``y_m`` (where the three lines meet) and ``equilibrium``: the
+    ``thermo`` ``system`` the
     steps were made on, its ``curve`` (``vle``: ``thermo[system]``;
     ``homogeneous``: ``thermo[system].homogeneous``, the single-liquid curve)
     and ``x_is_first_species`` (false for D204, whose light key is water:
@@ -161,7 +163,8 @@ magnitudes below 1e-12 are written as 0; non-finite numbers as ``null``.
     below the last one are still meaningful.
 ``scenarios[id].fermentation``
     ``t`` and ``series`` are a DOWNSAMPLED view of the simulation output (at
-    most 400 of its rows, see ``downsample_fermentation``): ``n_full`` is the
+    most ``--fermentation-max-points`` = 400 of its rows, see
+    ``downsample_fermentation``): ``n_full`` is the
     number of rows of the full output and ``downsampling`` holds ``rows``
     (the indices kept; they are rows of ``fermentation_reference.json``),
     ``n_points``, ``max_points``, ``tolerance``, ``max_error`` and
@@ -228,8 +231,10 @@ magnitudes below 1e-12 are written as 0; non-finite numbers as ``null``.
     ``messages {"i,j": reason}``, ``metrics {name: [[...]]}`` (null where
     the point is not ok), ``units``, ``definitions``, ``baseline_point``
     (``target_conc``, ``max_n_spikes``, ``threshold_conc``, ``index``,
-    ``metrics`` and ``metrics_resimulated_last``: the baseline simulated
-    again after the whole grid), ``counts``, ``simulation_seconds`` and
+    ``metrics``: the baseline simulated before the grid, and
+    ``metrics_resimulated_last``: simulated once more after it; with the grid
+    point itself that is three simulations of one strategy, alike to the
+    recycle tolerance, about 2e-5), ``counts``, ``simulation_seconds`` and
     ``notes``. See ``run_surface_worker``.
 
 A second file, ``data/fermentation_reference.json`` (``--reference-out``),
@@ -2372,13 +2377,14 @@ def run_thermo_worker(part_path):
                 'several percent off for the very dilute bottoms the columns '
                 'make (x of the order of 1e-4).',
                 f'Ethanol-water: the model puts the azeotrope at x = {x_az:.4f}, '
-                f'{C(T_az):.2f} C (literature: x = 0.894 to 0.895, 78.15 to 78.2 C).',
+                f'{C(T_az):.2f} C (literature: x about 0.89 to 0.90, 78.1 to 78.2 C).',
                 f'Isobutanol-water: the model puts the heteroazeotrope at '
                 f'{C(T_het):.2f} C with y(isobutanol) = {y_het:.4f} (y(water) = '
                 f'{1 - y_het:.4f}) between liquids of x(isobutanol) = {x_aq:.4f} '
-                f'and {x_org:.4f} (literature: 89.7 to 90 C, y(water) about 0.67, '
-                'x(isobutanol) about 0.02 and 0.40 to 0.45). The exported data are '
-                'the model\'s, which is what the flowsheet uses.',
+                f'and {x_org:.4f} (literature: 89.7 to 90 C, y(water) about 0.67). '
+                'The exported data are the model\'s, which is what the flowsheet '
+                'uses; its liquid-liquid compositions have not been compared with '
+                'measured mutual solubilities.',
                 'isobutanol_water.x/y/T is the physical diagram: between '
                 'lle.x_aqueous and lle.x_organic two liquids coexist, so T and y '
                 'are constant (the tie line). isobutanol_water.homogeneous is the '
@@ -2717,6 +2723,44 @@ def apply_static_tables(part):
     return part
 
 
+#: BioSTEAM orders the facilities that do not depend on one another by
+#: iterating a set of objects, so their order (and the order of everything
+#: listed unit by unit) differs from one process to the next. This is the
+#: order of the first export; ``canonical_order`` pins it so that re-exports
+#: do not shuffle the ``units`` and ``streams`` arrays.
+FACILITY_ORDER = ('HXN1001', 'CWP901', 'FWT901', 'CT901', 'ADP901', 'CIP901',
+                  'BT801', 'PWC901')
+
+
+def canonical_order(part):
+    """Put the facilities of a part in ``FACILITY_ORDER`` (in the slots they
+    occupy), list the streams in the order the units meet them (inlets, then
+    outlets) and make the area lists and the scenario records follow."""
+    units = part['units']
+    rank = {ID: i for i, ID in enumerate(FACILITY_ORDER)}
+    slots = [i for i, u in enumerate(units) if u['id'] in rank]
+    for i, u in zip(slots, sorted((units[i] for i in slots), key=lambda u: rank[u['id']])):
+        units[i] = u
+    order, seen = [], set()
+    for u in units:
+        for ID in [*u['ins'], *u['outs']]:
+            if ID is not None and ID not in seen:
+                seen.add(ID)
+                order.append(ID)
+    order += [s['id'] for s in part['streams'] if s['id'] not in seen]
+    by_id = {s['id']: s for s in part['streams']}
+    part['streams'] = [by_id[ID] for ID in order]
+    position = {u['id']: i for i, u in enumerate(units)}
+    for area in part['areas']:
+        area['units'].sort(key=lambda ID: position.get(ID, len(position)))
+    record = part['record']
+    for key, IDs in (('units', [u['id'] for u in units]), ('streams', order)):
+        old = record[key]
+        record[key] = {**{ID: old[ID] for ID in IDs if ID in old},
+                       **{ID: value for ID, value in old.items() if ID not in IDs}}
+    return part
+
+
 #: The plant-data file carries at most this many rows of each trajectory.
 FERMENTATION_MAX_POINTS = 400
 #: Rows are added until linear interpolation between the kept rows is within
@@ -2728,7 +2772,7 @@ def downsample_fermentation(fermentation, max_points=FERMENTATION_MAX_POINTS,
                             tolerance=FERMENTATION_TOLERANCE):
     """Thin the trajectory of a scenario record in place.
 
-    Kept: the first and last rows, the row of every event (glucose spike,
+    Kept: the first two and the last rows, the row of every event (glucose spike,
     end of aeration, tau) with the rows on both sides of it, both rows of
     every step of the aeration flag, and then, repeatedly, the row with the
     largest interpolation error of every stretch between kept rows, until
@@ -2743,7 +2787,10 @@ def downsample_fermentation(fermentation, max_points=FERMENTATION_MAX_POINTS,
     Y = np.array([fermentation['series'][k] for k in keys], dtype=float)
     Y = Y / np.maximum(np.ptp(Y, axis=1), 1e-9)[:, None]
     events = fermentation['events']
-    keep = {0, n - 1}
+    if not max_points or max_points >= n:   # the full output
+        keep = set(range(n))
+    else:
+        keep = {0, 1, n - 1}   # (t[1] - t[0] stays the step of the output)
     for time_ in [*events['spikes'], events['aeration_end'], events['tau']]:
         i = int(np.argmin(np.abs(t - time_)))
         keep |= {max(i - 1, 0), i, min(i + 1, n - 1)}
@@ -2779,6 +2826,9 @@ def downsample_fermentation(fermentation, max_points=FERMENTATION_MAX_POINTS,
                   'largest linear-interpolation error (fraction of each series\' '
                   'range)',
     }
+    if len(selected) == n:
+        fermentation['downsampling']['method'] = 'none: every row of the output'
+        return fermentation
     fermentation['definitions'] = (
         fermentation.get('definitions', '') + ' t and series are a downsampled view '
         f'of the simulation output: {len(selected)} of its {n} equally spaced rows '
@@ -2799,7 +2849,8 @@ def load_part(path):
 
 
 def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO,
-          thermo_part=None, surface_parts=None):
+          thermo_part=None, surface_parts=None,
+          fermentation_max_points=FERMENTATION_MAX_POINTS):
     """Merge the part files into the plant-data and reference documents.
 
     Parameters
@@ -2814,6 +2865,8 @@ def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO,
         Part file of ``run_thermo_worker``.
     surface_parts : dict, optional
         {scenario: part path} of ``run_surface_worker``.
+    fermentation_max_points : int, optional
+        Most rows of each fermentation trajectory (0: all of them).
 
     Returns
     -------
@@ -2832,7 +2885,7 @@ def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO,
         if not part['ok']:
             excluded.append({'scenario': scenario, 'reasons': part['issues']})
             continue
-        parts[scenario] = part
+        parts[scenario] = canonical_order(part)
         warnings += [f'{scenario}: {w}' for w in part['warnings']]
     if not parts:
         return None, None, excluded
@@ -2885,7 +2938,8 @@ def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO,
         surfaces[scenario] = surface['surface']
     reference_rows = {scenario: part['reference'] for scenario, part in parts.items()}
     for part in parts.values():
-        downsample_fermentation(part['record']['fermentation'])
+        downsample_fermentation(part['record']['fermentation'],
+                                max_points=fermentation_max_points)
     data = {
         'meta': meta,
         'defaultScenario': base_id,
@@ -2944,6 +2998,12 @@ def main(argv=None):
                              f'{" ".join(SURFACE_GRIDS)} for a full export, none '
                              'when --scenarios is given; pass the option without '
                              'a value for none')
+    parser.add_argument('--fermentation-max-points', type=int,
+                        default=FERMENTATION_MAX_POINTS,
+                        help='most rows of each fermentation trajectory in the '
+                             f'output (default {FERMENTATION_MAX_POINTS}; 0 keeps '
+                             'every row of the simulation output). The reference '
+                             'file always has every row')
     parser.add_argument('--surface-budget-min', type=float, default=25.0,
                         help='minutes after which a surface stops and leaves '
                              'the remaining grid points not_run (default 25)')
@@ -3021,6 +3081,7 @@ def main(argv=None):
     data, reference, excluded = merge(
         results, order,
         thermo_part=None if args.no_thermo else thermo_part,
+        fermentation_max_points=args.fermentation_max_points,
         surface_parts={s: surface_part(s) for s in registered if s in surface_ids})
     for name in failed:
         print(f'FAILED worker: {name}')

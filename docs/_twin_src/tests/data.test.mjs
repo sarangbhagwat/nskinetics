@@ -13,8 +13,11 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const dataPath = join(here, '..', 'data', 'plant_data.json');
-const referencePath = join(here, '..', 'data', 'fermentation_reference.json');
+// (the two environment variables let the exporter's author test a file
+// before it replaces the one the app reads)
+const dataPath = process.env.PLANT_DATA_JSON ?? join(here, '..', 'data', 'plant_data.json');
+const referencePath = process.env.FERMENTATION_REFERENCE_JSON
+  ?? join(here, '..', 'data', 'fermentation_reference.json');
 const text = readFileSync(dataPath, 'utf8');
 const data = JSON.parse(text);
 
@@ -52,6 +55,56 @@ function requireKeys(obj, keys, where) {
 const isNumber = (x) => typeof x === 'number' && Number.isFinite(x);
 const close = (a, b, rel, abs = 0) => Math.abs(a - b) <= rel * Math.max(Math.abs(a), Math.abs(b)) + abs;
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
+
+/** Linear interpolation of ys(xs) at x; xs strictly increasing. */
+function interp(xs, ys, x) {
+  if (x <= xs[0]) return ys[0];
+  if (x >= xs[xs.length - 1]) return ys[ys.length - 1];
+  let lo = 0;
+  let hi = xs.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (xs[mid] <= x) lo = mid; else hi = mid;
+  }
+  return ys[lo] + (ys[hi] - ys[lo]) * (x - xs[lo]) / (xs[hi] - xs[lo]);
+}
+const increasing = (xs) => xs.every((x, i) => i === 0 || x > xs[i - 1]);
+const numberOrNull = (x) => x === null || isNumber(x);
+
+/**
+ * y(x) from a thermo curve the way thermo.notes says to read it: interpolate
+ * the relative volatility, not y. columnEquilibrium: y(x) of the LIGHT key
+ * of a column.
+ */
+function equilibriumY(curve, x) {
+  const alpha = interp(curve.x, curve.relative_volatility, x);
+  return alpha * x / (1 + (alpha - 1) * x);
+}
+function columnEquilibrium(mt) {
+  const system = data.thermo[mt.equilibrium.system];
+  const curve = mt.equilibrium.curve === 'homogeneous' ? system.homogeneous : system;
+  const first = mt.equilibrium.x_is_first_species;
+  return (x) => (first ? equilibriumY(curve, x) : 1 - equilibriumY(curve, 1 - x));
+}
+
+const SENSITIVITY_PARAMETERS = ['corn_price', 'ethanol_price', 'isobutanol_price', 'DDGS_price',
+  'corn_oil_price', 'natural_gas_price', 'steam_price', 'enzyme_price',
+  'installed_cost_multiplier', 'IRR_hurdle', 'operating_days', 'income_tax'];
+const RESPONSES = ['MPSP_ethanol', 'MPSP_isobutanol', 'IRR', 'NPV'];
+// a product's own market price is not an input of its minimum selling price,
+// and the IRR is not a function of the hurdle IRR
+const NOT_FUNCTIONS = { ethanol_price: 'MPSP_ethanol', isobutanol_price: 'MPSP_isobutanol',
+  IRR_hurdle: 'IRR' };
+// +1: the MPSPs rise (and the NPV falls) with the parameter
+const MPSP_DIRECTION = { corn_price: 1, DDGS_price: -1, corn_oil_price: -1, natural_gas_price: 1,
+  steam_price: 1, enzyme_price: 1, installed_cost_multiplier: 1, IRR_hurdle: 1,
+  operating_days: -1, income_tax: 1 };
+const THERMO_SPECIES = { ethanol_water: ['Ethanol', 'Water'], isobutanol_water: ['Isobutanol', 'Water'] };
+
+const SURFACE_METRICS = ['tau', 'n_spikes', 'ethanol_titer', 'isobutanol_titer', 'ethanol_yield',
+  'isobutanol_yield', 'ethanol_productivity', 'isobutanol_productivity', 'ethanol_production',
+  'isobutanol_production', 'MPSP_ethanol', 'MPSP_isobutanol', 'IRR', 'NPV', 'TCI',
+  'installed_equipment_cost', 'AOC'];
 
 function walk(value, path, visit) {
   visit(value, path);
@@ -316,7 +369,32 @@ for (const sid of scenarioIds) {
       'isobutanol_titer', 'isobutanol_yield', 'isobutanol_productivity', 'n_spikes', 'tau'],
     `${where}.fermentation.results`);
     const n = f.t.length;
-    assert.ok(n >= 100);
+    // t and series are a downsampled view of the simulation output (at most
+    // 400 of its rows), unless the export kept all of it
+    requireKeys(f, ['n_full', 'downsampling', 'definitions'], `${where}.fermentation`);
+    assert.ok(Number.isInteger(f.n_full) && f.n_full >= n);
+    assert.ok(n >= 50 && (n <= 400 || n === f.n_full), `${where}: ${n} trajectory points`);
+    if (n < f.n_full) {
+      assert.match(f.definitions, /downsampled/);
+      assert.match(f.definitions, /fermentation_reference\.json/);
+    }
+    const rows = f.downsampling.rows;
+    assert.equal(rows.length, n);
+    assert.ok(rows.every(Number.isInteger) && increasing(rows));
+    assert.equal(rows[0], 0);
+    assert.equal(rows[1], 1, 't[1] - t[0] must stay the step of the simulation output');
+    assert.equal(rows[n - 1], f.n_full - 1);
+    assert.equal(f.downsampling.n_points, n);
+    assert.equal(f.downsampling.n_full, f.n_full);
+    assert.ok(f.downsampling.max_error <= 2e-3, `${where}: downsampling error ${f.downsampling.max_error}`);
+    // both sides of every spike, of the end of aeration and of tau are kept:
+    // the row of the event and the rows before and after it
+    for (const time of [...f.events.spikes, f.events.aeration_end, f.events.tau]) {
+      const k = f.t.findIndex((t) => close(t, time, 1e-4));
+      assert.ok(k > 0 && k < n - 1, `${where}: event at ${time} h is not on the time grid`);
+      assert.equal(rows[k] - rows[k - 1], 1, `${where}: the row before the event at ${time} h`);
+      assert.equal(rows[k + 1] - rows[k], 1, `${where}: the row after the event at ${time} h`);
+    }
     assert.equal(f.t[0], 0);
     for (let i = 1; i < n; i += 1) assert.ok(f.t[i] > f.t[i - 1], 't is not increasing');
     assert.ok(close(f.t[n - 1], scn.feeding.tau_max, 1e-9));
@@ -358,7 +436,7 @@ for (const sid of scenarioIds) {
       'utility_cost', 'sales', 'NPV']) {
       assert.ok(isNumber(tea[k]), `${where}.tea.${k}`);
     }
-    assert.ok(Array.isArray(tea.sensitivity));
+    assert.ok(Array.isArray(tea.sensitivity) && tea.sensitivity.length >= 12);
     assert.ok(close(tea.AOC, tea.FOC + tea.VOC, 1e-5));
     assert.ok(close(tea.VOC, tea.material_cost + tea.utility_cost, 1e-5));
     // production is the product streams; a product that is made has an MPSP
@@ -413,7 +491,347 @@ for (const sid of scenarioIds) {
       }
     }
   });
+
+  test(`${where}: TEA sensitivities`, () => {
+    const tea = scn.tea;
+    const byParameter = new Map(tea.sensitivity.map((s) => [s.parameter, s]));
+    assert.equal(byParameter.size, tea.sensitivity.length, 'duplicate parameter');
+    for (const parameter of SENSITIVITY_PARAMETERS) {
+      assert.ok(byParameter.has(parameter), `${where}: sensitivity to ${parameter}`);
+    }
+    const baseline = { MPSP_ethanol: tea.MPSP.ethanol, MPSP_isobutanol: tea.MPSP.isobutanol,
+      IRR: tea.IRR, NPV: tea.NPV };
+    for (const s of tea.sensitivity) {
+      const at = `${where}.tea.sensitivity ${s.parameter}`;
+      requireKeys(s, ['parameter', 'label', 'units', 'baseline', 'baseline_index', 'values',
+        'applied', 'applicable', ...RESPONSES], at);
+      assert.equal(typeof s.label, 'string');
+      assert.equal(typeof s.units, 'string');
+      assert.ok(s.applied.length > 0, `${at}: how it is applied`);
+      assert.ok(s.values.length >= 5 && s.values.every(isNumber) && increasing(s.values), `${at}: values`);
+      assert.ok(close(s.values[s.baseline_index], s.baseline, 1e-9), `${at}: baseline is not a value`);
+      for (const response of RESPONSES) {
+        assert.equal(s[response].length, s.values.length, `${at}.${response} length`);
+        assert.ok(s[response].every(numberOrNull), `${at}.${response}`);
+        const notAFunction = NOT_FUNCTIONS[s.parameter] === response;
+        if (!s.applicable || notAFunction || baseline[response] === null) {
+          if (!s.applicable || notAFunction || response !== 'IRR') {
+            assert.ok(s[response].every((v) => v === null), `${at}.${response} must be null`);
+          }
+          continue;
+        }
+        // the baseline value gives the baseline TEA
+        assert.ok(close(s[response][s.baseline_index], baseline[response], 2e-5),
+          `${at}.${response}: ${s[response][s.baseline_index]} at the baseline, tea has ${baseline[response]}`);
+        if (response !== 'IRR') {
+          assert.ok(s[response].every(isNumber), `${at}.${response} has a null`);
+        }
+      }
+    }
+    // the isobutanol price matters only when isobutanol is sold
+    assert.equal(byParameter.get('isobutanol_price').applicable, tea.production.isobutanol > 0);
+    // directions: costs up, selling prices up; credits up, selling prices down
+    const direction = (values) => {
+      const d = values.slice(1).map((v, i) => v - values[i]);
+      if (d.every((x) => x > 0)) return 1;
+      if (d.every((x) => x < 0)) return -1;
+      return 0;
+    };
+    for (const [parameter, sign] of Object.entries(MPSP_DIRECTION)) {
+      const s = byParameter.get(parameter);
+      for (const response of ['MPSP_ethanol', 'MPSP_isobutanol']) {
+        if (s[response].every(isNumber)) {
+          assert.equal(direction(s[response]), sign, `${where}: ${response} against ${parameter}`);
+        }
+      }
+      // (a plant that loses money has an NPV that RISES with the discount
+      // rate and FALLS with the days it runs)
+      if (parameter === 'IRR_hurdle' || parameter === 'operating_days') continue;
+      const steps = s.NPV.slice(1).map((v, i) => (v - s.NPV[i]) * -sign);
+      assert.ok(steps.every((x) => x >= -1e-6 * Math.abs(tea.NPV) - 1), `${where}: NPV against ${parameter}`);
+    }
+  });
+
+  test(`${where}: McCabe-Thiele constructions of the columns`, () => {
+    const columns = units.filter((u) => u.kind === 'distillation_column');
+    assert.ok(columns.length >= 4);
+    let stepped = 0;
+    for (const unit of columns) {
+      const extra = scn.units[unit.id].extra;
+      if (!scn.units[unit.id].active || !extra.stages) continue;
+      stepped += 1;
+      const at = `${where} ${unit.id}`;
+      requireKeys(extra, ['mccabe_thiele', 'mccabe_thiele_valid'], `${at}.extra`);
+      assert.equal(typeof extra.mccabe_thiele_valid, 'boolean');
+      const mt = extra.mccabe_thiele;
+      requireKeys(mt, ['light_key', 'heavy_key', 'P', 'zf', 'q', 'y_top', 'x_bot', 'Rmin', 'R',
+        'k', 'rectifying_line', 'stripping_line', 'q_line', 'x_m', 'y_m', 'equilibrium'],
+      `${at}.extra.mccabe_thiele`);
+      if (!extra.mccabe_thiele_valid) {
+        assert.ok(extra.mccabe_thiele_reason.length > 20, `${at}: why the construction is not valid`);
+      }
+      const system = data.thermo[mt.equilibrium.system];
+      assert.ok(system, `${at}: equilibrium system ${mt.equilibrium.system}`);
+      assert.ok(data.thermo.column_pressures.some((P) => close(P, mt.P, 1e-9)), `${at}: column pressure`);
+      const first = THERMO_SPECIES[mt.equilibrium.system][0];
+      assert.equal(mt.equilibrium.x_is_first_species, mt.light_key === first);
+      // the three lines
+      const { rectifying_line: rect, stripping_line: strip, q_line: qline } = mt;
+      assert.ok(close(mt.R, mt.k * mt.Rmin, 1e-4));
+      assert.ok(close(rect.slope, mt.R / (mt.R + 1), 1e-4));
+      assert.ok(close(rect.intercept, mt.y_top / (mt.R + 1), 1e-4));
+      assert.ok(close(qline.slope, mt.q / (mt.q - 1), 1e-3));
+      assert.ok(close(qline.intercept, -mt.zf / (mt.q - 1), 1e-3));
+      for (const line of [rect, strip]) {  // they meet at (x_m, y_m) ...
+        assert.ok(close(line.slope * mt.x_m + line.intercept, mt.y_m, 2e-4, 1e-6), `${at}: lines do not meet`);
+      }
+      // ... on the q-line, which runs from (zf, zf) with slope q / (q - 1)
+      // (nearly vertical for a saturated liquid: not checked through its intercept)
+      assert.ok(Math.abs(mt.q * (mt.x_m - mt.zf) - (mt.q - 1) * (mt.y_m - mt.zf)) < 2e-5,
+        `${at}: the operating lines do not meet on the q-line`);
+      assert.ok(close(strip.slope * mt.x_bot + strip.intercept, mt.x_bot, 1e-3, 1e-7),
+        `${at}: the stripping line does not start at the bottoms composition`);
+      // the steps: up to the equilibrium curve, across to an operating line
+      const { x, y, T } = extra.stages;
+      assert.equal(y.length, x.length);
+      assert.equal(T.length, x.length - 1);
+      assert.ok(close(x[0], mt.x_bot, 1e-4) && close(y[0], mt.x_bot, 1e-4), `${at}: first step`);
+      const equilibrium = columnEquilibrium(mt);
+      const last = x.length - 1;
+      for (let i = 1; i <= last; i += 1) {
+        assert.ok(close(y[i], equilibrium(x[i - 1]), 5e-3, 1e-6),
+          `${at}: step ${i}: y ${y[i]} is not at equilibrium with x ${x[i - 1]} (${equilibrium(x[i - 1])})`);
+        if (i === last && !extra.mccabe_thiele_valid) continue;  // the flagged step
+        const onStripping = (y[i] - strip.intercept) / strip.slope;
+        const onRectifying = (y[i] - rect.intercept) / rect.slope;
+        assert.ok(close(x[i], onStripping, 1e-3, 1e-7) || close(x[i], onRectifying, 1e-3, 1e-7)
+          || (i === last && close(x[i], mt.y_top, 1e-4)),
+        `${at}: step ${i}: x ${x[i]} is on neither operating line (${onStripping}, ${onRectifying})`);
+      }
+      if (extra.mccabe_thiele_valid) {
+        assert.ok(increasing(x), `${at}: steps do not climb`);
+        assert.ok(close(x[last], mt.y_top, 1e-4), `${at}: the steps do not end at the distillate`);
+      }
+    }
+    assert.ok(stepped >= 2, `${where}: only ${stepped} columns with stages`);
+    // the isobutanol columns are reboiled strippers: flagged, never silently drawn
+    for (const id of ['D203', 'D204']) {
+      if (scn.units[id]?.active && scn.units[id].extra.stages) {
+        assert.equal(scn.units[id].extra.mccabe_thiele_valid, false, `${where} ${id}`);
+      }
+    }
+  });
 }
+
+test('thermo: ethanol-water vapour-liquid equilibrium', () => {
+  const thermo = data.thermo;
+  requireKeys(thermo, ['model', 'P', 'convention', 'column_pressures', 'ethanol_water',
+    'isobutanol_water', 'notes'], 'thermo');
+  assert.ok(thermo.model.length > 20);
+  assert.ok(Array.isArray(thermo.notes) && thermo.notes.length > 0);
+  const ew = thermo.ethanol_water;
+  requireKeys(ew, ['species', 'P', 'x', 'y', 'T', 'relative_volatility', 'azeotrope', 'Tb',
+    'by_pressure'], 'thermo.ethanol_water');
+  assert.deepEqual(ew.species, THERMO_SPECIES.ethanol_water);
+  assert.equal(ew.P, 101325);
+  const n = ew.x.length;
+  assert.ok(n >= 101);
+  for (const key of ['y', 'T', 'relative_volatility']) {
+    assert.equal(ew[key].length, n, `ethanol_water.${key}`);
+    assert.ok(ew[key].every(isNumber));
+  }
+  assert.ok(increasing(ew.x) && ew.x[0] === 0 && ew.x[n - 1] === 1);
+  assert.ok(ew.y[0] === 0 && ew.y[n - 1] === 1 && increasing(ew.y));
+  // denser above x = 0.8, where the pinch and the azeotrope are
+  const above = ew.x.filter((x) => x >= 0.8).length;
+  assert.ok(above / 0.2 > 1.5 * (n - above) / 0.8, 'the grid is not denser above x = 0.8');
+  // pure-component boiling points at the ends
+  assert.ok(close(ew.T[0], ew.Tb.Water, 1e-5) && close(ew.T[n - 1], ew.Tb.Ethanol, 1e-5));
+  assert.ok(close(ew.Tb.Water, 373.15, 5e-4) && close(ew.Tb.Ethanol, 351.4, 1e-3));
+  // the azeotrope: literature x = 0.894, 78.15 to 78.2 C
+  const az = ew.azeotrope;
+  assert.ok(az.x > 0.88 && az.x < 0.905, `azeotrope x ${az.x}`);
+  assert.ok(az.T > 351.15 && az.T < 351.55, `azeotrope T ${az.T}`);
+  assert.ok(Math.abs(interp(ew.x, ew.y, az.x) - az.x) < 2e-4, 'y != x at the azeotrope');
+  assert.ok(close(interp(ew.x, ew.relative_volatility, az.x), 1, 2e-3));
+  assert.ok(close(Math.min(...ew.T), az.T, 1e-5), 'the azeotrope is not the minimum boiling point');
+  for (let i = 1; i < n - 1; i += 1) {
+    const { x, y } = { x: ew.x[i], y: ew.y[i] };
+    assert.equal(y > x, x < az.x, `y - x has the wrong sign at x = ${x}`);
+    assert.ok(close(ew.relative_volatility[i], (y / x) / ((1 - y) / (1 - x)), 1e-3),
+      `relative volatility at x = ${x}`);
+  }
+  // one pressure only unless a column runs at another one
+  for (const P of thermo.column_pressures) {
+    assert.ok(close(P, ew.P, 1e-9) || has(ew.by_pressure, String(P)), `no curve at ${P} Pa`);
+  }
+});
+
+test('thermo: isobutanol-water vapour-liquid-liquid equilibrium', () => {
+  const iw = data.thermo.isobutanol_water;
+  requireKeys(iw, ['species', 'P', 'x', 'y', 'T', 'relative_volatility', 'lle', 'homogeneous',
+    'binodal', 'decanter', 'Tb'], 'thermo.isobutanol_water');
+  requireKeys(iw.lle, ['x_aqueous', 'x_organic', 'T', 'y_azeotrope'], 'thermo.isobutanol_water.lle');
+  assert.deepEqual(iw.species, THERMO_SPECIES.isobutanol_water);
+  const n = iw.x.length;
+  assert.ok(n >= 101);
+  for (const key of ['y', 'T', 'relative_volatility']) assert.equal(iw[key].length, n);
+  assert.ok(increasing(iw.x) && iw.x[0] === 0 && iw.x[n - 1] === 1);
+  assert.ok(close(iw.T[0], iw.Tb.Water, 1e-5) && close(iw.T[n - 1], iw.Tb.Isobutanol, 1e-5));
+  const { x_aqueous: xa, x_organic: xo, T: Th, y_azeotrope: ya } = iw.lle;
+  // literature: 89.7 to 90 C, 67 mol % water in the vapour
+  assert.ok(Th > 362.6 && Th < 363.4, `heteroazeotrope T ${Th}`);
+  assert.ok(1 - ya > 0.64 && 1 - ya < 0.70, `heteroazeotrope y_water ${1 - ya}`);
+  assert.ok(xa > 0.005 && xa < 0.05 && xo > 0.35 && xo < 0.7 && xa < ya && ya < xo);
+  // the tie line: flat in T and y across the miscibility gap, ends on the grid
+  const gap = iw.x.map((x, i) => i).filter((i) => iw.x[i] >= xa - 1e-9 && iw.x[i] <= xo + 1e-9);
+  assert.ok(gap.length >= 3, 'no points inside the miscibility gap');
+  assert.ok(close(iw.x[gap[0]], xa, 1e-6) && close(iw.x[gap[gap.length - 1]], xo, 1e-6));
+  for (const i of gap) {
+    assert.equal(iw.T[i], Th, `T inside the gap at x = ${iw.x[i]}`);
+    assert.equal(iw.y[i], ya, `y inside the gap at x = ${iw.x[i]}`);
+  }
+  for (let i = 0; i < n; i += 1) {
+    assert.ok(iw.T[i] >= Th, 'a point boils below the heteroazeotrope');
+    if (i > 0) assert.ok(iw.y[i] >= iw.y[i - 1], 'y(x) is not monotonic');
+    assert.equal(iw.y[i] > iw.x[i], iw.x[i] > 0 && iw.x[i] < ya, `y - x at x = ${iw.x[i]}`);
+  }
+  // the single-liquid curve BioSTEAM steps its stages on
+  const hom = iw.homogeneous;
+  requireKeys(hom, ['x', 'y', 'T', 'relative_volatility'], 'thermo.isobutanol_water.homogeneous');
+  assert.ok(increasing(hom.x) && hom.x[0] === 0 && hom.x[hom.x.length - 1] === 1);
+  for (const key of ['y', 'T', 'relative_volatility']) assert.equal(hom[key].length, hom.x.length);
+  for (const x of [0.002, 0.01, xa * 0.9, (xo + 1) / 2, 0.95]) {  // the same outside the gap
+    assert.ok(close(equilibriumY(hom, x), equilibriumY(iw, x), 1e-3), `homogeneous y at ${x}`);
+  }
+  // mutual solubilities from 20 C up to the heteroazeotrope
+  const b = iw.binodal;
+  assert.ok(increasing(b.T) && b.T.length >= 10);
+  assert.equal(b.x_aqueous.length, b.T.length);
+  assert.equal(b.x_organic.length, b.T.length);
+  assert.ok(b.T[0] <= 293.15 + 1e-9);
+  assert.equal(b.T[b.T.length - 1], Th);
+  assert.equal(b.x_aqueous[b.T.length - 1], xa);
+  assert.equal(b.x_organic[b.T.length - 1], xo);
+  assert.ok(b.T.every((T, i) => b.x_aqueous[i] > 0 && b.x_aqueous[i] < b.x_organic[i] && b.x_organic[i] < 1));
+  // the decanter of the flowsheet sits on the binodal
+  const k = b.T.indexOf(iw.decanter.T);
+  assert.ok(k >= 0, 'the decanter temperature is not on the binodal grid');
+  assert.equal(b.x_aqueous[k], iw.decanter.x_aqueous);
+  assert.equal(b.x_organic[k], iw.decanter.x_organic);
+  for (const sid of scenarioIds) {
+    const scn = data.scenarios[sid];
+    const u = scn.units.U202;
+    if (!u.active || scn.tea.production.isobutanol < 100) continue;
+    assert.equal(u.extra.T, iw.decanter.T);
+    assert.ok(close(u.extra.organic_x_Isobutanol, iw.decanter.x_organic, 2e-3),
+      `${sid}: organic phase ${u.extra.organic_x_Isobutanol}`);
+    assert.ok(close(u.extra.aqueous_x_Isobutanol, iw.decanter.x_aqueous, 2e-3),
+      `${sid}: aqueous phase ${u.extra.aqueous_x_Isobutanol}`);
+  }
+});
+
+test('feeding_surface: plant response to the feeding strategy', () => {
+  const surfaces = data.feeding_surface;
+  assert.ok(surfaces && has(surfaces, 'A'), 'no feeding surface of scenario A');
+  for (const [sid, s] of Object.entries(surfaces)) {
+    const at = `feeding_surface.${sid}`;
+    const scn = data.scenarios[sid];
+    assert.ok(scn, `${at}: not an exported scenario`);
+    requireKeys(s, ['scenario', 'axes', 'axis_units', 'threshold_offset', 'threshold_conc',
+      'indexing', 'status', 'messages', 'metrics', 'units', 'definitions', 'baseline_point',
+      'counts', 'notes'], at);
+    const targets = s.axes.target_conc;
+    const caps = s.axes.max_n_spikes;
+    assert.ok(targets.length >= 8 && increasing(targets), `${at}: target axis`);
+    assert.ok(caps.length >= 4 && increasing(caps) && caps.every(Number.isInteger), `${at}: cap axis`);
+    assert.equal(s.threshold_conc.length, targets.length);
+    targets.forEach((target, i) => {
+      assert.ok(close(s.threshold_conc[i], target - s.threshold_offset, 1e-9));
+      assert.ok(s.threshold_conc[i] < target, 'threshold is not below the target');
+    });
+    // status grid
+    assert.equal(s.status.length, targets.length);
+    const counts = { ok: 0, failed: 0, not_run: 0 };
+    for (const row of s.status) {
+      assert.equal(row.length, caps.length);
+      for (const status of row) {
+        assert.ok(has(counts, status), `${at}: status ${status}`);
+        counts[status] += 1;
+      }
+    }
+    assert.deepEqual(s.counts, counts);
+    assert.ok(counts.ok >= 0.75 * targets.length * caps.length, `${at}: only ${counts.ok} points converged`);
+    for (const [key, message] of Object.entries(s.messages)) {
+      const [i, j] = key.split(',').map(Number);
+      assert.notEqual(s.status[i][j], 'ok', `${at}: message for a converged point`);
+      assert.ok(message.length > 0);
+    }
+    // metric grids
+    for (const metric of SURFACE_METRICS) assert.ok(has(s.metrics, metric), `${at}: metric ${metric}`);
+    const made = { MPSP_ethanol: scn.tea.MPSP.ethanol !== null,
+      MPSP_isobutanol: scn.tea.MPSP.isobutanol !== null };
+    for (const [metric, grid] of Object.entries(s.metrics)) {
+      assert.equal(typeof s.units[metric], 'string', `${at}.units.${metric}`);
+      assert.equal(typeof s.definitions[metric], 'string', `${at}.definitions.${metric}`);
+      assert.equal(grid.length, targets.length, `${at}.metrics.${metric}`);
+      grid.forEach((row, i) => {
+        assert.equal(row.length, caps.length, `${at}.metrics.${metric}[${i}]`);
+        row.forEach((value, j) => {
+          if (s.status[i][j] !== 'ok') {
+            assert.equal(value, null, `${at}.metrics.${metric}[${i}][${j}] of a point that is not ok`);
+            assert.ok(has(s.messages, `${i},${j}`) || s.status[i][j] === 'not_run');
+          } else if (metric === 'IRR' || made[metric] === false) assert.ok(numberOrNull(value));
+          else assert.ok(isNumber(value), `${at}.metrics.${metric}[${i}][${j}]`);
+        });
+      });
+    }
+    targets.forEach((target, i) => caps.forEach((cap, j) => {
+      if (s.status[i][j] !== 'ok') return;
+      assert.ok(s.metrics.n_spikes[i][j] <= cap, `${at}: more spikes than the cap`);
+      assert.ok(s.metrics.tau[i][j] > 0 && s.metrics.tau[i][j] <= s.tau_max + 1e-9);
+      for (const m of ['ethanol', 'isobutanol']) {
+        const titer = s.metrics[`${m}_titer`][i][j];
+        assert.ok(close(s.metrics[`${m}_productivity`][i][j], titer / s.metrics.tau[i][j], 1e-4, 1e-9));
+      }
+      assert.ok(s.metrics.ethanol_yield[i][j] + s.metrics.isobutanol_yield[i][j] < 0.52);
+      assert.ok(s.metrics.TCI[i][j] > s.metrics.installed_equipment_cost[i][j]);
+    }));
+    // the baseline strategy is a grid point and reproduces the scenario
+    const bp = s.baseline_point;
+    const [i0, j0] = bp.index;
+    assert.equal(targets[i0], scn.feeding.target_conc);
+    assert.equal(caps[j0], scn.feeding.max_n_spikes);
+    assert.ok(close(bp.threshold_conc, scn.feeding.threshold_conc, 1e-9));
+    assert.equal(s.status[i0][j0], 'ok');
+    // (the grid point, baseline_point.metrics and metrics_resimulated_last are
+    // three simulations of the same strategy, alike to the recycle tolerance)
+    for (const again of [bp.metrics, bp.metrics_resimulated_last]) {
+      for (const [metric, value] of Object.entries(again)) {
+        if (value === null) assert.equal(s.metrics[metric][i0][j0], null);
+        else {
+          // (the NPV is a small difference of large numbers: compare it on the scale of the TCI)
+          assert.ok(close(s.metrics[metric][i0][j0], value, 5e-4, metric === 'NPV' ? 5e-4 * bp.metrics.TCI : 1e-6),
+            `${at}: baseline ${metric} ${value} vs grid ${s.metrics[metric][i0][j0]}`);
+        }
+      }
+    }
+    const r = scn.fermentation.results;
+    const expected = { tau: r.tau, n_spikes: r.n_spikes, ethanol_titer: r.ethanol_titer,
+      isobutanol_titer: r.isobutanol_titer, ethanol_yield: r.ethanol_yield,
+      isobutanol_yield: r.isobutanol_yield, ethanol_production: scn.tea.production.ethanol,
+      isobutanol_production: scn.tea.production.isobutanol, MPSP_ethanol: scn.tea.MPSP.ethanol,
+      MPSP_isobutanol: scn.tea.MPSP.isobutanol, IRR: scn.tea.IRR, TCI: scn.tea.TCI,
+      installed_equipment_cost: scn.tea.installed_equipment_cost, AOC: scn.tea.AOC };
+    for (const [metric, value] of Object.entries(expected)) {
+      if (value === null) assert.equal(bp.metrics[metric], null, `${at}: baseline ${metric}`);
+      else {
+        assert.ok(close(bp.metrics[metric], value, 2e-3, 1e-6),
+          `${at}: baseline ${metric} ${bp.metrics[metric]} vs scenario ${value}`);
+      }
+    }
+  }
+});
 
 test('documented headline numbers', () => {
   const A = data.scenarios.A;
@@ -444,13 +862,32 @@ test('fermentation reference trajectories (if exported)', { skip: !existsSync(re
   for (const sid of scenarioIds) {
     const ref = reference.scenarios[sid];
     assert.ok(ref, `reference for scenario ${sid}`);
-    const n = data.scenarios[sid].fermentation.t.length;
-    assert.equal(ref.rows.length, n);
+    const f = data.scenarios[sid].fermentation;
+    assert.equal(ref.rows.length, f.n_full);
     assert.ok(ref.rows.every((row) => row.length === ref.columns.length && row.every(isNumber)));
     const col = (name) => ref.columns.indexOf(name);
     assert.ok(col('time') === 0 && col('[s_glu]') > 0 && col('[s_EtOH]') > 0);
     const results = data.scenarios[sid].fermentation.results;
     assert.ok(close(ref.rows[ref.tau_index][col('time')], results.tau, 1e-5));
     assert.ok(close(ref.rows[ref.tau_index][col('[s_EtOH]')], results.ethanol_titer, 1e-5, 1e-9));
+    // the trajectory of plant_data.json is rows of this output ...
+    const columns = { glucose: '[s_glu]', ethanol: '[s_EtOH]', isobutanol: '[s_IBO]', cells: '[x]' };
+    assert.equal(f.downsampling.rows[f.t.findIndex((t) => close(t, results.tau, 1e-4))], ref.tau_index);
+    f.downsampling.rows.forEach((row, k) => {
+      // (5 significant digits here, 8 in the reference)
+      assert.ok(close(f.t[k], ref.rows[row][0], 1e-4, 1e-9), `${sid}: t of row ${row}`);
+      for (const [series, column] of Object.entries(columns)) {
+        assert.ok(close(f.series[series][k], ref.rows[row][col(column)], 1e-4, 1e-9),
+          `${sid}: ${series} of row ${row}`);
+      }
+    });
+    // ... and straight lines between them reproduce all of it
+    const time = ref.rows.map((row) => row[0]);
+    for (const [series, column] of Object.entries(columns)) {
+      const full = ref.rows.map((row) => row[col(column)]);
+      const range = Math.max(...full) - Math.min(...full);
+      const worst = Math.max(...full.map((v, k) => Math.abs(interp(f.t, f.series[series], time[k]) - v)));
+      assert.ok(worst <= 2e-3 * range + 1e-6, `${sid}: ${series} is off by ${worst} (range ${range})`);
+    }
   }
 });

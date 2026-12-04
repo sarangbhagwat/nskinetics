@@ -10,7 +10,7 @@
 // batch up to harvest, as a share of the glucose carbon taken up, or (b) at
 // the playhead, as a rate. Markers show what holds a step back at that
 // moment: product inhibition, glucose repression, missing oxygen.
-import { h, s, clear } from './dom.js';
+import { h, s, clear, add } from './dom.js';
 import { fix, sig, pct } from './fmt.js';
 import { PATHWAY, pathwayGeometry, carbonFluxes } from './pathway_data.js';
 import { fluxesAt, cumulativeFluxes, peakFlux, regulationAt } from './analysis.js';
@@ -68,7 +68,7 @@ export function createPathway({ onMode } = {}) {
     const g = s('g', { class: 'lab-path__edge', 'data-rid': e.id, tabindex: 0, role: 'button', 'aria-label': `${e.id}: ${e.name}` }, off, shape, name, value, marks, hitbox);
     edgeEls[e.id] = { g, shape, off, value, marks, e };
     wire(g, { type: 'edge', id: e.id });
-    svg.append(g);
+    add(svg, g);
   }
   for (const n of geo.nodes) {
     const rect = s('rect', { x: n.x - n.w / 2, y: n.y - n.h / 2, width: n.w, height: n.h, rx: 6, class: `lab-path__node lab-path__node--${n.kind}` });
@@ -77,7 +77,7 @@ export function createPathway({ onMode } = {}) {
     const g = s('g', { class: 'lab-path__pool', tabindex: 0, role: 'button', 'aria-label': n.name }, rect, label, conc);
     nodeEls[n.id] = { g, rect, conc, n };
     wire(g, { type: 'node', id: n.id });
-    svg.append(g);
+    add(svg, g);
   }
 
   function wire(g, sel) {
@@ -100,13 +100,13 @@ export function createPathway({ onMode } = {}) {
     if (!state) return;
     const { run, time, mode, flux, carbon, reference, reg } = state;
     if (!selected) {
-      info.append(h('p', { class: 'lab-note', text: 'Point at an arrow or a pool (or Tab to it) to read its numbers.' }));
+      add(info, h('p', { class: 'lab-note', text: 'Point at an arrow or a pool (or Tab to it) to read its numbers.' }));
       return;
     }
     if (selected.type === 'node') {
       const n = nodeEls[selected.id].n;
       const c = n.key ? valueAt(run, n.key, time) : null;
-      info.append(h('p', { class: 'lab-path__title', text: n.name }),
+      add(info, h('p', { class: 'lab-path__title', text: n.name }),
         h('p', { class: 'lab-path__line', text: n.description }),
         n.key ? h('p', { class: 'lab-path__line' }, h('b', { text: `${sig(c, 3)} g/L` }), ` at ${fix(time, 1)} h`) : null);
       return;
@@ -138,7 +138,7 @@ export function createPathway({ onMode } = {}) {
           ? ` Part of growth needs oxygen: ${pct(r.oxygen, 0)} of the rate is lost for lack of it right now.`
           : r.oxygen > 0.99 ? ' Needs oxygen, and the air is off: this step is stopped.' : ` Needs oxygen: ${pct(r.oxygen, 0)} of the rate is lost for lack of it right now.`));
     }
-    info.append(h('p', { class: 'lab-path__title', text: `${e.id} · ${e.name}` }),
+    add(info, h('p', { class: 'lab-path__title', text: `${e.id} · ${e.name}` }),
       h('p', { class: 'lab-path__sub', text: e.enzyme }), lines,
       e.description ? h('p', { class: 'lab-path__line lab-path__line--muted', text: e.description }) : null);
   }
@@ -167,7 +167,7 @@ export function createPathway({ onMode } = {}) {
             : `${sig(flux[id], 2)} g/L/h`;
         const r = reg[id] ?? {};
         const parts = [];
-        if (r.inhibition) parts.push(`⊣ ${pct(r.inhibition.total, 0)}`);
+        if (r.inhibition && r.inhibition.total >= 0.005) parts.push(`⊣ ${pct(r.inhibition.total, 0)}`);
         if (isNum(r.repression)) parts.push(`G ${pct(r.repression, 0)}`);
         if (isNum(r.oxygen)) parts.push(r.oxygen > 0.99 ? 'no O₂' : 'O₂');
         x.marks.textContent = parts.join('  ');
