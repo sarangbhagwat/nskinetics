@@ -1,3 +1,10 @@
+// NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+// Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+//
+// This module is under the MIT open-source license. See
+// https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+// for license details.
+//
 // Overlay definitions shared by the scene (colours equipment and pipes) and
 // the UI (legend, inspector). Pure: no DOM, no three.js. Colours are hex
 // strings. An overlay maps a simulated quantity of the active scenario onto

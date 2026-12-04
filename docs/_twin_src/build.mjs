@@ -1,3 +1,10 @@
+// NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+// Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+//
+// This module is under the MIT open-source license. See
+// https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+// for license details.
+//
 // Build the digital twin into ONE self-contained HTML file.
 //
 //   node build.mjs                      -> ../source/_static/digital_twin.html
@@ -41,7 +48,7 @@ const result = await build({
   format: 'iife',
   target: ['es2020'],
   minify,
-  legalComments: 'none',
+  legalComments: 'eof', // keeps the three.js MIT notice in the distributed file
   write: false,
   outdir: 'out',
   loader: { '.json': 'json', '.css': 'css', '.svg': 'text', '.glsl': 'text', '.txt': 'text' },

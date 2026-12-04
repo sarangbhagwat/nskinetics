@@ -1,3 +1,10 @@
+// NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+// Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+//
+// This module is under the MIT open-source license. See
+// https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+// for license details.
+//
 // Entry point of the digital twin. Wires the shared context to the 3D scene,
 // the UI shell and the labs. See docs/_twin_src/README.md for the contracts.
 import ctx from './core/app.js';
@@ -13,9 +20,17 @@ async function boot() {
   try {
     const ui = createUI(root, ctx);                 // builds the shell, returns {viewport, registerWorkspace, ...}
     ctx.ui = ui;
-    const scene = await createScene(ui.viewport, ctx);
+    // The 3D view needs WebGL. Everything else (labs, exercises, economics,
+    // streams, glossary) does not, so a failed scene is not a failed app.
+    let scene = null;
+    try {
+      scene = await createScene(ui.viewport, ctx);
+    } catch (err) {
+      console.error(err);
+      ui.attachScene(null, { reason: err?.message ?? String(err) });
+    }
     ctx.scene = scene;
-    ui.attachScene(scene);
+    if (scene) ui.attachScene(scene);
     registerLearningWorkspaces(ctx);
     registerFermentationLab(ctx);
     registerDistillationLab(ctx);
@@ -24,8 +39,7 @@ async function boot() {
   } catch (err) {
     console.error(err);
     if (boot) {
-      boot.textContent = `The digital twin could not start: ${err.message}. `
-        + 'It needs a browser with WebGL enabled.';
+      boot.textContent = `The digital twin could not start: ${err.message}.`;
     }
   }
 }
