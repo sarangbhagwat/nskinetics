@@ -1,0 +1,563 @@
+# -*- coding: utf-8 -*-
+# NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+# Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+#
+# This module is under the MIT open-source license. See
+# https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+# for license details.
+"""Generate ``docs/_twin_src/data/kinetics_reference.json``: RoadRunner
+reference trajectories for the JavaScript kinetics port of the digital twin
+(``docs/_twin_src/src/kinetics``), checked by ``tests/kinetics.test.mjs``.
+
+Every case is run through the REAL fermentor code path, not a re-implementation:
+the shipped ``te_r`` kinetic model (Antimony + ``FeedSpike``/``Event``
+compiled into RoadRunner, CVODE at rtol 1e-9 / atol 1e-10) is driven by
+``V406.simulate_kinetics`` of a
+:class:`~nskinetics.units.FermentationSaccharomycesEthanolIsobutanol`
+built by ``nskinetics.processes.create_sugar_prep_and_fermentation_system``
+with the same keyword arguments as the isobutanol biorefinery
+(``nskinetics/biorefineries/isobutanol/system.py``: ``max_n_spikes=16``,
+``tau_update_policy=['min', '[s_glu]']``). That call performs the reset, the
+initial charge, the spike-count reduce-then-retry loop, the validators, the
+tau selection and the aeration bookkeeping. Only the flowsheet around the
+fermentor (feed conditioning trains, spike-feed reconciliation, TEA) is left
+out: the initial charge is a hand-made stream with 1 m3/h of water, so its
+kg/h are the model's g/L, and the feeding strategy is imposed on the model
+exactly as ``FedBatchStrategySpecification.load_specifications`` does, minus
+the upstream actuator solves.
+
+No biorefinery flowsheet is built or simulated; a run takes about a minute,
+most of it imports.
+
+Usage (from the repository root)::
+
+    python docs/_twin_src/tests/make_kinetics_reference.py
+    python docs/_twin_src/tests/make_kinetics_reference.py --out /tmp/ref.json --cases A_fed_batch,plain_batch
+
+Output schema (one entry of ``cases``)::
+
+    {"id", "description",
+     "inputs": {"parameters": {...},            # every constant of the model
+                "initial": {...},               # state at t = 0 (g/L of water; X_a, X_AcDH; env)
+                "feeding": {"target_conc", "threshold_conc", "spike_conc",
+                            "max_n_spikes", "tau_max", "spike_retry"},
+                "aeration": {"stage_1_max_time", "stage_1_max_x"},   # null = never
+                "options": {"n_points", "tau_update_policy", "n_decimals", "tau"}},
+     "rows": [...],                             # row indices of the stored samples
+     "t": [...],                                # h, at "rows"
+     "columns": {"[s_glu]": [...], ...},        # RoadRunner selections, at "rows"
+     "expected": {"tau", "tau_index", "tau_update_success", "at_tau": {...},
+                  "n_spikes", "spike_rows": [...], "spike_times": [...],
+                  "aeration_off_row", "tau_stop_aeration", "cumulative_O2",
+                  "n_spikes_end", "model_spike_cap_left", "n_kinetic_runs",
+                  "end_state": {...}, "error"}}
+
+``n_spikes`` is the count at the tau row, ``n_spikes_end`` the count of the
+accepted run (its last row); ``spike_rows`` are the first output rows showing
+each new count; ``error`` is the validator exception of the package, if any
+(the run is complete either way).
+
+JSON has no Infinity: ``null`` stands for "no limit" in ``aeration``.
+"""
+import argparse
+import datetime
+import json
+import math
+import os
+import re
+import sys
+import warnings
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_OUT = os.path.join(HERE, '..', 'data', 'kinetics_reference.json')
+
+# Columns stored for every case: the integrator state, the fed-batch and
+# aeration bookkeeping, and the derived quantities the results are read from.
+STATE_COLUMNS = ['[s_glu]', '[s_pyr]', '[s_acetate]', '[s_acetald]', '[s_EtOH]',
+                 '[x]', '[s_AL]', '[s_DHI]', '[s_KIV]', '[s_isobutald]', '[s_IBO]',
+                 'X_a', 'X_AcDH']
+BOOKKEEPING_COLUMNS = ['curr_env', 'curr_tot_vol_glu_feed_added',
+                       'curr_n_glu_spikes', 'is_aerobic']
+DERIVED_COLUMNS = ['curr_a', 'qO2', 'f_O2', 'y_EtOH_glu_added', 'y_EtOH_glu_consumed',
+                   'y_IBO_glu_added', 'y_IBO_glu_consumed', 'prod_EtOH']
+# Extra diagnostics, stored only for cases flagged ``diagnostics=True``.
+REACTIONS = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9', 'r10', 'r11',
+             'r13', 'r14', 'r15', 'r16', 'r17']
+DIAGNOSTIC_COLUMNS = REACTIONS + ['qCO2', 'OUR_demand', 'OUR_gated',
+                                  'OUR_committed', 'qO2_TCA_growth_only']
+
+# Model quantities that are state or bookkeeping, not constants.
+NOT_CONSTANTS = {'X_a', 'X_AcDH', 'is_aerobic', 'n_glu_spikes',
+                 'last_vol_glu_feed_added', 'tot_vol_glu_feed_added',
+                 'max_n_glu_spikes', 'threshold_conc_glu_spike',
+                 'target_conc_glu_spike', 'conc_glu_feed_spike',
+                 'stage_1_max_time', 'stage_1_max_x'}
+
+WORKBOOK_DIR = os.path.join(HERE, '..', '..', '..', 'nskinetics', 'biorefineries',
+                            'isobutanol', 'data', 'parameter_distributions')
+_LOAD = re.compile(r'V406\.nsk_kinetic_model\._te\.(\w+)\s*=\s*x\s*$')
+
+
+def workbook_kinetics(scenario):
+    """Baseline kinetic parameters of a scenario workbook, {id: value}: the
+    rows whose load statement assigns a kinetic-model parameter."""
+    import pandas as pd
+    path = os.path.join(
+        WORKBOOK_DIR, f'parameter-distributions_corn_IBO_EtOH_{scenario}.xlsx')
+    df = pd.read_excel(path)
+    out = {}
+    for _, row in df.iterrows():
+        m = _LOAD.match(str(row['Load statement']).strip())
+        if m:
+            out[m.group(1)] = float(row['Baseline'])
+    return out
+
+
+def build_cases(defaults):
+    """The reference cases. ``defaults`` are the shipped model's constants."""
+    A = workbook_kinetics('A')
+    B = workbook_kinetics('B')
+    TRY = workbook_kinetics('opt_PI_TRY_informed')
+    IBO_T = workbook_kinetics('opt_IBO_titer')
+    ETOH_Y = workbook_kinetics('opt_EtOH_yield')
+
+    def scaled(base, factors):
+        """``base`` kinetics with selected parameters multiplied by a factor
+        (a parameter the workbook does not list starts from its default)."""
+        return {**base, **{k: base.get(k, defaults[k])*f for k, f in factors.items()}}
+
+    base_feed = dict(target_conc=221.25, threshold_conc=217.125, spike_conc=600.0,
+                     max_n_spikes=16, tau_max=120.0)
+    v406_aeration = dict(stage_1_max_time=25.0, stage_1_max_x=5.0)
+    cases = [
+        dict(id='A_fed_batch', full=True, diagnostics=True,
+             description='Scenario A (wild-type ethanol): workbook kinetics, '
+                         'baseline feeding strategy 217.125 -> 221.25 g/L, 16 spikes '
+                         'allowed, aeration to 5 g/L cells or 25 h.',
+             parameters=A, initial=dict(s_glu=220.9, x=0.0035),
+             feeding=base_feed, aeration=v406_aeration),
+        dict(id='plain_batch',
+             description='Plain batch (no spikes) at the shipped model defaults.',
+             parameters={}, initial=dict(s_glu=150.0, x=1.0),
+             feeding=dict(target_conc=150.0, threshold_conc=10.0, spike_conc=600.0,
+                          max_n_spikes=0, tau_max=72.0),
+             aeration=v406_aeration),
+        dict(id='B_batch', diagnostics=True,
+             description='Scenario B (isobutanol co-production): workbook kinetics '
+                         '(Ehrlich branch on), baseline strategy = batch at 140 g/L.',
+             parameters=B, initial=dict(s_glu=139.8, x=0.0035),
+             feeding=dict(target_conc=140.0, threshold_conc=34.25, spike_conc=600.0,
+                          max_n_spikes=0, tau_max=120.0),
+             aeration=v406_aeration),
+        dict(id='B_fed_batch_3_spikes',
+             description='Scenario B kinetics, fed-batch 34.25 -> 140 g/L, 3 spikes.',
+             parameters=B, initial=dict(s_glu=139.8, x=0.0035),
+             feeding=dict(target_conc=140.0, threshold_conc=34.25, spike_conc=600.0,
+                          max_n_spikes=3, tau_max=120.0),
+             aeration=v406_aeration),
+        dict(id='opt_PI_TRY_informed', coarse=True,
+             description='Strain-design scenario opt_PI_TRY_informed (co-production), '
+                         'its own strategy: 1 spike, 189.19 -> 194.19 g/L.',
+             parameters=TRY, initial=dict(s_glu=193.9, x=0.0035),
+             feeding=dict(target_conc=194.19244688495075,
+                          threshold_conc=189.19244688495075, spike_conc=600.0,
+                          max_n_spikes=1, tau_max=120.0),
+             aeration=v406_aeration),
+        dict(id='opt_IBO_titer_retry', coarse=True,
+             description='Strain-design scenario opt_IBO_titer at 295 -> 300 g/L with 46 '
+                         'spikes allowed: the culture stalls with sugar left, so the '
+                         'reduce-then-retry loop cuts the spike count.',
+             parameters=IBO_T, initial=dict(s_glu=299.6, x=0.0035),
+             feeding=dict(target_conc=300.0, threshold_conc=295.0, spike_conc=600.0,
+                          max_n_spikes=46, tau_max=120.0),
+             aeration=v406_aeration),
+        dict(id='opt_EtOH_yield', coarse=True,
+             description='Strain-design scenario opt_EtOH_yield: wide glucose band '
+                         '85.18 -> 107.54 g/L, 8 spikes.',
+             parameters=ETOH_Y, initial=dict(s_glu=107.4, x=0.0035),
+             feeding=dict(target_conc=107.54474841058254,
+                          threshold_conc=85.18036240246147, spike_conc=600.0,
+                          max_n_spikes=8, tau_max=120.0),
+             aeration=v406_aeration),
+        dict(id='A_wide_band_time_limited_aeration',
+             description='Scenario A kinetics, wide band 60 -> 180 g/L, 5 spikes, larger '
+                         'inoculum, aeration ended by the clock at 6 h (no cell-density '
+                         'limit), 500 output points.',
+             parameters=A, initial=dict(s_glu=180.0, x=0.5),
+             feeding=dict(target_conc=180.0, threshold_conc=60.0, spike_conc=500.0,
+                          max_n_spikes=5, tau_max=96.0),
+             aeration=dict(stage_1_max_time=6.0, stage_1_max_x=None),
+             options=dict(n_points=500)),
+        dict(id='perturbed_fast_glycolysis', coarse=True,
+             description='Perturbed kinetics: faster glycolysis and ADH, weaker ethanol '
+                         'inhibition of growth, stronger acetate inhibition; band '
+                         '100 -> 140 g/L, 8 spikes, aeration to 3 g/L cells.',
+             parameters=scaled(A, dict(k_1l=1.3, k_1h=1.3, k_6=1.25, k_7ie=0.7,
+                                       k_7ia=1.5, k_1ia=1.5, k_10=0.8, K_9i=1.4)),
+             initial=dict(s_glu=140.0, x=0.2),
+             feeding=dict(target_conc=140.0, threshold_conc=100.0, spike_conc=600.0,
+                          max_n_spikes=8, tau_max=120.0),
+             aeration=dict(stage_1_max_time=None, stage_1_max_x=3.0)),
+        dict(id='perturbed_slow_sensitive', coarse=True,
+             description='Perturbed kinetics: slower glycolysis, stronger ethanol '
+                         'toxicity and earlier ethanol death onset; the culture dies '
+                         'with sugar left and the retry loop reduces the spikes.',
+             parameters=scaled(A, dict(k_1l=0.8, k_1e=0.7, k_1ie=1.6, k_7ie=1.5,
+                                       k_10ie=1.5, P_10e=0.6, k_4=1.3)),
+             initial=dict(s_glu=200.0, x=0.05),
+             feeding=dict(target_conc=200.0, threshold_conc=150.0, spike_conc=600.0,
+                          max_n_spikes=12, tau_max=120.0),
+             aeration=v406_aeration),
+        dict(id='B_perturbed_ehrlich', coarse=True,
+             description='Scenario B kinetics with a retuned Ehrlich branch (slower ALS, '
+                         'faster KDC, stronger isobutanol toxicity), 2 spikes '
+                         '20 -> 120 g/L, long aeration.',
+             parameters=scaled(B, dict(k_13=0.6, k_16=1.5, k_17=0.5, k_7ii=1.4,
+                                       k_10ii=1.3, K_13=2.0, K_17e=1.5)),
+             initial=dict(s_glu=120.0, x=0.3),
+             feeding=dict(target_conc=120.0, threshold_conc=20.0, spike_conc=450.0,
+                          max_n_spikes=2, tau_max=100.0),
+             aeration=dict(stage_1_max_time=12.0, stage_1_max_x=8.0)),
+        dict(id='aerobic_O2_limited', diagnostics=True,
+             description='Fully aerobic (no stage switch) glucose-lean fed-batch at the '
+                         'shipped defaults (refill 10 -> 100 g/L): the kLa oxygen-transfer '
+                         'bound throttles respiration (f_O2 < 1).',
+             parameters={}, initial=dict(s_glu=100.0, x=1.0),
+             feeding=dict(target_conc=100.0, threshold_conc=10.0, spike_conc=600.0,
+                          max_n_spikes=5, tau_max=120.0),
+             aeration=dict(stage_1_max_time=None, stage_1_max_x=None)),
+        dict(id='low_kLa_long_aeration',
+             description='Poorly aerated vessel (kLa 40 /h) kept aerobic for 30 h, '
+                         'respiro-fermentative growth at 30 -> 60 g/L, tau by maximum ethanol.',
+             parameters=dict(kLa=40.0), initial=dict(s_glu=60.0, x=0.5),
+             feeding=dict(target_conc=60.0, threshold_conc=30.0, spike_conc=600.0,
+                          max_n_spikes=4, tau_max=90.0),
+             aeration=dict(stage_1_max_time=30.0, stage_1_max_x=None),
+             options=dict(tau_update_policy=['max', '[s_EtOH]'], n_decimals=0)),
+        dict(id='edge_trigger_true_at_start', coarse=True,
+             description='Edge: glucose starts AT the threshold, so the spike trigger is '
+                         'already true at t = 0 and never fires (SBML events fire on a '
+                         'false -> true transition); cells start above stage_1_max_x, so '
+                         'the cell-density switch never fires either and only the clock '
+                         'ends aeration.',
+             parameters=A, initial=dict(s_glu=100.0, x=6.0),
+             feeding=dict(target_conc=140.0, threshold_conc=100.0, spike_conc=600.0,
+                          max_n_spikes=5, tau_max=48.0),
+             aeration=dict(stage_1_max_time=4.0, stage_1_max_x=5.0)),
+        dict(id='edge_large_volume_growth', coarse=True,
+             description='Edge: dilute spike feed (320 g/L against a 300 g/L target), '
+                         'each spike multiplies the volume by 1.25; 9 spikes allowed. '
+                         'Near the package guard max_fed_batch_volume_ratio = 20.',
+             parameters=ETOH_Y, initial=dict(s_glu=300.0, x=2.0),
+             feeding=dict(target_conc=300.0, threshold_conc=295.0, spike_conc=320.0,
+                          max_n_spikes=9, tau_max=150.0),
+             aeration=v406_aeration),
+        dict(id='edge_stalled_no_tau', coarse=True,
+             description='Edge: a run too short for a tiny inoculum (6 h): glucose stays '
+                         'within 0.5 g/L, the tau rule finds no minimum and reports '
+                         'tau = end of run with tau_update_success False.',
+             parameters=A, initial=dict(s_glu=221.0, x=1e-5),
+             feeding=dict(base_feed, tau_max=6.0),
+             aeration=v406_aeration),
+        dict(id='edge_unfinished_retry_to_one_spike', coarse=True,
+             description='Edge: a 30 h run that ends with sugar left at every spike '
+                         'count, so the reduce-then-retry loop walks the cap all the way '
+                         'down and keeps the 1-spike run (it never tries 0).',
+             parameters=A, initial=dict(s_glu=221.0, x=1e-7),
+             feeding=dict(base_feed, tau_max=30.0),
+             aeration=v406_aeration),
+        dict(id='fixed_tau_no_policy',
+             description='tau_update_policy None: tau is the row nearest a fixed 36 h; '
+                         'different initial physiological state (X_a 0.25, X_AcDH 0.02) and '
+                         'ethanol/acetate present in the initial charge.',
+             parameters=A,
+             initial=dict(s_glu=120.0, x=0.8, s_EtOH=5.0, s_acetate=0.4,
+                          X_a=0.25, X_AcDH=0.02),
+             feeding=dict(target_conc=120.0, threshold_conc=40.0, spike_conc=600.0,
+                          max_n_spikes=1, tau_max=60.0),
+             aeration=dict(stage_1_max_time=5.0, stage_1_max_x=4.0),
+             options=dict(tau_update_policy=None, tau=36.0, n_points=601)),
+        dict(id='edge_validator_yield_over_theoretical', coarse=True,
+             description='Edge: ethanol already in the initial charge (40 g/L against '
+                         '50 g/L glucose) pushes the package yield y_EtOH_glu_added '
+                         'above 0.511 g/g, so _yield_over_theoretical_validator raises '
+                         'MassBalanceError after the run (recorded under expected.error; '
+                         'the trajectory is complete).',
+             parameters=A, initial=dict(s_glu=50.0, x=0.5, s_EtOH=40.0),
+             feeding=dict(target_conc=50.0, threshold_conc=10.0, spike_conc=600.0,
+                          max_n_spikes=0, tau_max=36.0),
+             aeration=v406_aeration),
+        dict(id='continuous_dilution', coarse=True, diagnostics=True,
+             description='The dilution terms of the model (never used by the fermentor): '
+                         'D = 0.04 /h with 150 g/L glucose in the continuous feed, on top '
+                         'of threshold spikes. Glucose climbs back above the threshold '
+                         'between spikes, so the spike trigger re-arms.',
+             parameters=dict(B, D=0.04, S_f=150.0), initial=dict(s_glu=60.0, x=1.0),
+             feeding=dict(target_conc=60.0, threshold_conc=20.0, spike_conc=600.0,
+                          max_n_spikes=3, tau_max=100.0),
+             aeration=dict(stage_1_max_time=10.0, stage_1_max_x=None),
+             options=dict(tau_update_policy=['max', '[s_IBO]'], n_decimals=1)),
+    ]
+    return cases
+
+
+# --------------------------------------------------------------------- driver
+def build_fermentor():
+    """V406 exactly as the isobutanol biorefinery builds it (system.py), with
+    the factory's own chemical set and default inlet streams."""
+    import biosteam as bst
+    import nskinetics as nsk
+    from nskinetics.models.s_cerevisiae_ferm_fb_inhib_mod_ibo import te_r
+    bst.main_flowsheet.set_flowsheet('twin_kinetics_reference')
+    nsk.processes.create_sugar_prep_and_fermentation_system(
+        nsk_kinetic_model=te_r,
+        max_n_spikes=16,
+        tau_update_policy=['min', '[s_glu]'],
+        mockup=True,
+        set_thermo=True,
+    )
+    V406 = bst.main_flowsheet.unit.V406
+    # Record every stored column on every run.
+    for col in STATE_COLUMNS + BOOKKEEPING_COLUMNS + DERIVED_COLUMNS + DIAGNOSTIC_COLUMNS:
+        if col not in V406.track_vars:
+            V406.track_vars.append(col)
+    V406._validate_model_selections()
+    return V406, te_r
+
+
+def model_constants(r):
+    """{id: value} of every constant of the model (kinetic and operation
+    parameters; no state, no bookkeeping, no assignment-rule output), plus the
+    boundary species S_f read by the dilution terms."""
+    assigned = set(r.getAssignmentRuleIds())
+    out = {p: float(r[p]) for p in r.getGlobalParameterIds()
+           if p not in assigned and p not in NOT_CONSTANTS}
+    out['S_f'] = float(r['[S_f]'])
+    return out
+
+
+def _num(x, digits=10):
+    """JSON-safe float: ``digits`` significant digits, None for non-finite."""
+    x = float(x)
+    if not math.isfinite(x):
+        return None
+    return float(f'{x:.{digits}g}')
+
+
+def run_case(V406, te_r, case, defaults):
+    import biosteam as bst
+    from nskinetics.units.batch_reactor import select_tau_index
+    r = te_r._te
+    opts = dict(n_points=1000, tau_update_policy=['min', '[s_glu]'], n_decimals=0,
+                tau=None)
+    opts.update(case.get('options') or {})
+    feeding = dict(case['feeding'])
+    aeration = dict(case['aeration'])
+    initial = dict(case['initial'])
+
+    # --- initial physiological state ------------------------------------------
+    # te_r's reset restores rate-rule variables to init(X); a V406 run
+    # therefore always starts from these. Writing an init() value makes
+    # RoadRunner reset EVERY parameter to its SBML value, so this comes first.
+    r['init(X_a)'] = initial.get('X_a', 0.1)
+    r['init(X_AcDH)'] = initial.get('X_AcDH', 0.0075)
+
+    # --- kinetics: shipped defaults, then the case's values -----------------
+    for k, v in defaults.items():
+        r['[S_f]' if k == 'S_f' else k] = v
+    for k, v in case['parameters'].items():
+        r['[S_f]' if k == 'S_f' else k] = v
+    parameters = model_constants(r)
+    for k, v in case['parameters'].items():
+        assert parameters[k] == v, (k, parameters[k], v)
+
+    # --- feeding strategy: the model-side half of -----------------------------
+    # FedBatchStrategySpecification.load_specifications
+    fbs = V406.fbs_spec
+    km = V406.nsk_kinetic_model
+    cv = fbs.control_variables
+    fbs.load_max_n_spikes(feeding['max_n_spikes'])
+    km.set_value(cv.spike_conc_var, feeding['spike_conc'])
+    km.set_value(cv.target_conc_var, feeding['target_conc'])
+    km.set_value(cv.threshold_conc_var, feeding['threshold_conc'])
+    V406.tau_max = feeding['tau_max']
+
+    # --- aeration (property setters mirror onto the model) ------------------
+    inf = float('inf')
+    V406.stage_1_max_time = inf if aeration['stage_1_max_time'] is None else aeration['stage_1_max_time']
+    V406.stage_1_max_x = inf if aeration['stage_1_max_x'] is None else aeration['stage_1_max_x']
+
+    # --- reactor options ----------------------------------------------------
+    V406.n_simulation_steps = opts['n_points']
+    V406.tau_update_policy = opts['tau_update_policy']
+    V406.n_decimal_places_for_tau_update_policy = opts['n_decimals']
+    if opts['tau'] is not None:
+        V406.tau = opts['tau']
+
+    # --- initial charge: 1 m3/h of water, so kg/h == g/L of water -----------
+    feed = bst.Stream(None, Water=1000.0, units='kg/hr', T=V406.T)
+    feed.ivol['Water'] = 1.0
+    volume = feed.ivol['Water']
+    feed.imass['Glucose'] = initial.get('s_glu', 0.0)*volume
+    feed.imass['Yeast'] = initial.get('x', 0.0)*volume
+    feed.imass['Ethanol'] = initial.get('s_EtOH', 0.0)*volume
+    feed.imass['Isobutanol'] = initial.get('s_IBO', 0.0)*volume
+    feed.imass['AceticAcid'] = initial.get('s_acetate', 0.0)*volume
+
+    # Count the kinetic runs the reduce-then-retry loop makes.
+    n_runs = [0]
+    simulate = km.simulate
+
+    def counting_simulate(*args, **kwargs):
+        n_runs[0] += 1
+        return simulate(*args, **kwargs)
+
+    km.simulate = counting_simulate
+    error = None
+    try:
+        V406.simulate_kinetics(feed, V406._tau)
+    except Exception as e:  # validators raise after the run is complete
+        error = f'{type(e).__name__}: {e}'
+        results, cols = V406.nsk_results, V406.nsk_results_col_names
+        offset = (V406._last_spike_row(results, cols)
+                  if V406.tau_update_policy is not None else 0)
+        tau_index, ok = select_tau_index(
+            results[offset:], cols, V406._tau, V406.tau_update_policy,
+            V406.n_decimal_places_for_tau_update_policy)
+        V406._tau_update_success = ok
+        V406._load_specific_tau(tau_index + offset)
+        V406.aeration.compute_cumulative_O2(V406, tau_index + offset)
+    finally:
+        del km.simulate
+
+    res = V406.nsk_results
+    cols = V406.nsk_results_col_names
+    d = V406.nsk_results_dict
+    n_rows = res.shape[0]
+    assert n_rows == opts['n_points'], (n_rows, opts['n_points'])
+    # Stored samples: every row ('full'), every 9th ('coarse') or every 3rd,
+    # falling back to a stride that divides n_rows - 1 so the last row is kept.
+    prefer = (1,) if case.get('full') else (9, 3, 2, 4, 5, 1) if case.get('coarse') else (3, 2, 4, 5, 1)
+    stride = next(s for s in prefer if (n_rows - 1) % s == 0)
+    rows = list(range(0, n_rows, stride))
+    wanted = STATE_COLUMNS + BOOKKEEPING_COLUMNS + DERIVED_COLUMNS
+    if case.get('diagnostics'):
+        wanted = wanted + DIAGNOSTIC_COLUMNS
+    columns = {c: [_num(v, 9) for v in d[c][rows]] for c in wanted}
+
+    row0 = {c: float(d[c][0]) for c in STATE_COLUMNS}
+    initial_out = {c.strip('[]'): row0[c] for c in STATE_COLUMNS}
+    initial_out['env'] = float(d['curr_env'][0])
+
+    counts = d['curr_n_glu_spikes']
+    spike_rows = [int(i) + 1 for i in np.where(np.diff(counts) > 0)[0]]
+    aer_off = np.where(d['is_aerobic'] == 0.0)[0]
+    at_tau = {c: _num(v) for c, v in V406.nsk_results_specific_tau_dict.items()
+              if c in wanted or c in ('time', 'y_EtOH_IBO_glu_added', 'curr_a')}
+    expected = dict(
+        tau=float(V406.tau),
+        tau_index=int(V406.tau_index),
+        tau_update_success=bool(V406._tau_update_success),
+        at_tau=at_tau,
+        n_spikes=int(round(V406.nsk_results_specific_tau_dict['curr_n_glu_spikes'])),
+        n_spikes_end=int(round(counts[-1])),
+        spike_rows=spike_rows,
+        spike_times=[float(d['time'][i]) for i in spike_rows],
+        aeration_off_row=int(aer_off[0]) if len(aer_off) else None,
+        tau_index_stop_aeration=int(V406.tau_index_stop_aeration),
+        tau_stop_aeration=float(V406.tau_stop_aeration),
+        cumulative_O2=_num(V406.cumulative_O2),
+        # model.max_n_glu_spikes as the retry loop leaves it: one below the cap
+        # of the accepted run when the loop ran, (spikes fired) - 1 otherwise
+        model_spike_cap_left=float(r.max_n_glu_spikes),
+        n_kinetic_runs=n_runs[0],
+        end_state={c: _num(d[c][-1]) for c in STATE_COLUMNS},
+        error=error,
+    )
+    return dict(
+        id=case['id'],
+        description=case['description'],
+        inputs=dict(
+            parameters=parameters,
+            initial=initial_out,
+            feeding=dict(feeding, spike_retry=True),
+            aeration=aeration,
+            options=dict(n_points=opts['n_points'],
+                         tau_update_policy=opts['tau_update_policy'],
+                         n_decimals=opts['n_decimals'], tau=opts['tau']),
+        ),
+        rows=rows,
+        t=[_num(v) for v in d['time'][rows]],
+        columns=columns,
+        expected=expected,
+    )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--out', default=DEFAULT_OUT)
+    parser.add_argument('--cases', default=None,
+                        help='comma-separated case ids (default: all)')
+    args = parser.parse_args(argv)
+    warnings.simplefilter('ignore')
+
+    V406, te_r = build_fermentor()
+    r = te_r._te
+    te_r.reset(reset_spike_cap=True)
+    defaults = model_constants(r)
+    cases = build_cases(defaults)
+    if args.cases:
+        keep = set(args.cases.split(','))
+        cases = [c for c in cases if c['id'] in keep]
+
+    integrator = r.getIntegrator()
+    import nskinetics
+    import roadrunner
+    import tellurium
+    out = dict(
+        meta=dict(
+            generated=datetime.date.today().isoformat(),
+            generator='docs/_twin_src/tests/make_kinetics_reference.py',
+            model='nskinetics/models/s_cerevisiae_ferm_fb_inhib_mod_ibo/'
+                  's_cerevisiae_ferm_fb_inhib_mod_ibo_antimony.txt',
+            driver='FermentationSaccharomycesEthanolIsobutanol.simulate_kinetics (V406)',
+            integrator=dict(name=integrator.getName(),
+                            relative_tolerance=integrator.relative_tolerance,
+                            absolute_tolerance=integrator.absolute_tolerance),
+            versions=dict(nskinetics=getattr(nskinetics, '__version__', None),
+                          roadrunner=roadrunner.__version__,
+                          tellurium=tellurium.__version__),
+            units=dict(time='h', concentration='g/L of water',
+                       volume='relative to the initial charge (env = 1)'),
+            notes=['null in inputs.aeration means "never" (the model default, infinity).',
+                   'Columns are rounded to 9 significant digits, expected values to 10.',
+                   'columns are RoadRunner selections sampled at "rows" of the '
+                   'n_points-row output grid linspace(0, tau_max, n_points).'],
+        ),
+        defaults=defaults,
+        cases=[],
+    )
+    for case in cases:
+        entry = run_case(V406, te_r, case, defaults)
+        e = entry['expected']
+        print(f"{case['id']:36s} tau={e['tau']:8.3f} n_spikes={e['n_spikes']:3d} "
+              f"runs={e['n_kinetic_runs']:2d} cap_left={e['model_spike_cap_left']:3.0f} "
+              f"aer_end={e['tau_stop_aeration']:7.3f} "
+              f"EtOH={e['at_tau']['[s_EtOH]']:8.3f} IBO={e['at_tau']['[s_IBO]']:7.3f} "
+              f"glu_end={e['end_state']['[s_glu]']:9.3g} ok={e['tau_update_success']} "
+              f"err={e['error']}", file=sys.stderr)
+        out['cases'].append(entry)
+
+    path = os.path.abspath(args.out)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w') as fh:
+        json.dump(out, fh, separators=(',', ':'), allow_nan=False)
+        fh.write('\n')
+    print(f'wrote {path} ({os.path.getsize(path)/1e6:.2f} MB, {len(out["cases"])} cases)',
+          file=sys.stderr)
+
+
+if __name__ == '__main__':
+    main()

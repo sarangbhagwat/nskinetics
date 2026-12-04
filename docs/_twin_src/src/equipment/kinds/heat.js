@@ -1,0 +1,498 @@
+// NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+// Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+//
+// This module is under the MIT open-source license. See
+// https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+// for license details.
+//
+// Heat transfer equipment: heat_exchanger, evaporator, jet_cooker,
+// heat_exchanger_network, chiller, cooling_tower.
+import * as THREE from 'three';
+import * as F from '../fittings.js';
+import * as G from '../primitives.js';
+import { clamp, scaled } from '../design.js';
+
+const TAU = Math.PI * 2;
+
+/** Matrices of n tubes on a triangular pitch inside a bundle of radius R, axis +Y, length L. */
+function tubeField(R, n, L, y0 = 0) {
+  // triangular pitch: n ~ 0.907 (R / p)^2 * ... solved for the pitch p
+  const p = R * Math.sqrt(Math.PI / (0.866 * Math.max(1, n)));
+  const mats = [];
+  const m = new THREE.Matrix4();
+  const rows = Math.ceil(R / (p * 0.866));
+  for (let j = -rows; j <= rows; j++) {
+    const z = j * p * 0.866;
+    const off = (j & 1) ? p / 2 : 0;
+    for (let i = -rows - 1; i <= rows + 1; i++) {
+      const x = i * p + off;
+      if (x * x + z * z > (R - p * 0.4) ** 2) continue;
+      mats.push(m.clone().makeScale(1, L, 1).setPosition(x, y0, z));
+    }
+  }
+  return { mats, pitch: p };
+}
+
+/** Plate-and-frame exchanger standing on y0: plate pack between two frame plates, tie bars, four ports. */
+function plateExchanger(b, x, y0, z, w, h, len, key = 'svcWater') {
+  b.box(x - len / 2, y0, z, 0.08, h, w, key);
+  b.box(x + len / 2, y0, z, 0.08, h, w, key);
+  b.box(x, y0 + h * 0.1, z, len - 0.1, h * 0.8, w * 0.84, 'stainless', { shade: 0.9 });
+  if (b.hi) {
+    const n = Math.min(14, Math.round(len / 0.09));
+    for (let k = 1; k < n; k++) b.box(x - len / 2 + (k / n) * len, y0 + h * 0.09, z, 0.015, h * 0.82, w * 0.86, 'steelDark');
+  }
+  for (const zz of [-w * 0.42, w * 0.42]) {
+    b.rod([x - len / 2 - 0.05, y0 + h * 0.97, z + zz], [x + len / 2 + 0.05, y0 + h * 0.97, z + zz], 0.025, 'flange', { seg: 6 });
+    b.rod([x - len / 2 - 0.05, y0 + h * 0.03, z + zz], [x + len / 2 + 0.05, y0 + h * 0.03, z + zz], 0.025, 'flange', { seg: 6 });
+  }
+  const rn = clamp(w * 0.12, 0.05, 0.14);
+  const sites = [];
+  for (const [yy, zz] of [[0.84, -0.24], [0.84, 0.24], [0.16, -0.24], [0.16, 0.24]]) {
+    sites.push(b.nozzle([x - len / 2 - 0.04, y0 + h * yy, z + w * zz], [-1, 0, 0], rn, 0.18));
+  }
+  return { sites, rn };
+}
+
+// ----------------------------------------------------------- heat_exchanger
+/**
+ * Shell-and-tube exchanger (TEMA BEM, one tube pass) on saddles.
+ *
+ * Sized from the design "Area" and "Total tube length": the number of
+ * 3/4 in tubes that give the area, and the bundle diameter of that count on
+ * a 1.25 d triangular pitch, D_b = d (N / 0.319)^(1 / 2.142) (Coulson &
+ * Richardson vol. 6). Ports: process stream through the tube side, front
+ * channel in, rear channel out; the utility connects to the shell nozzles.
+ */
+export function heat_exchanger(b, d) {
+  const A = d.num('Area', 'area', 40);
+  const Lt = clamp(d.num('Total tube length', 'length', 6.096), 2.5, 9);
+  const dTube = 0.01905;
+  const nTubes = Math.max(4, Math.round(A / (Math.PI * dTube * Lt)));
+  const Db = dTube * Math.pow(nTubes / 0.319, 1 / 2.142);
+  const D = clamp(Db * 1.1 + 0.03, 0.32, 3.0);              // visibility floor: 0.32 m shell
+  const r = D / 2;
+  const L = A < 3 ? 2.6 : Lt;                               // a tiny duty is drawn as a short exchanger
+  const ch = clamp(r * 1.5, 0.3, 0.9);
+  const yc = r + clamp(r * 1.1, 0.55, 1.1);
+  const x0 = -L / 2;
+  const duty = b.env.state?.duty ?? 0;
+  const utilKey = duty > 0 ? 'svcSteam' : 'svcWater';
+  const shellKey = duty > 0 ? 'insulation' : 'steel';
+
+  const sh = b.shell(x0, yc, 0, { axis: 'x', gap: 2.3 });
+  sh.lathe([[r, 0], [r, L]], shellKey, { rim: true });
+  // channels (bonnets) with girth flanges and tubesheets
+  for (const s of [-1, 1]) {
+    const xa = s < 0 ? x0 : x0 + L;
+    b.flange([xa, yc, 0], [1, 0, 0], r * 0.68);
+    b.rod([xa, yc, 0], [xa + s * ch * 0.55, yc, 0], r * 0.98, 'steel', { shade: 0.95 });
+    b.rod([xa + s * ch * 0.55, yc, 0], [xa + s * ch, yc, 0], r * 0.98, 'steel', { shade: 0.95, r2: r * 0.55 });
+  }
+  F.saddles(b, [x0 + L * 0.2, x0 + L * 0.8], yc, 0, r);
+  // tube side = process: straight through
+  const rn = clamp(r * 0.4, 0.07, 0.3);
+  b.port('in', [x0 - ch, yc, 0], [-1, 0, 0], { r: rn, len: Math.max(0.2, rn * 1.6) });
+  b.port('out', [x0 + L + ch, yc, 0], [1, 0, 0], { r: rn, len: Math.max(0.2, rn * 1.6) });
+  // shell side: counter-current, in at the rear top, out at the front bottom
+  const rs = clamp(r * 0.35, 0.06, 0.28);
+  const shellIn = { pos: [x0 + L * 0.88, yc + r - 0.01, 0], dir: [0, 1, 0], r: rs, len: Math.max(0.22, rs * 1.6), key: utilKey };
+  const shellOut = { pos: [x0 + L * 0.12, yc - r + 0.01, 0], dir: [0, -1, 0], r: rs, len: Math.min(Math.max(0.2, rs * 1.6), yc - r - 0.12), key: utilKey };
+  if (!b.port('in', shellIn.pos, shellIn.dir, shellIn)) b.nozzle(shellIn.pos, shellIn.dir, rs, shellIn.len, utilKey);
+  if (!b.port('out', shellOut.pos, shellOut.dir, shellOut)) b.nozzle(shellOut.pos, shellOut.dir, rs, shellOut.len, utilKey);
+  b.restPorts('in', (k) => ({ pos: [x0 + L * (0.6 - 0.15 * k), yc + r - 0.01, 0], dir: [0, 1, 0], r: rs * 0.7 }));
+  b.restPorts('out', (k) => ({ pos: [x0 + L * (0.4 + 0.15 * k), yc, r - 0.01], dir: [0, 0, 1], r: rs * 0.7 }));
+
+  const drawnTubes = Math.min(nTubes, b.hi ? 160 : 60);
+  b.info = { area: A, tubeLength: Lt, tubes: nTubes, drawnTubes, shellDiameter: D, service: duty > 0 ? 'heating' : duty < 0 ? 'cooling' : 'none' };
+  if (D <= 0.3201) b.notes.push('Shell drawn at the 0.32 m visibility floor (the real unit is smaller).');
+  b.labelAnchor = G.V(0, yc + r + 1.0, 0);
+
+  b.internals((c) => {
+    const Rb = r * 0.9;
+    const { mats, pitch } = tubeField(Rb, drawnTubes, L, 0);
+    const tube = G.cylinder(1, 1, 1, c.hi ? 8 : 6, true).scale(pitch * 0.36, 1, pitch * 0.36);
+    // the field is built along +Y: lay it along +X from the front tubesheet
+    const lay = new THREE.Matrix4().makeRotationZ(-Math.PI / 2).setPosition(x0, yc, 0);
+    c.instanced(tube, 'copper', mats.map((m) => m.clone().premultiply(lay)));
+    // tubesheets and segmental baffles (25 % cut, alternating) that force the shell fluid across the tubes
+    for (const xa of [x0 + 0.02, x0 + L - 0.05]) c.rod([xa, yc, 0], [xa + 0.03, yc, 0], r * 0.99, 'steelDark');
+    const nb = clamp(Math.round(L / (D * 1.2)), 3, 9);
+    for (let k = 1; k <= nb; k++) {
+      const g = G.plate(G.chordDisc(r * 0.97, r * 0.5), 0.02);
+      g.rotateZ(k % 2 ? Math.PI / 2 : -Math.PI / 2).translate(x0 + (k / (nb + 1)) * L, yc, 0);
+      c.add(g, 'steelDark');
+    }
+  });
+}
+
+// --------------------------------------------------------------- evaporator
+/**
+ * Multi-effect evaporator train: one long-tube vertical body per effect
+ * (calandria below, vapour head above), vapour of effect i heating effect
+ * i + 1, a surface condenser on the last effect.
+ *
+ * Sized from the design: number of effects (extra.number_of_effects or the
+ * pressure list), area per effect (extra.effect_areas, else Area / N) for
+ * the calandria, Volume / N for the vapour head.
+ * Ports: in 0 feed (first effect); out 0 concentrate (last effect),
+ * out 1 condensate.
+ */
+export function evaporator(b, d) {
+  const ex = d.extra;
+  const N = clamp(Math.round(ex.number_of_effects ?? (Array.isArray(ex.P_effects) ? ex.P_effects.length : 0)) || d.count(['Number of effects'], 3), 1, 8);
+  const A = d.num('Area', 'area', 300);
+  const V = d.num('Volume', 'volume', 60);
+  const areas = Array.isArray(ex.effect_areas) && ex.effect_areas.length === N && ex.effect_areas.every((a) => a > 0)
+    ? ex.effect_areas : Array.from({ length: N }, () => A / N);
+  // vapour head: H = 2 D per effect
+  const rv = clamp(Math.cbrt((2 * (V / N)) / Math.PI) / 2, 0.6, 3.5);
+  const Lt = clamp(3 + rv * 1.6, 4, 8);                     // tube length
+  const dTube = 0.038;
+  const effects = areas.map((a) => {
+    const n = Math.max(6, Math.round(a / (Math.PI * dTube * Lt)));
+    const Db = dTube * 1.25 * Math.sqrt(n / 0.78);
+    return { n, rc: clamp(Db * 0.56, rv * 0.42, rv * 0.92), area: a };
+  });
+  const pitch = rv * 2 + 1.6;
+  const yBase = clamp(rv * 0.9, 1.2, 2.0);                  // bottom of the calandria (room for the liquor pump)
+  const yTs = yBase + Lt;                                   // top tubesheet
+  const hv = rv * 2.2;
+  const xOf = (i) => (i - (N - 1) / 2) * pitch;
+  const rVap = clamp(rv * 0.2, 0.15, 0.5);
+  const yVap = yTs + rv * 0.5 + hv + rv * 0.5 + 0.9;
+  const rl = clamp(rv * 0.08, 0.06, 0.15);
+
+  F.pad(b, N * pitch + 3.5, rv * 2 + 3.2, 0.2, pitch * 0.2, 0);
+  effects.forEach((e, i) => {
+    const x = xOf(i);
+    const sh = b.shell(x, yBase, 0, { gap: 2.1 });
+    // cone bottom, calandria, flare to the vapour head, dished top
+    sh.lathe([[0, -e.rc * 0.9], [rl * 1.5, -e.rc * 0.9], [e.rc, 0], [e.rc, Lt], [rv, Lt + rv * 0.5], [rv, Lt + rv * 0.5 + hv],
+      [rv * 0.92, Lt + rv * 0.5 + hv + rv * 0.2], [rv * 0.6, Lt + rv * 0.5 + hv + rv * 0.42], [0, Lt + rv * 0.5 + hv + rv * 0.5]], 'insulation');
+    sh.lathe([[e.rc, Lt - 0.12], [e.rc + 0.1, Lt - 0.12], [e.rc + 0.1, Lt - 0.02], [e.rc, Lt - 0.02]], 'flange', { rim: false });
+    sh.lathe([[e.rc, 0.02], [e.rc + 0.1, 0.02], [e.rc + 0.1, 0.12], [e.rc, 0.12]], 'flange', { rim: false });
+    F.legs(b, x, 0, e.rc + 0.08, 4, 0.2, yBase + 0.1, clamp(e.rc * 0.1, 0.06, 0.14));
+    // heating medium into the steam chest: boiler steam on effect 1, vapour of the previous effect otherwise
+    if (i === 0) {
+      b.nozzle([x - e.rc, yBase + Lt * 0.8, 0], [-1, 0, 0], rVap * 0.7, 0.5, 'svcSteam');
+    } else {
+      const xp = xOf(i - 1);
+      b.pipe([[xp, yVap - 0.95, 0], [xp, yVap, 0], [x - e.rc - 0.9, yVap, 0], [x - e.rc - 0.9, yBase + Lt * 0.8, 0], [x - e.rc + 0.02, yBase + Lt * 0.8, 0]],
+        rVap, 'insulation', { bend: rVap * 2.5 });
+    }
+    b.nozzle([x, yBase + Lt * 0.12, e.rc], [0, 0, 1], rl, 0.3, 'svcSteam');            // condensate drain of the chest
+    // liquor: bottom outlet -> transfer line -> next effect (forward feed)
+    const yl = 0.55;
+    if (i < N - 1) {
+      const xn = xOf(i + 1), en = effects[i + 1];
+      b.pipe([[x, yBase - e.rc * 0.9 + 0.02, 0], [x, yl, 0], [xn - en.rc - 0.55, yl, 0], [xn - en.rc - 0.55, yBase + 0.4, 0], [xn - en.rc + 0.02, yBase + 0.4, 0]],
+        rl, 'pipe', { bend: rl * 3 });
+    }
+    F.manway(b, [x, yTs + rv * 0.5 + hv * 0.5, rv - 0.02], [0, 0, 1], clamp(rv * 0.25, 0.2, 0.3));
+  });
+  // feed to the first effect
+  const e0 = effects[0], x0 = xOf(0);
+  b.port('in', [x0 - e0.rc, yBase + 0.4, 0], [-1, 0, 0], { r: rl * 1.2, len: 0.5 });
+  // surface condenser and condensate pot after the last effect
+  const xl = xOf(N - 1), el = effects[N - 1];
+  const xc = xl + rv + 1.6;
+  const rc2 = clamp(rv * 0.4, 0.35, 0.9), Lc = clamp(rv * 3, 3, 7);
+  const ycd = yBase + Lt * 0.75;
+  b.pipe([[xl, yVap - 0.95, 0], [xl, yVap, 0], [xc, yVap, 0], [xc, ycd + rc2 * 0.9, 0]], rVap, 'insulation', { bend: rVap * 2.5 });
+  // condenser axis runs along Z here: draw it in a rotated frame
+  b.at({ x: xc, y: 0, z: 0, ry: Math.PI / 2 }, () => {
+    F.exchangerBody(b, -Lc / 2, ycd, 0, rc2, Lc, { key: 'steel' });
+    b.nozzle([-Lc * 0.42, ycd, rc2 * 0.4], [0, 0, 1], rc2 * 0.25, 0.4, 'svcWater');
+    b.nozzle([-Lc * 0.42, ycd, -rc2 * 0.4], [0, 0, -1], rc2 * 0.25, 0.4, 'svcWater');
+    for (const xx of [-Lc * 0.28, Lc * 0.28]) {
+      b.box(xx, 0.2, 0, 0.25, ycd - rc2 * 0.8 - 0.2, rc2 * 1.5, 'steelDark');
+    }
+  });
+  // condensate pot under the condenser, condensate outlet
+  b.cyl(xc, 0.2, 0, 0.45, 1.0, 'steel');
+  b.pipe([[xc, ycd - rc2 + 0.02, 0], [xc, 1.2, 0]], rl * 1.2, 'pipe');
+  // concentrate leaves under the last effect, turned to the south
+  b.pipe([[xl, yBase - el.rc * 0.9 + 0.02, 0], [xl, 0.55, 0], [xl, 0.55, rv + 0.9]], rl * 1.2, 'pipe', { bend: rl * 3 });
+  b.port('out', [xl, 0.55, rv + 0.9], [0, 0, 1], { r: rl * 1.2, index: 0 });
+  b.port('out', [xc + 0.45, 0.6, 0], [1, 0, 0], { r: rl * 1.2, index: 1 });
+  b.restPorts('in', (k) => ({ pos: [x0, yBase + Lt * 0.5 + k * 0.4, -e0.rc], dir: [0, 0, -1], r: rl }));
+  b.restPorts('out', (k) => ({ pos: [xc, 0.6 + k * 0.3, -0.45], dir: [0, 0, -1], r: rl }));
+  // operating platform along the vapour heads
+  const yp = yTs - 0.2;
+  const zp = -(rv + 0.15);
+  F.platformRect(b, xOf(0) - rv, zp - 1.1, xl + rv, zp, yp, { rails: 'nwe' });
+  for (let i = 0; i <= N; i++) {
+    const x = clamp(xOf(0) - rv + 0.15 + i * pitch, xOf(0) - rv + 0.15, xl + rv - 0.15);
+    b.box(x, 0.2, zp - 0.95, 0.15, yp - 0.26, 0.15, 'steelDark');
+  }
+  F.stairs(b, [xOf(0) - rv - yp * 1.25, 0.2, zp - 0.55], [xOf(0) - rv, yp, zp - 0.55], 0.9);
+
+  b.info = { effects: N, area: A, effectAreas: areas, volume: V, tubeLength: Lt, vapourHeadDiameter: rv * 2 };
+  b.labelAnchor = G.V(0, yVap + 1.4, 0);
+
+  b.internals((c) => {
+    effects.forEach((e, i) => {
+      const x = xOf(i);
+      const drawn = Math.min(e.n, c.hi ? 90 : 36);
+      const { mats, pitch: p } = tubeField(e.rc * 0.9, drawn, Lt, 0);
+      const tube = G.cylinder(1, 1, 1, c.hi ? 8 : 6, true).scale(p * 0.34, 1, p * 0.34);
+      const place = new THREE.Matrix4().makeTranslation(x, yBase, 0);
+      c.instanced(tube, 'copper', mats.map((m) => m.clone().premultiply(place)));
+      c.cyl(x, yBase, 0, e.rc * 0.985, 0.04, 'steelDark');
+      c.cyl(x, yTs - 0.04, 0, e.rc * 0.985, 0.04, 'steelDark');
+      // boiling liquor disengaging in the vapour head; thicker (darker) from effect to effect
+      c.cyl(x, yTs, 0, e.rc * 0.97, rv * 0.5 + hv * 0.12, i < N / 2 ? 'broth' : 'slurry', { layer: 'glass', alpha: 0.5 + 0.3 * (i / Math.max(1, N - 1)), rTop: rv * 0.97 });
+      // entrainment separator (demister) below the vapour outlet
+      c.cyl(x, yTs + rv * 0.5 + hv * 0.86, 0, rv * 0.96, 0.12, 'galvanized');
+    });
+  });
+}
+
+// --------------------------------------------------------------- jet_cooker
+/**
+ * Jet cooker (hydroheater): steam is injected into the mash through a
+ * venturi, and a serpentine hold tube keeps the slurry at cook temperature
+ * for a few minutes before a back-pressure valve.
+ *
+ * BioSTEAM costs it from the flow rate; the hold tube here gives ~5 min at
+ * that flow (v ~ 0.3 m/s in the tube).
+ * Ports: in 0 slurry, in 1 steam; out 0 cooked mash.
+ */
+export function jet_cooker(b, d) {
+  const flow = d.num('Flow rate', 'massflow', 150000);
+  const rh = scaled(0.3, flow, 175000, 0.4, 0.15, 0.45);     // hold tube radius
+  const passes = 6, Lp = clamp(7 * Math.sqrt(flow / 175000), 4, 9);
+  const dz = rh * 3.4;
+  const y0 = rh + 0.9;
+  const xa = -Lp / 2, xb = Lp / 2;
+  F.pad(b, Lp + 4.6, 2.4, 0.2, -0.9, 0);
+  // serpentine hold tube in a vertical plane
+  const pts = [];
+  for (let k = 0; k < passes; k++) {
+    const y = y0 + k * dz;
+    if (k % 2 === 0) pts.push([xa, y, 0], [xb, y, 0]); else pts.push([xb, y, 0], [xa, y, 0]);
+  }
+  const yTop = y0 + (passes - 1) * dz;
+  b.pipe(pts, rh, 'insulation', { bend: dz / 2, steps: b.hi ? 8 : 4 });
+  // support rack
+  for (const x of [xa + 0.6, 0, xb - 0.6]) {
+    for (const z of [-rh - 0.15, rh + 0.15]) b.box(x, 0.2, z, 0.12, yTop + rh + 0.2, 0.12, 'steelDark');
+    for (let k = 0; k < passes; k++) b.box(x, y0 + k * dz - rh - 0.07, 0, 0.12, 0.07, rh * 2 + 0.42, 'steelDark');
+  }
+  // hydroheater: venturi body with the steam inlet on top
+  const xj = xa - 1.6;
+  b.lathe(xj - 0.9, y0, 0, [[0, 0], [rh * 0.7, 0], [rh * 0.7, 0.3], [rh * 1.5, 0.5], [rh * 1.5, 1.1], [rh * 0.8, 1.6], [rh, 2.0], [rh, 2.5], [0, 2.5]], 'stainless', { axis: 'x' });
+  b.box(xj - 0.1, 0.2, 0, 0.5, y0 - rh * 1.5 - 0.2, rh * 2, 'steelDark');
+  b.port('in', [xj - 0.9, y0, 0], [-1, 0, 0], { r: rh * 0.7, len: 0.35, index: 0 });
+  b.rod([xj - 0.1, y0, 0], [xj - 0.1, y0 + rh * 1.5 + 0.5, 0], rh * 0.6, 'insulation');
+  F.valve(b, [xj - 0.1, y0 + rh * 1.5 + 0.9, 0], [0, 1, 0], rh * 0.6, { actuator: true, actuatorKey: 'red' });
+  b.rod([xj - 0.1, y0 + rh * 1.5 + 0.5, 0], [xj - 0.1, y0 + rh * 1.5 + 1.9, 0], rh * 0.6, 'insulation');
+  b.port('in', [xj - 0.1, y0 + rh * 1.5 + 1.9, 0], [0, 1, 0], { r: rh * 0.6, len: 0.3, index: 1, key: 'svcSteam' });
+  // outlet at the top of the coil with the back-pressure valve
+  const xo = (passes % 2 === 0) ? xa : xb;
+  const s = xo < 0 ? -1 : 1;
+  b.rod([xo, yTop, 0], [xo + s * 1.5, yTop, 0], rh * 0.8, 'insulation');
+  F.valve(b, [xo + s * 0.8, yTop, 0], [s, 0, 0], rh * 0.8, { actuator: true });
+  // route the outlet to the east side
+  if (s < 0) {
+    b.pipe([[xo - 1.5, yTop, 0], [xo - 1.5, yTop + dz * 0.8, 0], [xb + 1.0, yTop + dz * 0.8, 0]], rh * 0.8, 'insulation', { bend: rh * 2 });
+    b.port('out', [xb + 1.0, yTop + dz * 0.8, 0], [1, 0, 0], { r: rh * 0.8, index: 0 });
+  } else {
+    b.port('out', [xo + 1.5, yTop, 0], [1, 0, 0], { r: rh * 0.8, index: 0 });
+  }
+  b.restPorts('in', (k) => ({ pos: [xj - 0.5, y0, rh * 1.5 + k * 0.01], dir: [0, 0, 1], r: 0.08 }));
+  b.restPorts('out', (k) => ({ pos: [xb, y0 + k * dz, rh], dir: [0, 0, 1], r: 0.08 }));
+  b.info = { flow, holdTubeDiameter: rh * 2, holdTubeLength: passes * Lp };
+  b.notes.push('Hold tube sized for about 5 min residence at the design flow; BioSTEAM reports only the flow rate.');
+  // cutaway: the venturi and steam nozzle inside the hydroheater
+  b.internals((c) => {
+    c.lathe(xj - 0.9, y0, 0, [[rh * 0.65, 0.3], [rh * 0.25, 1.1], [rh * 0.25, 1.4], [rh * 0.9, 2.3]], 'accent', { axis: 'x' });
+  });
+}
+
+// --------------------------------------------------- heat_exchanger_network
+/**
+ * Heat exchanger network (pinch-designed process-to-process recovery),
+ * drawn as a bank of plate-and-frame exchangers on a common skid with
+ * supply/return manifolds: one frame per new process exchanger
+ * (extra.new_process_exchangers), at most 10.
+ */
+export function heat_exchanger_network(b, d) {
+  const n = clamp(Math.round(d.extra.new_process_exchangers ?? 4) || 4, 2, 10);
+  const colsN = Math.min(n, 5), rowsN = Math.ceil(n / colsN);
+  const px = 2.3, pz = 4.4, len = 1.6;
+  const W = colsN * px + 1.2, Dp = rowsN * pz + 0.4;
+  F.pad(b, W, Dp, 0.2);
+  const ym = 3.0;                                           // manifold level
+  let k = 0;
+  for (let j = 0; j < rowsN; j++) {
+    const z = (j - (rowsN - 1) / 2) * pz - 0.9;
+    for (let i = 0; i < colsN && k < n; i++, k++) {
+      const x = (i - (colsN - 1) / 2) * px;
+      const h = 1.6 + ((k * 7) % 5) * 0.16;
+      // frames face south (+Z): hot side ports on top, cold side ports below
+      b.at({ x, z, ry: Math.PI / 2 }, () => {
+        const pe = plateExchanger(b, 0, 0.2, 0, 0.85, h, len, k % 2 ? 'svcSolvent' : 'svcWater');
+        pe.sites.forEach((s, q) => {
+          const out = q < 2 ? 0.35 : 0.75;                  // top ports rise to the first manifold, bottom ports to the second
+          b.pipe([[s.x, s.y, s.z], [s.x - out, s.y, s.z], [s.x - out, ym, s.z]], pe.rn, q < 2 ? 'insulation' : 'pipe', { bend: 0.15 });
+        });
+      });
+    }
+    // hot (insulated) and cold manifolds collecting the risers of the row
+    const z1 = z + len / 2 + 0.22 + 0.35, z2 = z + len / 2 + 0.22 + 0.75;
+    for (const [zz, key] of [[z1, 'insulation'], [z2, 'pipe']]) {
+      b.rod([-W / 2 + 0.25, ym, zz], [W / 2 - 0.25, ym, zz], 0.14, key);
+      for (const xx of [-W / 2 + 0.5, W / 2 - 0.5]) b.box(xx, 0.2, zz, 0.12, ym - 0.2 - 0.14, 0.12, 'steelDark');
+    }
+  }
+  const zf = -((rowsN - 1) / 2) * pz - 0.9 + len / 2 + 0.57;
+  b.restPorts('in', (q) => ({ pos: [-W / 2 + 0.25, ym, zf + (q % 2) * 0.4], dir: [-1, 0, 0], r: 0.14 }));
+  b.restPorts('out', (q) => ({ pos: [W / 2 - 0.25, ym, zf + (q % 2) * 0.4], dir: [1, 0, 0], r: 0.14 }));
+  b.info = { exchangersDrawn: n, processExchangers: d.extra.new_process_exchangers ?? null, utilityExchangers: d.extra.new_utility_exchangers ?? null };
+  b.notes.push('The network is a design construct spread over the plant; it is drawn as one bank of plate exchangers.');
+}
+
+// ------------------------------------------------------------------ chiller
+/**
+ * Chilled water package: water-cooled centrifugal chillers (evaporator and
+ * condenser shells, compressor and motor on top) with a chilled-water pump.
+ * One chiller per ~10 MW of refrigeration duty (design "Duty").
+ */
+export function chiller(b, d) {
+  const dutyKW = Math.abs(d.raw('Duty')?.[0] ?? 0) / 3600 || Math.abs(b.env.state?.duty ?? 0) / 3600 || 5000;
+  const n = clamp(Math.ceil(dutyKW / 10000), 1, 4);
+  const each = dutyKW / n;
+  const L = clamp(3.2 + Math.sqrt(each / 1000) * 1.1, 3.5, 7.5);
+  const r = clamp(L * 0.11, 0.4, 0.85);
+  const pz = r * 4 + 2.2;
+  F.pad(b, L + 4.5, n * pz + 0.6, 0.25, 0.9, 0);
+  for (let i = 0; i < n; i++) {
+    const z = (i - (n - 1) / 2) * pz;
+    const ye = 0.25 + 0.35 + r;
+    // evaporator (insulated, cold) and condenser shells side by side
+    F.exchangerBody(b, -L / 2, ye, z - r * 1.15, r, L, { key: 'insulation', headKey: 'svcWater' });
+    F.exchangerBody(b, -L / 2, ye, z + r * 1.15, r * 0.9, L, { key: 'steel', headKey: 'steel' });
+    for (const x of [-L * 0.3, L * 0.3]) b.box(x, 0.25, z, 0.3, 0.35 + r * 0.35, r * 4.3, 'steelDark');
+    // centrifugal compressor with its motor on top, suction elbow from the evaporator, discharge to the condenser
+    const yc = ye + r + 0.75;
+    b.box(0, ye + r * 0.8, z, L * 0.5, 0.2, r * 2.2, 'steelDark');
+    b.lathe(-L * 0.18, yc, z, [[0, 0], [r * 0.5, 0], [r * 1.0, 0.15], [r * 1.0, 0.6], [r * 0.6, 0.75], [0, 0.75]], 'gear', { axis: 'x' });
+    b.along([-L * 0.18 + 0.75, yc, z], [1, 0, 0], () => F.motor(b, r * 0.62, L * 0.3, { feet: false }));
+    b.box(-L * 0.18 + 0.75 + L * 0.15, ye + r * 0.8 + 0.2, z, L * 0.2, yc - r * 0.6 - (ye + r * 0.8 + 0.2), r * 0.9, 'motor', { shade: 0.8 });
+    b.pipe([[-L * 0.3, ye + r * 0.9, z - r * 1.15], [-L * 0.3, yc, z - r * 1.15], [-L * 0.18, yc, z - r * 0.2]], r * 0.42, 'insulation', { bend: r * 0.6 });
+    b.pipe([[-L * 0.18 + 0.4, yc + r * 0.9, z], [-L * 0.18 + 0.4, yc + r * 1.5, z], [-L * 0.18 + 0.4, yc + r * 1.5, z + r * 1.15], [-L * 0.18 + 0.4, ye + r * 0.8, z + r * 1.15]], r * 0.3, 'steel', { bend: r * 0.5 });
+    b.box(L * 0.42, 0.25, z + r * 2.4, 0.7, 1.7, 0.4, 'galvanized');                    // control panel
+    // chilled water supply/return on the evaporator head
+    b.nozzle([-L / 2 + 0.25, ye + r * 0.3, z - r * 1.15 - r * 0.9], [0, 0, -1], r * 0.3, 0.3, 'svcWater');
+    b.nozzle([-L / 2 + 0.25, ye - r * 0.3, z - r * 1.15 - r * 0.9], [0, 0, -1], r * 0.3, 0.3, 'svcWater');
+  }
+  // chilled-water circulation pump
+  b.at({ x: L / 2 + 2.0, z: 0, ry: Math.PI / 2 }, () => F.pumpSet(b, 2.0, { plinth: 0.35 }));
+  b.restPorts('in', (k) => ({ pos: [-L / 2 - 0.6, 0.9 + k * 0.4, 0], dir: [-1, 0, 0], r: 0.12 }));
+  b.restPorts('out', (k) => ({ pos: [L / 2 + 3.0, 0.9 + k * 0.4, 0], dir: [1, 0, 0], r: 0.12 }));
+  b.info = { dutyKW, chillers: n };
+}
+
+// ------------------------------------------------------------ cooling_tower
+/**
+ * Induced-draft counterflow cooling tower: one cell per ~1300 m3/h of
+ * circulating water (design "Flow rate" in kmol/h), each with a concrete
+ * basin, louvred air inlets, fill, drift eliminators and a fan in a
+ * velocity-recovery stack.
+ * Ports: in 0 make-up water, in 1 treatment chemicals; out 0 blowdown,
+ * out 1 evaporation (top of the first fan stack).
+ */
+export function cooling_tower(b, d) {
+  const kmol = d.raw('Flow rate')?.[0];
+  const Q = (typeof kmol === 'number' && kmol > 0 ? kmol : 180000) * 18.015 / 1000;        // m3/h of water
+  const n = clamp(Math.ceil(Q / 1300), 1, 8);
+  const cw = 11, cd = 11;                                   // cell plan size
+  const hb = 1.0, hl = 3.0, hc = 6.0;                       // basin, louvre zone, casing above
+  const W = n * cw;
+  const yDeck = hb + hl + hc;
+  const rf = 3.6, hs = 3.0;                                 // fan radius, stack height
+  // basin
+  b.box(0, 0, 0, W + 1.2, hb, cd + 1.2, 'concrete');
+  b.box(0, hb - 0.25, 0, W + 0.6, 0.3, cd + 0.6, 'water', { surf: [0.15, 0] });
+  // corner and cell columns through the louvre zone
+  for (let i = 0; i <= n; i++) {
+    const x = -W / 2 + i * cw;
+    for (const z of [-cd / 2, cd / 2]) b.box(x, hb, z, 0.35, hl, 0.35, 'concrete');
+  }
+  // louvres: slanted blades along both long faces (air inlets)
+  const nl = b.hi ? 7 : 3;
+  for (const s of [-1, 1]) {
+    for (let k = 0; k < nl; k++) {
+      const y = hb + 0.15 + (k / nl) * (hl - 0.1);
+      b.at({ y, z: s * (cd / 2 + 0.1), rx: s * 0.6 }, () => b.box(0, 0, 0, W - 0.3, 0.04, hl / nl * 1.3, 'galvanized', { shade: 0.9 }));
+    }
+    b.box(0, hb, s * (cd / 2 - 0.5), W - 0.4, hl, 0.05, 'dark', { layer: 'shell', ghost: 0.12 });
+  }
+  for (const s of [-1, 1]) b.box(s * (W / 2), hb, 0, 0.2, hl, cd, 'wall', { layer: 'shell', ghost: 0.18 });
+  // casing and fan deck
+  b.box(0, hb + hl, 0, W, hc, cd, 'wall', { layer: 'shell', ghost: 0.16 });
+  if (b.hi) {
+    for (let i = 0; i <= n; i++) b.box(-W / 2 + i * cw, hb + hl, 0, 0.12, hc, cd + 0.06, 'galvanized', { layer: 'shell', ghost: 0.2 });
+  }
+  b.box(0, yDeck, 0, W + 0.5, 0.2, cd + 0.5, 'galvanized');
+  const yd = yDeck + 0.2;
+  F.handrail(b, [[-W / 2 - 0.2, -cd / 2 - 0.2], [W / 2 + 0.2, -cd / 2 - 0.2], [W / 2 + 0.2, cd / 2 + 0.2], [-W / 2 - 0.2, cd / 2 + 0.2], [-W / 2 - 0.2, -cd / 2 - 0.2]], yd);
+  // per cell: fan stack, fan, gearbox and motor, hot-water riser
+  for (let i = 0; i < n; i++) {
+    const x = -W / 2 + (i + 0.5) * cw;
+    // velocity-recovery stack: a flared cylinder
+    b.lathe(x, yd, 0, [[rf + 0.6, 0], [rf + 0.2, hs * 0.3], [rf + 0.33, hs], [rf + 0.25, hs], [rf + 0.12, hs * 0.3], [rf + 0.5, 0]], 'wall', { layer: 'shell', ghost: 0.22 });
+    b.cyl(x, yd, 0, 0.5, hs * 0.3, 'gear', { seg: 10 });                                       // gear reducer under the hub
+    b.rod([x, yd + hs * 0.2, 0], [x, yd + hs * 0.2, rf + 1.4], 0.09, 'steelDark');             // drive shaft
+    b.along([x, yd + hs * 0.2, rf + 2.6], [0, 0, -1], () => F.motor(b, 0.38, 1.2, {}));
+    b.box(x, yd, rf + 2.0, 0.9, hs * 0.2 - 0.4, 1.3, 'steelDark');
+    b.rotor([x, yd + hs * 0.36, 0], { axis: 'y', speed: 2.4 }, (rb) => {
+      rb.cyl(0, -0.15, 0, 0.55, 0.3, 'steelDark', { seg: 12 });
+      const blades = 6;
+      for (let k = 0; k < blades; k++) {
+        rb.at({ ry: (k / blades) * TAU }, () => rb.at({ z: rf * 0.55, rz: 0.35 }, () => rb.box(0, -0.03, 0, 0.75, 0.06, rf * 0.86, 'galvanized')));
+      }
+    });
+    // hot water riser and distribution header entering the casing
+    b.pipe([[x - cw * 0.3, 0.4, -cd / 2 - 0.9], [x - cw * 0.3, hb + hl + hc * 0.55, -cd / 2 - 0.9], [x - cw * 0.3, hb + hl + hc * 0.55, -cd / 2 + 0.1]], 0.3, 'svcWater', { bend: 0.6 });
+  }
+  b.rod([-W / 2 - 0.5, 0.4, -cd / 2 - 0.9], [W / 2 - cw * 0.8 + 0.01, 0.4, -cd / 2 - 0.9], 0.34, 'svcWater');
+  // stair at the west end
+  F.stairs(b, [-W / 2 - 1.2, 0, cd / 2 - 0.5 - yd * 1.2], [-W / 2 - 1.2, yd, cd / 2 - 0.5], 0.9);
+  b.box(-W / 2 - 0.75, yd - 0.08, cd / 2 - 0.2, 1.4, 0.08, 1.4, 'galvanized');
+  // ports
+  b.port('in', [-W / 2 - 0.6, hb * 0.6, cd * 0.15], [-1, 0, 0], { r: 0.15, index: 0 });
+  b.port('in', [-W / 2 - 0.6, hb * 0.6, -cd * 0.05], [-1, 0, 0], { r: 0.06, index: 1 });
+  b.port('out', [W / 2 + 0.6, hb * 0.45, cd * 0.15], [1, 0, 0], { r: 0.12, index: 0 });
+  b.port('out', [-W / 2 + 0.5 * cw, yd + hs, 0], [0, 1, 0], { r: rf, index: 1, stub: false });
+  b.restPorts('in', (k) => ({ pos: [-W / 2 - 0.6, hb * 0.6, -cd * 0.2 - k * 0.5], dir: [-1, 0, 0], r: 0.1 }));
+  b.restPorts('out', (k) => ({ pos: [W / 2 + 0.6, hb * 0.45, -cd * 0.1 - k * 0.5], dir: [1, 0, 0], r: 0.1 }));
+  b.info = { circulation_m3h: Q, cells: n };
+  b.labelAnchor = G.V(0, yd + hs + 1.5, 0);
+
+  b.internals((c) => {
+    for (let i = 0; i < n; i++) {
+      const x = -W / 2 + (i + 0.5) * cw;
+      // film fill: corrugated blocks where water and air exchange heat
+      const y0 = hb + hl + 0.3;
+      c.box(x, y0, 0, cw - 0.8, 1.8, cd - 0.8, 'membrane', { shade: 0.9 });
+      const ns = c.hi ? 16 : 6;
+      for (let k = 1; k < ns; k++) c.box(x - (cw - 0.8) / 2 + (k / ns) * (cw - 0.8), y0, 0, 0.04, 1.84, cd - 0.76, 'packing', { shade: 0.75 });
+      // spray header with nozzles above the fill
+      const ys = y0 + 2.7;
+      c.rod([x - cw * 0.3, ys, -cd / 2 + 0.1], [x - cw * 0.3, ys, cd / 2 - 0.6], 0.2, 'svcWater');
+      for (let k = 0; k < 4; k++) {
+        const z = -cd / 2 + 1.5 + k * (cd - 3) / 3;
+        c.rod([x - cw / 2 + 0.6, ys, z], [x + cw / 2 - 0.6, ys, z], 0.08, 'svcWater');
+        for (let q = 0; q < 5; q++) {
+          const xx = x - cw / 2 + 1.2 + q * (cw - 2.4) / 4;
+          c.cyl(xx, ys - 0.75, z, 0.55, 0.65, 'water', { layer: 'glass', alpha: 0.28, rTop: 0.06, seg: 8, open: true });
+        }
+      }
+      // drift eliminators
+      c.box(x, ys + 0.8, 0, cw - 0.8, 0.35, cd - 0.8, 'galvanized', { shade: 0.85 });
+    }
+  });
+}
