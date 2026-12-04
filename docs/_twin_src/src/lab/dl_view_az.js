@@ -121,11 +121,11 @@ export function createAzeotropeView(host, lab) {
           srow(`Regenerate → ${sv.recycle.dest?.label ?? 'recycle'}`, sv.recycle, () => lab.select3D(sv.recycle.id, { type: 'stream' })))),
       h('p', { class: 'dl-small' },
         `The product leaves at ${wt(sv.product.bin.w)}, past the azeotrope (${wt(azW)}). ${rec != null ? `${Math.round(rec * 100)} % of the ethanol fed reaches the product; ` : ''}the water-rich regenerate (${wt(sv.recycle.bin.w)} ethanol) returns to ${sv.recycle.dest ? `${sv.recycle.dest.label} (${sv.recycle.dest.name})` : 'the rectifier feed'}, so that ethanol is recovered by distillation again.`),
-      h('div', { class: 'dl-actions' }, button(`Show ${sv.unit.label} in 3D`, { icon: 'focus', cls: 'dl-btn--small', onclick: () => lab.select3D(sv.unit.id) })));
+      h('div', { class: 'dl-actions' }, button(`Show ${sv.unit.label} in 3D`, { icon: 'focus', cls: 'dl-btn--small', disabled: !lab.has3D(), title: lab.has3D() ? null : `Show in 3D ${lab.NO3D}`, onclick: () => lab.select3D(sv.unit.id) })));
     void MWe; void MWw; void units; void gsig;
   }
   function srow(label, sr, onclick) {
-    return h('tr', {}, h('th', { scope: 'row' }, h('button', { type: 'button', class: 'dl-btn--link', title: 'Select this stream in 3D', on: { click: onclick }, text: label })),
+    return h('tr', {}, h('th', { scope: 'row' }, h('button', { type: 'button', class: 'dl-btn--link', title: lab.has3D() ? 'Select this stream in 3D' : 'Select this stream (the 3D view is not available)', on: { click: onclick }, text: label })),
       h('td', { text: kgh(sr.st?.F_mass) }), h('td', { text: comp(sr.bin.x) }), h('td', { text: wt(sr.bin.w) }));
   }
   return { render };

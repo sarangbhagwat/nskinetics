@@ -13,7 +13,8 @@
 import { lineChart } from '../ui/charts.js';
 import { mccabeChart, legendList, miniHeight } from './dl_svg.js';
 import { h, button, segmented, sliderRow, note, comp, wt, MW, sig, degC, units, kmolh, term, details, DASH, sci } from './dl_ui.js';
-import { designColumn, stageTable, totalReflux, minimumStagesSummary, COUNTING, STATUS, sig as gsig0 } from './dl_mt.js';
+import { designColumn, stageTable, totalReflux, STATUS, sig as gsig0 } from './dl_mt.js';
+import { mtText, sliderBounds } from './dl_mtmodel.js';
 
 const gsig = (v, ...a) => (v == null || !Number.isFinite(v) ? DASH : gsig0(v, ...a));
 import { estimatePerformance } from './dl_plant.js';
@@ -69,7 +70,7 @@ export function createMTView(host, lab) {
   const tableHost = h('div', { class: 'dl-tablewrap' });
   const copyBtn = button('Copy stage table (CSV)', { icon: 'copy', cls: 'dl-btn--small', onclick: () => {
     const d = S.cur?.design;
-    if (!d?.stages) { lab.toast('There is no staircase to copy for this design.', 'warn'); return; }
+    if (!d?.stages || d.N == null) { lab.toast('There is no stage table to copy: this design has no finite number of stages.', 'warn'); return; }
     lab.copy('stage table', stagesCSV(d, S.pc, { scenario: S.sid, label: isEdited() ? 'your design (lab re-solve)' : 'plant design as exported by BioSTEAM' }));
   } });
   const tableCard = h('section', { class: 'dl-card dl-o5' }, details('Stage by stage', h('div', {}, tableHost, h('div', { class: 'dl-actions' }, copyBtn)), { open: false }));
@@ -83,6 +84,7 @@ export function createMTView(host, lab) {
 
   // ---------------------------------------------------------------- logic
   const isEdited = () => Object.keys(S.edits).length > 0;
+  const text = () => mtText(S.pc, S.cur, { edited: isEdited(), sid: S.sid, edits: S.edits, stepLimit: S.stepLimit });
   function specNow() {
     const sp = { ...S.pc.spec, ...S.edits };
     if (S.edits.k != null && S.edits.R == null) sp.R = undefined;
@@ -156,7 +158,7 @@ export function createMTView(host, lab) {
       ghost: isEdited() && pc.design.stages ? pc.design : null,
       azeotrope: azMark(), gap: gapLK(),
       stepLimit: S.stepLimit, validSteps: exportedValidSteps,
-      title: `McCabe-Thiele diagram of ${pc.unit.label}: ${d.N ?? 'no'} theoretical stages, feed stage ${d.feed?.fromTop ?? '—'} from the top, R = ${gsig(d.R)}.`,
+      title: text().title,
       describeStep: (p) => {
         const a = alphaOf(p.x, p.y);
         return [[`x ${pc.LHK[0]}`, `${comp(p.x)} (${wt(massFrac(p.x, pc.MW[0], pc.MW[1]))})`],
@@ -164,8 +166,7 @@ export function createMTView(host, lab) {
       },
     });
     viewSeg.set(S.view);
-    const lim = S.stepLimit;
-    stepInfo.textContent = st ? (lim == null ? `${nSteps} steps, N = ${d.N}` : `step ${Math.min(lim, nSteps)} of ${nSteps} from the reboiler`) : '';
+    stepInfo.textContent = text().stepInfo;
     for (const b of [prevBtn, nextBtn, playBtn, allBtn]) b.disabled = !st;
   }
 
@@ -206,7 +207,7 @@ export function createMTView(host, lab) {
     construction.replaceChildren(...out);
   }
   function statusTitle(s) {
-    return { [STATUS.BELOW_MIN_REFLUX]: 'Below minimum reflux.', [STATUS.TOO_MANY]: 'Too many stages.', [STATUS.AZEOTROPE]: 'Past the azeotrope.', [STATUS.BAD_SPEC]: 'Impossible specification.' }[s] ?? '';
+    return { [STATUS.BELOW_MIN_REFLUX]: 'Below minimum reflux: no finite number of stages.', [STATUS.TOO_MANY]: 'Too many stages.', [STATUS.AZEOTROPE]: 'Past the azeotrope.', [STATUS.BAD_SPEC]: 'Impossible specification.' }[s] ?? '';
   }
   function plainReason(pc) {
     return plainReasonOf({ ...pc.design, reasonCode: pc.design.reasonCode }, pc);
@@ -242,74 +243,52 @@ export function createMTView(host, lab) {
     return parts.join(' ');
   }
 
-  function pinchTxt(v) { return v === 0 ? '0 (no pinch)' : v == null ? DASH : gsig(v); }
   function readoutTable() {
-    const pc = S.pc, e = pc.extra, c = S.cur, d = c.design, est = c.est, mt = pc.mt;
     const ed = isEdited();
-    const [LK] = pc.LHK;
-    const pE = pc.calibration.E;
-    const rows = [
-      ['Theoretical stages N', String(e.theoretical_stages), d.N ?? DASH, `BioSTEAM’s count: ${e.theoretical_stages - 1} equilibrium steps + 1`],
-      ['Actual trays', String(e.actual_stages), est?.Nactual != null ? `≈ ${est.Nactual} (±1, estimate)` : DASH, `from N by BioSTEAM’s rule, efficiency ${Math.round(pE * 100)} % (N/actual ${Math.round(e.stage_efficiency * 100)} %)${ed ? '. Yours uses the plant’s efficiency: BioSTEAM recomputes it per section (O’Connell) from liquid viscosities the data do not carry, so it can differ by one tray' : ''}`],
-      ['Feed stage (from top)', String(e.theoretical_feed_stage), d.feed?.fromTop ?? DASH, 'on N’s count'],
-      ['Reflux ratio R', gsig(mt.R), gsig(d.R)],
-      ['Rmin used (BioSTEAM)', gsig(mt.Rmin), gsig(d.Rmin), pc.floorActive ? 'enforced floor' : 'q-line intersection'],
-      ['R / Rmin', gsig(mt.k), d.k != null ? gsig(d.k) : DASH],
-      ['Rmin, pinch check', pinchTxt(pc.design.Rmin_pinch), pinchTxt(d.Rmin_pinch), 'smallest R whose lines clear the curve'],
-      ['Nmin at total reflux', `${pc.plantTotalReflux?.N ?? DASH}`, ed ? `${c.trade?.Nmin ?? DASH}` : null, nminNote(minimumStagesSummary(pc.plantTotalReflux), ed ? minimumStagesSummary(c.trade?.totalReflux) : null)],
-      ['Feed quality q', gsig(mt.q_feed ?? mt.q), gsig(d.spec.q)],
-      [`Feed z_F (${LK})`, comp(mt.zf), comp(d.spec.zf)],
-      ['Distillate x_D', `${comp(mt.y_top)} · ${wt(massFrac(mt.y_top, pc.MW[0], pc.MW[1]))}`, `${comp(d.spec.y_top)} · ${wt(massFrac(d.spec.y_top, pc.MW[0], pc.MW[1]))}`],
-      ['Bottoms x_B', `${comp(mt.x_bot)} · ${wt(massFrac(mt.x_bot, pc.MW[0], pc.MW[1]))}`, `${comp(d.spec.x_bot)} · ${wt(massFrac(d.spec.x_bot, pc.MW[0], pc.MW[1]))}`],
-      ['Distillate flow', kmolh(e.distillate_kmol_per_h), kmolh(est?.D)],
-      ['Condenser duty', MW(Math.abs(e.condenser_duty)), est?.Qc != null ? MW(Math.abs(est.Qc)) : DASH, pc.partial ? 'partial condenser' : 'total condenser'],
-      ['Reboiler duty', MW(e.reboiler_duty), est?.Qr != null ? MW(est.Qr) : est?.reboilerNone ? 'none possible' : DASH, est?.reboilerNone ? `the energy balance asks for ${MW(est.Qr_balance)}: the feed brings more vapour than the column can use, so these specs fail with this feed` : null],
-      ['Diameter', units(e.diameter, 'm'), units(est?.diameter, 'm')],
-      ['Height', units(e.height, 'm'), est?.height != null ? `≈ ${units(est.height, 'm')} (±1 tray, estimate)` : DASH, ed ? `from the estimated tray count; one tray adds ${units(pc.calibration.TS, 'm')}` : null],
-    ];
+    const t = text();
     const head = h('tr', {}, h('th', { scope: 'col', text: '' }), h('th', { scope: 'col', text: 'Plant' }), ed ? h('th', { scope: 'col', text: 'Your design' }) : null);
-    const body = rows.map(([k, p, y, n]) => h('tr', {},
+    const body = t.rows.map(([k, p, y, n]) => h('tr', {},
       h('th', { scope: 'row' }, k, n ? h('small', { text: n }) : null),
       h('td', { text: p }),
       ed ? h('td', { class: y !== p && y != null ? 'is-changed' : '', text: y == null ? '' : String(y) }) : null));
     readout.replaceChildren(
+      ...(ed && t.noStages ? [noStagesNote(t.noStages)] : []),
       h('table', { class: 'dl-table dl-table--readout' }, h('thead', {}, head), h('tbody', {}, body)),
-      h('p', { class: 'dl-small dl-muted', text: ed
-        ? 'Your design is computed by the lab, not by BioSTEAM. Theoretical stages, Rmin, R and feed stage follow BioSTEAM’s McCabe–Thiele method (checked against live BioSTEAM runs at changed reflux: identical). Actual trays and height (±1 tray), duties, flows and diameter are estimates scaled from the plant (its tray efficiency, constant molar overflow, its latent heat per kmol condensed and its enthalpy balance).'
-        : `Mole fractions of ${LK} on the ${pc.LHK.join('+')} basis; mass fractions after the dot. Plant values as exported by BioSTEAM for scenario ${S.sid}.` }),
-      h('p', { class: 'dl-small dl-muted', text: COUNTING }));
+      h('p', { class: 'dl-small dl-muted', text: t.footer }),
+      h('p', { class: 'dl-small dl-muted', text: t.counting }));
   }
-  /** Nmin on N's basis (steps + 1), with Fenske and fractional stepping converted to the same basis. */
-  function nminNote(p, y) {
-    if (!p) return 'same count as N (steps + 1)';
-    const one = (m) => `Fenske ${sig(m.fenskeAsN, 3)}, fractional stepping ${sig(m.stepsFrac + 1, 3)}`;
-    return `same count as N (steps + 1): ${p.steps} equilibrium steps + 1. On this basis ${one(p)}${y ? `; yours ${one(y)}` : ''}`;
+
+  /** "No finite number of stages: at or below …" -> bold headline, then the reason as a sentence. */
+  function noStagesNote(text) {
+    const i = text.indexOf(': ');
+    const [head, rest] = i > 0 ? [text.slice(0, i), text.slice(i + 2)] : [text, ''];
+    return note('warn', h('strong', { text: `${head}. ` }), rest.charAt(0).toUpperCase() + rest.slice(1));
   }
 
   function buildSliders() {
     const pc = S.pc, mt = pc.mt, sp = specNow();
-    const kPinch = pc.design.Rmin_pinch > 0 ? pc.design.Rmin_pinch / pc.design.Rmin : 0;
-    const kMin = pc.floorActive && kPinch > 0 ? Math.max(0.3, Math.floor(kPinch * 0.9 * 100) / 100) : 1;
+    const B = sliderBounds(pc);
     const cross = pc.eq.crossing;
-    const k0 = sp.R != null ? sp.R / (S.cur?.design?.Rmin ?? pc.design.Rmin) : sp.k;
+    // Rmin of the current design if it has one (> 0), else the plant's: never divide by 0
+    const rminNow = () => (isEdited() && S.cur?.design?.Rmin > 0 ? S.cur.design.Rmin : pc.design.Rmin);
+    const k0 = sp.R != null ? sp.R / rminNow() : sp.k;
     const rows = [];
-    const kRow = sliderRow({ label: 'R / Rmin', min: kMin, max: 4, step: 0.005, value: k0 ?? mt.k, plant: mt.k, fmt: (v) => v.toFixed(3),
+    const kRow = sliderRow({ label: 'R / Rmin', min: B.k.min, max: B.k.max, step: 0.005, value: k0 ?? mt.k, plant: mt.k, fmt: (v) => v.toFixed(3),
       help: `reflux over the minimum BioSTEAM uses (${gsig(pc.design.Rmin)})`,
-      onInput: (v) => { S.edits.k = v; delete S.edits.R; rRow.set(v * (S.cur?.design?.Rmin ?? pc.design.Rmin)); schedule(); } });
-    const rRow = sliderRow({ label: 'R', min: Math.max(1e-3, pc.design.Rmin * kMin * 0.5), max: pc.design.Rmin * 6, log: true, value: sp.R ?? mt.R, plant: mt.R, fmt: (v) => gsig(v, 4),
+      onInput: (v) => { S.edits.k = v; delete S.edits.R; rRow.set(v * rminNow()); schedule(); } });
+    const rRow = sliderRow({ label: 'R', min: B.R.min, max: B.R.max, log: true, value: sp.R ?? mt.R, plant: mt.R, fmt: (v) => gsig(v, 4),
       help: 'reflux ratio L/D',
-      onInput: (v) => { S.edits.R = v; delete S.edits.k; kRow.set(v / (S.cur?.design?.Rmin ?? pc.design.Rmin)); schedule(); } });
-    const xdMax = Math.min(0.99999, cross != null ? cross + 0.01 : 0.9999);
-    const xdMin = Math.min(mt.zf * 1.02 + 1e-6, mt.y_top);
+      onInput: (v) => { S.edits.R = v; delete S.edits.k; kRow.set(v / rminNow()); schedule(); } });
+    const { min: xdMin, max: xdMax } = B.y_top;
     const xdRow = sliderRow({ label: 'Distillate x_D', unit: 'mol/mol', min: xdMin, max: xdMax, step: (xdMax - xdMin) / 500, value: sp.y_top, plant: mt.y_top, fmt: plain,
       help: `${pc.LHK[0]} in the distillate${cross != null ? `; the curve crosses y = x at ${comp(cross)}` : ''}`,
       onInput: (v) => { S.edits.y_top = v; schedule(); } });
-    const xbRow = sliderRow({ label: 'Bottoms x_B', unit: 'mol/mol', min: 1e-7, max: mt.zf * 0.95, log: true, value: sp.x_bot, plant: mt.x_bot, fmt: plain,
+    const xbRow = sliderRow({ label: 'Bottoms x_B', unit: 'mol/mol', min: B.x_bot.min, max: B.x_bot.max, log: true, value: sp.x_bot, plant: mt.x_bot, fmt: plain,
       help: `${pc.LHK[0]} left in the bottoms`, onInput: (v) => { S.edits.x_bot = v; schedule(); } });
-    const qRow = sliderRow({ label: 'Feed quality q', min: -0.5, max: 1.6, step: 0.01, value: sp.q, plant: mt.q, fmt: (v) => v.toFixed(3),
+    const qRow = sliderRow({ label: 'Feed quality q', min: B.q.min, max: B.q.max, step: 0.01, value: sp.q, plant: mt.q, fmt: (v) => v.toFixed(3),
       help: 'liquid fraction of the feed: 1 saturated liquid, 0 saturated vapour, > 1 subcooled', onInput: (v) => { S.edits.q = v; schedule(); } });
     const zLog = mt.zf < 0.1;
-    const zfRow = sliderRow({ label: 'Feed z_F', unit: 'mol/mol', min: Math.max(mt.x_bot * 1.5, 1e-6), max: mt.y_top * 0.98, log: zLog, step: zLog ? undefined : (mt.y_top * 0.98 - mt.x_bot) / 500, value: sp.zf, plant: mt.zf, fmt: plain,
+    const zfRow = sliderRow({ label: 'Feed z_F', unit: 'mol/mol', min: B.zf.min, max: B.zf.max, log: zLog, step: zLog ? undefined : (B.zf.max - B.zf.min) / 500, value: sp.zf, plant: mt.zf, fmt: plain,
       help: `${pc.LHK[0]} in the feed (keys basis)`, onInput: (v) => { S.edits.zf = v; schedule(); } });
     rows.push(kRow, rRow, xdRow, xbRow, qRow, zfRow);
     sliders.replaceChildren(...rows);
@@ -365,22 +344,23 @@ export function createMTView(host, lab) {
     const fen = tr.fenske;
     tradeNote.replaceChildren(
       flat
-        ? `For these specs N does not depend on reflux: the stripping section sets every step (R/Rmin is measured from the enforced Rmin = ${gsig(c.design.Rmin)}), so extra reflux only costs energy. The dotted line is the total-reflux minimum Nmin = ${tr.Nmin} (N and Nmin are BioSTEAM’s count, equilibrium steps + 1). `
-        : `More reflux buys fewer stages at the price of duty: the condenser handles (R + 1)D and the reboiler must boil it back up. As R → Rmin, N grows without bound${tr.kPinch > 0 && Math.abs(tr.kPinch - 1) > 0.02 ? ` (here at the pinch, R/Rmin = ${gsig(tr.kPinch)})` : ''}; as R → ∞, N falls to the total-reflux minimum Nmin = ${tr.Nmin} (the dotted line, stepped between the curve and y = x; N and Nmin are BioSTEAM’s count, equilibrium steps + 1). `,
+        ? `For these specs N does not depend on reflux: the stripping section sets every step (R/Rmin is measured from the enforced Rmin = ${gsig(c.design.Rmin)}), so extra reflux only costs energy. The dotted line is the total-reflux minimum Nmin = ${tr.Nmin ?? DASH} (N and Nmin are BioSTEAM’s count, equilibrium steps + 1). `
+        : `More reflux buys fewer stages at the price of duty: the condenser handles (R + 1)D and the reboiler must boil it back up. As R → Rmin, N grows without bound${tr.kPinch > 0 && Math.abs(tr.kPinch - 1) > 0.02 ? ` (here at the pinch, R/Rmin = ${gsig(tr.kPinch)})` : ''}; as R → ∞, N falls to the total-reflux minimum Nmin = ${tr.Nmin ?? DASH} (the dotted line, stepped between the curve and y = x; N and Nmin are BioSTEAM’s count, equilibrium steps + 1). `,
       `Fenske, Nmin = ln[(x_D/(1−x_D))((1−x_B)/x_B)] / ln α, with α = √(α_top · α_bottom) = √(${sig(fen.alphaTop, 3)} · ${sig(fen.alphaBottom, 3)}) gives ${sig(fen.Nmin, 3)} equilibrium steps, i.e. ${sig(fen.Nmin + 1, 3)} on N’s count, against ${sig(tr.NminFrac + 1, 3)} by fractional stepping${Math.abs(fen.Nmin - tr.NminFrac) / tr.NminFrac > 0.15 ? ` — poor here, because α varies ${sig(fen.alphaBottom / fen.alphaTop, 2)}-fold along the column` : ''}. Duties are estimates.`);
   }
 
   function drawTable() {
     const d = S.cur.design, pc = S.pc;
-    const rows = stageTable(d);
-    if (!rows.length) { tableHost.replaceChildren(h('p', { class: 'dl-small', text: 'No staircase for this design.' })); return; }
-    const N = d.N;
+    const t = text();
+    const rows = d.N != null ? stageTable(d) : [];
+    if (!rows.length || !t.caption) { tableHost.replaceChildren(h('p', { class: 'dl-small', text: t.noStages ?? 'No staircase for this design.' })); copyBtn.disabled = true; return; }
+    copyBtn.disabled = false;
     const [LK] = pc.LHK;
     const trs = [...rows].reverse().map((r) => h('tr', { class: r.feed ? 'is-feed' : '', tabindex: '0', on: { focus: () => chart.focusStep(r.step), mouseenter: () => chart.focusStep(r.step) } },
       h('th', { scope: 'row', text: String(r.fromTop) }), h('td', { text: comp(r.x) }), h('td', { text: comp(r.y) }), h('td', { text: r.T != null ? (r.T - 273.15).toFixed(2) : DASH }),
       h('td', { text: r.feed ? 'feed' : r.section })));
     tableHost.replaceChildren(h('table', { class: 'dl-table dl-table--stages' },
-      h('caption', { text: `${N - 1} equilibrium steps of ${pc.unit.label}, top first (BioSTEAM’s N = ${N}). x, y: mole fraction ${LK}. Focus a row to find the stage on the diagram.` }),
+      h('caption', { text: t.caption }),
       h('thead', {}, h('tr', {}, ...['Stage', 'x', 'y', 'T (°C)', 'Section'].map((t) => h('th', { scope: 'col', text: t })))),
       h('tbody', {}, trs)));
   }
@@ -403,20 +383,10 @@ export function createMTView(host, lab) {
     readoutTable();
     drawTrade();
     drawTable();
-    const d = S.cur.design;
-    const est = S.cur.est;
-    strip.replaceChildren(...[
-      ['N', d.N ?? DASH], ['feed stage', d.feed?.fromTop ?? DASH], ['R', gsig(d.R)], ['R/Rmin', d.k != null ? gsig(d.k) : DASH],
-      ['x_D', comp(d.spec.y_top)], ['x_B', comp(d.spec.x_bot)], ['reboiler', est?.Qr != null ? MW(est.Qr) : DASH],
-    ].flatMap(([k, v]) => [h('span', {}, h('small', { text: `${k} ` }), h('b', { text: String(v) }))]),
-    ...(isEdited() ? [h('span', { class: 'dl-muted', text: '(your design)' })] : []));
-    designMsg.replaceChildren();
-    if (isEdited()) {
-      const changed = Object.keys(S.edits).map((k) => ({ k: 'R/Rmin', R: 'R', y_top: 'x_D', x_bot: 'x_B', q: 'q', zf: 'z_F' }[k])).join(', ');
-      designMsg.appendChild(h('p', { class: 'dl-small' }, `Changed: ${changed}. `, d.status === STATUS.OK || d.status === STATUS.NOT_TEXTBOOK
-        ? `${d.N} theoretical stages (plant ${S.pc.extra.theoretical_stages}), about ${S.cur.est?.Nactual ?? DASH} actual trays (plant ${S.pc.extra.actual_stages}, estimate ±1), reboiler ${S.cur.est?.Qr_MW != null ? `${sig(S.cur.est.Qr_MW, 3)} MW` : DASH} (plant ${sig(S.pc.extra.reboiler_duty / 3.6e6, 3)} MW, estimate).${S.cur.est?.reboilerNone ? ' But the feed is so hot that the energy balance asks for a negative reboiler duty: it brings more vapour than the stripping section can carry, so these specs cannot be met with this feed (lower q is a hotter feed; q < 0 is superheated vapour).' : ''}`
-        : 'No feasible column: see the message under the diagram.'));
-    }
+    const t = text();
+    strip.replaceChildren(...t.strip.map(([k, v]) => h('span', {}, h('small', { text: `${k} ` }), h('b', { text: String(v) }))),
+      ...(isEdited() ? [h('span', { class: 'dl-muted', text: '(your design)' })] : []));
+    designMsg.replaceChildren(...(t.designMsg ? [h('p', { class: 'dl-small' }, t.designMsg)] : []));
     resetBtn.disabled = !isEdited();
   }
 

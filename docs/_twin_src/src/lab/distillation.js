@@ -37,7 +37,7 @@
 // and it refreshes on show.
 
 import './distillation.css';
-import { h, button, note, comp } from './dl_ui.js';
+import { h, button, note, comp, clipboardWrite } from './dl_ui.js';
 import { listColumns, plantColumn, isobutanolScenarios } from './dl_plant.js';
 import { createMTView } from './dl_view_mt.js';
 import { createAzeotropeView } from './dl_view_az.js';
@@ -113,7 +113,9 @@ export function createDistillationLab(el, ctx) {
     tabBar.appendChild(t);
     panels[id] = h('div', { class: 'dl-panel', role: 'tabpanel', id: `dl-panel-${id}`, 'aria-labelledby': t.id, hidden: true });
   }
-  const root = h('div', { class: `dl-root${present ? ' dl-root--present' : ''}` }, head, tabBar, ...Object.values(panels));
+  // a bypassed or idle column: its own empty state instead of another column's views
+  const emptyState = h('section', { class: 'dl-card dl-empty', 'aria-labelledby': 'dl-empty-h', hidden: true });
+  const root = h('div', { class: `dl-root${present ? ' dl-root--present' : ''}` }, head, emptyState, tabBar, ...Object.values(panels));
   el.appendChild(root);
   function setPresent(on) {
     present = !!on;
@@ -129,6 +131,9 @@ export function createDistillationLab(el, ctx) {
   const lab = {
     ctx, S, raw, toast,
     copy, select3D, setTab, setColumn, switchScenario,
+    /** False when the 3D scene could not be created (no WebGL): 3D buttons are disabled. */
+    has3D: () => !!ctx.scene,
+    NO3D: 'needs the 3D view, which this browser could not start',
     plantColumn: (id, sid = S.sid) => plantColumn(raw, sid, id),
     refreshAll: () => refresh(),
   };
@@ -147,10 +152,10 @@ export function createDistillationLab(el, ctx) {
       const on = k === id;
       t.setAttribute('aria-selected', String(on));
       t.tabIndex = on ? 0 : -1;
-      panels[k].hidden = !on;
+      panels[k].hidden = !on || tabBar.hidden;
     }
     if (id !== 'mt') views.mt.stop?.();
-    if (shown && !fresh.has(id)) { renderView(id); }
+    if (shown && S.pc && !fresh.has(id)) { renderView(id); }
   }
   function renderView(id) {
     try { views[id].render(); } catch (e) { console.error(`[distillation lab] view ${id} failed`, e); panels[id].replaceChildren(note('bad', `This view could not be drawn: ${e.message}`)); }
@@ -191,19 +196,56 @@ export function createDistillationLab(el, ctx) {
     scenLine.replaceChildren(h('span', { class: 'dl-muted', text: 'Scenario ' }), h('strong', { text: sc?.label ?? S.sid }));
     const c = S.cols.find((x) => x.id === S.colId);
     colNote.replaceChildren();
-    if (c && !c.designed) {
-      const elsewhere = (raw.meta?.scenario_order ?? Object.keys(raw.scenarios)).filter((sid) => sid !== S.sid && raw.scenarios[sid]?.units?.[c.id]?.extra?.mccabe_thiele && raw.scenarios[sid].units[c.id].active);
-      const role = UNIT_INFO[c.id]?.role;
-      colNote.appendChild(note('info', h('strong', { text: `${c.label} has no column design here. ` }), c.why ?? '', role && !c.active ? ` ${renderText(role, raw, S.sid).text}` : '',
-        elsewhere.length ? h('span', {}, ' It is designed in ', ...elsewhere.slice(0, 3).flatMap((sid, i) => [i ? ', ' : '', button(raw.scenarios[sid].label ?? sid, { cls: 'dl-btn--link', onclick: () => switchScenario(sid, `to see ${c.label} designed`) })]), '.') : ' It is idle in every scenario of the data.'));
-    }
+    showEmptyState(c && !c.designed ? c : null);
     switchNote.replaceChildren();
     if (S.switchedFrom && S.switchedFrom.to === S.sid) {
       const from = S.switchedFrom.from;
       switchNote.appendChild(note('info', `The lab switched the whole plant from scenario “${raw.scenarios[from]?.label ?? from}” to “${raw.scenarios[S.sid]?.label ?? S.sid}” ${S.switchedFrom.why}. Every view of the twin now shows this scenario. `,
         button(`Switch back to ${raw.scenarios[from]?.label ?? from}`, { cls: 'dl-btn--primary dl-btn--small', onclick: () => { const f = from; S.switchedFrom = null; ctx.setState({ scenario: f }); toast(`Scenario switched back to ${raw.scenarios[f]?.label ?? f}.`); } })));
     }
-    show3d.disabled = !c?.active;
+    show3d.disabled = !c?.active || !ctx.scene;
+    show3d.title = !ctx.scene ? 'Show in 3D needs the 3D view, which this browser could not start'
+      : !c?.active ? `${c?.label ?? 'This column'} carries no flow in this scenario: nothing to show in 3D`
+        : 'Select this column in the plant, fly the camera to it and cut it open';
+    cutBox.disabled = show3d.disabled;
+  }
+
+  /** Scenarios (in the data's order) in which column id has a McCabe-Thiele design. */
+  function scenariosWith(id) {
+    return (raw.meta?.scenario_order ?? Object.keys(raw.scenarios)).filter((sid) => raw.scenarios[sid]?.units?.[id]?.active && raw.scenarios[sid].units[id].extra?.mccabe_thiele && raw.scenarios[sid].units[id].extra?.stages);
+  }
+  /**
+   * Empty state for a column without a design in this scenario: what it does,
+   * why it has no design here, where it runs, and the way there. The tabs
+   * below are hidden so no other column's numbers appear under its name.
+   */
+  function showEmptyState(c) {
+    const idle = !!c;
+    emptyState.hidden = !idle;
+    tabBar.hidden = idle;
+    for (const [k, p] of Object.entries(panels)) p.hidden = idle || k !== S.tab;
+    if (!idle) { emptyState.replaceChildren(); return; }
+    const role = UNIT_INFO[c.id]?.role;
+    const elsewhere = scenariosWith(c.id);
+    const firstDesigned = S.cols.find((x) => x.designed);
+    const scName = (sid) => raw.scenarios[sid]?.label ?? sid;
+    const kids = [
+      h('h3', { id: 'dl-empty-h', class: 'dl-h3', text: `${c.label} · ${c.name}: no column design in this scenario` }),
+      role ? h('p', {}, h('strong', { text: 'What it does. ' }), renderText(role, raw, S.sid).text) : null,
+      h('p', {}, h('strong', { text: c.active ? 'Why there is no design here. ' : 'Why it is idle here. ' }), c.why ?? ''),
+    ];
+    if (elsewhere.length) {
+      kids.push(h('p', {}, h('strong', { text: 'Where it runs. ' }), `${c.label} has a McCabe–Thiele design in ${elsewhere.map(scName).join(', ')}.`));
+      kids.push(h('p', { id: 'dl-empty-switch-help', class: 'dl-small dl-muted', text: `Switching changes the scenario of the whole twin (3D plant, flows, every view), not just this lab; the lab then offers the way back to ${scName(S.sid)}.` }));
+      kids.push(h('div', { class: 'dl-actions' },
+        button('Switch to a scenario where it runs', { cls: 'dl-btn--primary', title: `Switch the whole twin to ${scName(elsewhere[0])}`, 'aria-describedby': 'dl-empty-switch-help', onclick: () => switchScenario(elsewhere[0], `to see ${c.label} designed`) }),
+        ...elsewhere.slice(1, 4).map((sid) => button(scName(sid), { cls: 'dl-btn--link', title: `Switch the whole twin to ${scName(sid)}`, onclick: () => switchScenario(sid, `to see ${c.label} designed`) })),
+        firstDesigned ? button(`Open ${firstDesigned.label} instead`, { cls: 'dl-btn--small', onclick: () => { setColumn(firstDesigned.id, { fromUser: true }); colSelect.focus(); } }) : null));
+    } else {
+      kids.push(h('p', {}, h('strong', { text: 'Where it runs. ' }), `${c.label} has no column design in any scenario of the data.`));
+      if (firstDesigned) kids.push(h('div', { class: 'dl-actions' }, button(`Open ${firstDesigned.label} instead`, { cls: 'dl-btn--primary', onclick: () => { setColumn(firstDesigned.id, { fromUser: true }); colSelect.focus(); } })));
+    }
+    emptyState.replaceChildren(...kids);
   }
 
   function setColumn(id, { fromUser = false } = {}) {
@@ -226,7 +268,7 @@ export function createDistillationLab(el, ctx) {
     fillSelect();
     headerText();
     fresh.clear();
-    renderView(S.tab);
+    if (S.pc) renderView(S.tab);
   }
 
   function select3D(id, { cutaway = false, focus = true, type = 'unit' } = {}) {
@@ -235,7 +277,7 @@ export function createDistillationLab(el, ctx) {
     const patch = { selection: { type, id } };
     if (type === 'unit' && cutaway) patch.cutaway = true;
     ctx.setState(patch);
-    if (focus) bus.emit('camera:focus', { type, id });
+    if (focus && ctx.scene) bus.emit('camera:focus', { type, id });
   }
 
   function switchScenario(sid, why = '') {
@@ -246,6 +288,7 @@ export function createDistillationLab(el, ctx) {
     toast(`Scenario switched from ${raw.scenarios[from]?.label ?? from} to ${raw.scenarios[sid]?.label ?? sid}.`, 'info');
   }
 
+  /** The lab's only copy path: clipboardWrite (dl_ui.js), then a toast, or a copy-by-hand dialog. */
   function copy(what, text) {
     const done = () => toast(`Copied the ${what} to the clipboard (${text.length.toLocaleString('en-US')} characters).`, 'good');
     const manual = () => {
@@ -256,10 +299,7 @@ export function createDistillationLab(el, ctx) {
         requestAnimationFrame(() => { area.focus(); area.select(); });
       } else toast('The browser did not allow writing to the clipboard.', 'warn');
     };
-    try {
-      if (!navigator.clipboard?.writeText) { manual(); return; }
-      navigator.clipboard.writeText(text).then(done, manual);
-    } catch { manual(); }
+    clipboardWrite(text).then((ok) => (ok ? done() : manual()));
   }
 
   // ------------------------------------------------------------ bus

@@ -12,7 +12,7 @@
 //   node build.mjs --entry src/dev/dl_dev.js --out <scratch>/dl.html
 //
 // URL hash (joined by "&"): scenario=B  theme=dark|light  width=420|360|900
-//   phone (full-width panel, no side log)  tab=mt|azeo|phase|decanter|questions
+//   phone (full-width panel, no side log)  noscene (as without WebGL: ctx.scene = null)  tab=mt|azeo|phase|decanter|questions
 //   col=D202  view=full|bottoms|top|log  rm (reduced motion)  hidden (mount hidden)
 // Automation: window.__dlDev = {ctx, ui, log, toasts}.
 import '../ui/styles.css';
@@ -58,6 +58,8 @@ const ui = {
   },
 };
 ctx.ui = ui;
+// a stand-in for the 3D scene (the lab only checks that one exists); #noscene = no WebGL
+ctx.scene = hash.has('noscene') ? null : { stub: true };
 registerDistillationLab(ctx);
 const ws = ui.workspaces.find((w) => w.id === 'distillation-lab');
 

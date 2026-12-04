@@ -104,6 +104,7 @@ export function sliderRow(opts) {
     wrap, box, help, msg);
   let value = opts.value;
   function show(v, fromBox = false) {
+    if (!Number.isFinite(v)) return;   // never show a non-number (keeps the last value)
     value = v;
     const p = toPos(v);
     range.value = String(Math.min(hi, Math.max(lo, p)));

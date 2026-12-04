@@ -417,3 +417,72 @@ test('changed reflux against live BioSTEAM: exact stage design, labelled estimat
   // the tray count is an estimate (BioSTEAM's O'Connell efficiency needs liquid viscosities the export does not carry)
   assert.ok(trayMiss <= 6, `${trayMiss} of 16 tray counts off by one`);
 });
+
+// ---------------------------------------------------------------------------
+// The text of the McCabe-Thiele tab at every slider extreme (code review, round 1):
+// no "null", "undefined", "NaN", "Infinity", e-notation or negative counts anywhere.
+import { mtText, sliderBounds, noStagesReason } from '../src/lab/dl_mtmodel.js';
+import { buildQuestions } from '../src/lab/dl_questions.js';
+import { sci as dlSci, parseNum } from '../src/lab/dl_fmt.js';
+import { sci as uiSci } from '../src/ui/format.js';
+
+const BAD_TEXT = /\b(null|undefined|NaN|Infinity)\b|\d(e[-+]?\d)/;
+function cases(pc) {
+  const B = sliderBounds(pc);
+  const out = [{}];
+  for (const [key, r] of Object.entries(B)) for (const v of [r.min, r.max]) out.push({ [key]: v });
+  // values a person could type before the box holds them to the range, and the classic edge cases
+  out.push({ k: 1 }, { R: 1e-12 }, { R: 0 }, { R: 1e6 }, { q: 0 }, { q: 1 }, { k: 1e-9 }, { y_top: 0.999999 }, { x_bot: 1e-12 });
+  return out;
+}
+test('McCabe-Thiele tab text: clean at every slider extreme, in every scenario the review named', () => {
+  const sids = ['A', 'B', 'opt_PI_TRY_informed', 'opt_IBO_titer'];
+  let n = 0, noN = 0;
+  for (const sid of sids) {
+    for (const c of listColumns(raw, sid).filter((x) => x.designed)) {
+      const pc = plantColumn(raw, sid, c.id);
+      for (const edits of cases(pc)) {
+        const edited = Object.keys(edits).length > 0;
+        const spec = { ...pc.spec, ...edits };
+        if (edits.k != null) spec.R = undefined;
+        const design = edited ? designColumn(pc.eq, spec) : pc.design;
+        const est = estimatePerformance(pc, design);
+        const trade = refluxTradeoff(pc, spec);
+        pc.plantTotalReflux ??= totalReflux(pc.eq, pc.spec);
+        for (const stepLimit of [null, 1, 999]) {
+          const t = mtText(pc, { design, est, trade, spec }, { edited, sid, edits, stepLimit });
+          const all = [t.footer, t.counting, t.stepInfo, t.caption ?? '', t.designMsg ?? '', t.title, ...t.rows.flat().filter((x) => x != null), ...t.strip.flat(), ...(design.messages ?? [])].join('\n');
+          const tag = `${sid} ${c.id} ${JSON.stringify(edits)} step ${stepLimit}`;
+          assert.ok(!BAD_TEXT.test(all), `${tag}: ${all.match(BAD_TEXT)?.[0]} in\n${all.split('\n').find((l) => BAD_TEXT.test(l))}`);
+          // counts: plant and yours, never negative, either a whole number or a dash
+          for (const i of [0, 1, 2, 7]) for (const cell of t.rows[i].slice(1, 3)) if (cell != null) assert.match(String(cell), /^(—|≈ \d+ \(±1, estimate\)|\d+)$/, `${tag} row ${t.rows[i][0]}: ${cell}`);
+          assert.ok(!/(^|[^\w.])[-−]\d+ (equilibrium )?steps/.test(all), `${tag}: negative step count`);
+          if (design.N == null) {
+            assert.equal(t.caption, null, `${tag}: no stage table without N`);
+            assert.ok(t.noStages && t.noStages === noStagesReason(design));
+            if (design.status === STATUS.BELOW_MIN_REFLUX) assert.match(t.designMsg ?? t.noStages, /pinches the equilibrium curve/);
+            for (const i of [0, 1, 2]) assert.equal(t.rows[i][2], '—', `${tag}: ${t.rows[i][0]} hidden without N`);
+            assert.equal(t.rows[16][2], '—', `${tag}: height hidden without N`);
+          }
+          n++; if (design.N == null) noN++;
+        }
+        // CSV keeps machine-readable e-notation for numbers; it must still have no missing values
+        if (design.N != null) {
+          const bad = stagesCSV(design, pc, { scenario: sid }).split('\n').find((l) => /\b(null|undefined|NaN|Infinity)\b/.test(l));
+          assert.equal(bad, undefined, `${sid} ${c.id} ${JSON.stringify(edits)} CSV: ${bad}`);
+        }
+      }
+    }
+    const strings = (o) => (typeof o === 'string' ? [o] : o && typeof o === 'object' ? Object.values(o).flatMap(strings) : []);
+    for (const q of buildQuestions(raw, sid)) for (const str of strings(q)) assert.ok(!BAD_TEXT.test(str), `${sid} question: ${str}`);
+  }
+  assert.ok(n > 300 && noN > 10, `${n} texts, ${noN} without a finite N`);
+});
+
+test('numbers: one scientific style (×10 with superscripts, true minus) and forgiving typed input', () => {
+  for (const [v, d] of [[1e-4, 2], [-2.5e-7, 3], [3.2e5, 2], [1, 1], [9.99e-4, 2]]) assert.equal(dlSci(v, d), uiSci(v, d));
+  assert.equal(dlSci(1e-4, 2), '1.0×10⁻⁴');
+  const ok = { '0.5': 0.5, '0,5': 0.5, ' 2 ': 2, '1e-4': 1e-4, '1.0×10⁻⁴': 1e-4, '−2': -2, '2x10^-3': 0.002, '.5': 0.5 };
+  for (const [s, v] of Object.entries(ok)) assert.equal(parseNum(s), v, s);
+  for (const s of ['abc', '', '1,2,3', '1.000,5', 'NaN', 'Infinity', '1e400', '0x10', '--1', '1..2']) assert.equal(parseNum(s), null, s);
+});

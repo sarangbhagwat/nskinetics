@@ -13,6 +13,7 @@
 //
 //   mtText(pc, cur, {edited, sid, edits, stepLimit}) -> {rows, footer, counting,
 //          stepInfo, caption, designMsg, strip, title, noStages}
+//   sliderBounds(pc) -> {k, R, y_top, x_bot, q, zf: {min, max}}  ranges of "design it yourself"
 
 import { comp, wt, MW, sig, units, kmolh, DASH } from './dl_ui.js';
 import { minimumStagesSummary, COUNTING, STATUS, sig as gsig0 } from './dl_mt.js';
@@ -49,6 +50,28 @@ export function nminNote(p, y) {
   return `same count as N (steps + 1): ${p.steps} equilibrium steps + 1. On this basis ${one(p)}${y ? `; yours ${one(y)}` : ''}`;
 }
 
+/**
+ * Ranges of the "design it yourself" sliders (typed values are held to them).
+ * R/Rmin starts at 1 on purpose: at 1 the operating line touches the curve and
+ * the lab shows that no finite number of stages does the job (the pinch).
+ * Where BioSTEAM's enforced Rmin floor lies above the pinch, R/Rmin may go
+ * down to 0.9 of the pinch, again to show it.
+ */
+export function sliderBounds(pc) {
+  const mt = pc.mt;
+  const kPinch = pc.design.Rmin_pinch > 0 ? pc.design.Rmin_pinch / pc.design.Rmin : 0;
+  const kMin = pc.floorActive && kPinch > 0 ? Math.max(0.3, Math.floor(kPinch * 0.9 * 100) / 100) : 1;
+  const cross = pc.eq.crossing;
+  return {
+    k: { min: kMin, max: 4 },
+    R: { min: Math.max(1e-3, pc.design.Rmin * kMin * 0.5), max: pc.design.Rmin * 6 },
+    y_top: { min: Math.min(mt.zf * 1.02 + 1e-6, mt.y_top), max: Math.min(0.99999, cross != null ? cross + 0.01 : 0.9999) },
+    x_bot: { min: 1e-7, max: mt.zf * 0.95 },
+    q: { min: -0.5, max: 1.6 },
+    zf: { min: Math.max(mt.x_bot * 1.5, 1e-6), max: mt.y_top * 0.98 },
+  };
+}
+
 const pinchTxt = (v) => (v === 0 ? '0 (no pinch)' : v == null ? DASH : gsig(v));
 const count = (v) => (Number.isInteger(v) && v >= 0 ? String(v) : DASH);
 
@@ -64,7 +87,7 @@ export function mtText(pc, cur, { edited = false, sid = '', edits = {}, stepLimi
   const needsN = none ? 'needs a finite number of stages' : null;
   const rows = [
     ['Theoretical stages N', count(e.theoretical_stages), d.N != null ? count(d.N) : DASH,
-      none && edited ? none : `BioSTEAM’s count: ${count(e.theoretical_stages - 1)} equilibrium steps + 1`],
+      none && edited ? 'yours: none finite (see the note above the table)' : `BioSTEAM’s count: ${count(e.theoretical_stages - 1)} equilibrium steps + 1`],
     ['Actual trays', count(e.actual_stages), est?.Nactual != null ? `≈ ${count(est.Nactual)} (±1, estimate)` : DASH,
       `from N by BioSTEAM’s rule, efficiency ${Math.round(pE * 100)} % (N/actual ${Math.round(e.stage_efficiency * 100)} %)${edited ? (needsN ? `; yours ${needsN}` : '. Yours uses the plant’s efficiency: BioSTEAM recomputes it per section (O’Connell) from liquid viscosities the data do not carry, so it can differ by one tray') : ''}`],
     ['Feed stage (from top)', count(e.theoretical_feed_stage), d.N != null && d.feed?.fromTop != null ? count(d.feed.fromTop) : DASH, edited && needsN ? `on N’s count; yours ${needsN}` : 'on N’s count'],

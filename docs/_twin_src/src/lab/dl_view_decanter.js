@@ -140,7 +140,7 @@ export function createDecanterView(host, lab) {
     const highlight = () => bus.emit('scene:highlight', { units: [stripper?.unit?.id, mixer?.id, cooler?.id, dec.unit.id, dryer?.id].filter(Boolean), streams: [stripper?.stream, dec.feed.id, dec.organic.id, dec.aqueous.id, dryerBack?.stream, dec.product?.id].filter(Boolean) });
     schemNote.replaceChildren(
       `${stripper?.unit?.label ?? 'The stripper'} boils the isobutanol out of the rectifier bottoms; its overhead (held below the heteroazeotrope) and the overhead of ${dryer?.label ?? 'the drying column'} are mixed, cooled${cooler ? ` in ${cooler.label}` : ''} to ${degC(dec.T, 0)} and split in ${dec.unit.label}. The organic layer goes to ${dryer?.label ?? 'the drying column'}, where water is the light key: dry isobutanol leaves as its bottoms and the near-azeotropic overhead returns to the decanter. The aqueous layer, saturated with isobutanol, returns to ${dec.aqueous.dest ? `${dec.aqueous.dest.label} (${dec.aqueous.dest.name})` : 'the process'} so its isobutanol is not lost. Click a unit or stream to find it in 3D. `,
-      button('Highlight the loop in 3D', { cls: 'dl-btn--link', onclick: highlight }));
+      button('Highlight the loop in 3D', { cls: 'dl-btn--link', disabled: !lab.has3D(), title: lab.has3D() ? null : `Highlighting ${lab.NO3D}`, onclick: highlight }));
   }
 
   // --------------------------------------------------------------- T-x-y with the tie line
