@@ -365,3 +365,35 @@ test('report: data-dependent checks', () => {
       + `(scenarios: ${scenarioIds().join(', ')}; checks: ${[...ran].join(', ') || 'none yet'})`);
   }
 });
+
+test('review round 1b: explicit overlays, PI/TRY expanded, consistent duty wording', () => {
+  for (const t of TOURS) {
+    t.stops.forEach((s, i) => {
+      assert.ok('overlay' in s, `${t.id} stop ${i} (${s.title}) must set overlay explicitly`);
+      assert.ok(OVERLAYS.includes(s.overlay), `${t.id} stop ${i}: unknown overlay ${s.overlay}`);
+    });
+  }
+  // Acronyms PI and TRY: expanded in the same text where they first appear.
+  const texts = [];
+  for (const t of TOURS) for (const s of t.stops) texts.push([`${t.id}/${s.title}`, [s.title, s.text, s.question?.prompt, s.question?.answer].filter(Boolean).join(' ')]);
+  for (const e of EXERCISES) texts.push([e.id, JSON.stringify(e, (k, v) => (typeof v === 'function' ? undefined : v))]);
+  for (const g of GLOSSARY) texts.push([`glossary/${g.id}`, `${g.term} ${g.definition}`]);
+  for (const [where, txt] of texts) {
+    const plain = txt.replace(/opt_PI_[A-Za-z_]+/g, '');
+    if (/\bPI\b/.test(plain)) assert.match(plain, /profitability index/i, `${where}: PI used without "profitability index"`);
+    if (/\bTRY\b/.test(plain)) assert.match(plain, /titer, rate and yield/i, `${where}: TRY used without "titer, rate and yield"`);
+  }
+  const ids = new Set(GLOSSARY.map((g) => g.id));
+  assert.ok(ids.has('pi') && ids.has('try'), 'glossary entries for PI and TRY');
+  // Fermentor heat stop reconciles simulated duty, hand estimate and the double booking.
+  const ferm = TOURS.find((t) => t.id === 'inside-the-fermentor').stops.find((s) => s.text.includes('Reactor duty'));
+  assert.match(ferm.text, /Heat released by fermentation/);
+  assert.match(ferm.text, /twice/);
+  // Beer-column stop names the reboiler duty and gives the condenser duty.
+  const beer = TOURS.find((t) => t.id === 'corn-to-ethanol').stops.find((s) => s.text.includes('D201.extra.reboiler_duty'));
+  assert.match(beer.text, /reboiler duty/);
+  assert.match(beer.text, /D201\.extra\.condenser_duty/);
+  // Decanter stop highlights both U202 outlets.
+  const dec = TOURS.find((t) => t.id === 'isobutanol-recovery').stops.find((s) => s.title === 'The decanter jumps the azeotrope');
+  for (const id of ['S301_organic', 'S301_aqueous']) assert.ok(dec.highlight.streams.includes(id));
+});

@@ -1273,7 +1273,7 @@ export const EXERCISES = [
     prompt: 'The mash flow to the initial-feed train changes by 10 %. Which control structure keeps the glucose concentration of the initial feed constant with the least delay?',
     data: [{ label: 'Mash to the initial-feed train', path: 'stream.fermentation_initial_feed.F_mass', units: 't/h', filters: 't/h | 1f' }],
     choices: [
-      { id: 'a', text: 'Feedback only: measure the outlet concentration and adjust dilution water with a PI controller.', feedback: 'It works, but only after the disturbance has reached the analyser.' },
+      { id: 'a', text: 'Feedback only: measure the outlet concentration and adjust dilution water with a proportional-integral controller.', feedback: 'It works, but only after the disturbance has reached the analyser.' },
       { id: 'b', text: 'Ratio (feed-forward) control of dilution water to the measured mash flow, trimmed by a concentration feedback loop.', feedback: 'Correct. The ratio reacts at once; the feedback trim removes the steady error.' },
       { id: 'c', text: 'Fixed dilution-water flow.', feedback: 'No. The concentration would drift with every change in mash flow.' },
     ],
