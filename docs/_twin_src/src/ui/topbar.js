@@ -182,7 +182,7 @@ export function createTopbar(el, ctx, ui) {
     // phone: the legend lives here, not over the 3D strip
     const legendSlot = has3D && ui.mode === 'phone' ? h('div', { class: 'tw-viewpop__legend' }) : null;
     const body = h('div', { class: 'tw-viewpop' },
-      has3D ? null : h('p', { class: 'tw-note', text: '3D view unavailable (WebGL is disabled or not supported): only the theme and help apply.' }),
+      has3D ? null : h('p', { class: 'tw-note', text: `3D view unavailable (${ui.no3dWhy ?? 'the 3D view could not start'}): only the theme and help apply.` }),
       has3D ? overlaySelect('tw-overlaypick--stack') : null,
       legendSlot,
       !has3D ? null : h('div', { class: 'tw-viewpop__grid' },

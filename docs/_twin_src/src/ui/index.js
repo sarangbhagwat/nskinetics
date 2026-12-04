@@ -10,9 +10,13 @@
 //   const ui = createUI(root, ctx);
 //   ui.viewport                      element the scene renders into (fills the window below the top bar)
 //   ui.attachScene(scene)            after createScene; uses scene.setInsets / scene.pipeLegend when present
-//   ui.attachScene(null, {reason})   the scene could not start (no WebGL): the viewport shows a
-//                                    "3D view unavailable" panel, 3D-only controls are hidden or
-//                                    inert, every workspace keeps working; ui.has3D -> false
+//   ui.attachScene(null, {reason, webgl})  the scene could not start: the viewport shows a
+//                                    "3D view unavailable" panel (reason under "Technical detail"),
+//                                    3D-only controls are hidden or inert, every workspace keeps
+//                                    working; ui.has3D -> false, ui.no3dWhy -> short cause for
+//                                    tooltips. webgl: true only when WebGL itself is missing (the
+//                                    wording then names WebGL); otherwise "could not start".
+//                                    Emits ui:scene {has3D} on every call.
 //   ui.registerWorkspace({id, title, icon?, order?, mount(el, ctx), onShow?(), onHide?(), short?, wide?})
 //        icon: a name of the shell icon set (dom.js ICON_NAMES), an SVG string, or a Node
 //        short: label under the rail icon (default title); wide: widen the panel while shown
@@ -139,6 +143,7 @@ export function createUI(root, ctx) {
   let mode = 'wide';
   let scene = null;
   let detailsChip = null; // phone: "View details" after a tap in 3D
+  let noWebgl = false; // the cause is missing WebGL (attachScene's webgl flag)
   let no3d = null; // reason the 3D view is unavailable (attachScene(null, {reason})), or null
   let isReady = false;
   let lastInsets = null;
@@ -388,8 +393,8 @@ export function createUI(root, ctx) {
         const b = btn('3D view', 'plant', !panels.side.open && !panels.insp.open, () => { panels.side.open = false; panels.insp.open = false; layout(); });
         if (no3d) {
           b.classList.add('is-off');
-          b.setAttribute('aria-label', '3D view: unavailable in this browser (WebGL is disabled or not supported). Shows why.');
-          b.dataset.tip = '3D view unavailable: WebGL is disabled or not supported';
+          b.setAttribute('aria-label', `3D view: unavailable (${no3dWhy()}). Shows why.`);
+          b.dataset.tip = `3D view unavailable: ${no3dWhy()}`;
           b.querySelector('span:last-child').textContent = '3D: off';
         }
         return b;
@@ -446,6 +451,7 @@ export function createUI(root, ctx) {
     setPanel,
     get mode() { return mode; },
     get has3D() { return !no3d; },
+    get no3dWhy() { return no3d ? no3dWhy() : null; },
     refuse3D: () => refuse3D(),
     /** Move the legend into a popover's slot; returns the function that puts it back. */
     legendInto: (slot) => legend.moveTo(slot),
@@ -464,9 +470,10 @@ export function createUI(root, ctx) {
   registerWorkspace({ id: 'streams', title: 'Streams', icon: 'table', order: 70, wide: true, mount: (el) => mountStreams(el, ctx, ui) });
   registerWorkspace({ id: 'about', title: 'About', icon: 'about', order: 100, mount: (el) => mountAbout(el, ctx, ui) });
 
-  function attachScene(s, { reason } = {}) {
+  function attachScene(s, { reason, webgl = false } = {}) {
     scene = s ?? null;
     no3d = scene ? null : String(reason ?? 'the 3D scene did not start');
+    noWebgl = !scene && !!webgl;
     root.classList.toggle('tw-no3d', !!no3d);
     root.dataset.scene = scene ? 'ready' : 'unavailable';
     viewport.querySelector('.tw-no3d-panel')?.remove();
@@ -477,15 +484,17 @@ export function createUI(root, ctx) {
       viewport.appendChild(h('div', { class: 'tw-no3d-panel', role: 'note' },
         // phone with a panel open: the strip above the sheet is one line; it opens the full note
         h('button', { type: 'button', class: 'tw-no3d-panel__line', on: { click: () => { panels.side.open = false; panels.insp.open = false; layout(); } } },
-          icon('warning'), h('span', { text: '3D view unavailable (WebGL is off)' }), h('span', { class: 'tw-no3d-panel__more', text: 'Why?' })),
+          icon('warning'), h('span', { text: noWebgl ? '3D view unavailable (WebGL is off)' : 'The 3D view could not start' }), h('span', { class: 'tw-no3d-panel__more', text: 'Why?' })),
         icon('warning', 'tw-no3d-panel__icon'),
         h('h2', { class: 'tw-no3d-panel__title', text: '3D view unavailable' }),
-        h('p', { text: 'WebGL is disabled or not supported in this browser, so the 3D plant cannot be drawn. Everything else works: the tours, labs, exercises, glossary, economics and stream tables, and the inspector for every unit, stream and area.' }),
+        h('p', { text: `${noWebgl ? 'WebGL is disabled or not supported in this browser, so the 3D plant cannot be drawn.' : 'The 3D view could not start, so the plant cannot be drawn.'} Everything else works: the tours, labs, exercises, glossary, economics and stream tables, and the inspector for every unit, stream and area.` }),
         h('div', { class: 'tw-no3d-panel__actions' },
           h('button', { type: 'button', class: 'tw-btn tw-btn--primary tw-btn--sm', on: { click: () => open(/^explore$/) } }, icon('explore'), h('span', { text: 'Browse units and areas' })),
           h('button', { type: 'button', class: 'tw-btn tw-btn--sm', on: { click: () => open(/^economics$/) } }, icon('economics'), h('span', { text: 'Economics' }))),
         h('details', { class: 'tw-no3d-panel__why' }, h('summary', { text: 'Technical detail' }), h('p', { class: 'tw-units', text: no3d }),
-          h('p', { class: 'tw-units', text: 'To see the 3D view, enable hardware acceleration (WebGL) in the browser settings or open the page in another browser.' }))));
+          h('p', { class: 'tw-units', text: noWebgl
+            ? 'To see the 3D view, enable hardware acceleration (WebGL) in the browser settings or open the page in another browser.'
+            : 'Reloading the page may help; if the problem persists, the message above says what failed.' }))));
     } else {
       viewport.setAttribute('role', 'application');
       viewport.setAttribute('aria-label', '3D view of the plant. Drag to orbit, scroll to zoom, click equipment to inspect it.');
@@ -493,11 +502,14 @@ export function createUI(root, ctx) {
     lastInsets = null;
     legend.render();
     layout();
+    bus.emit('ui:scene', { has3D: !no3d });
   }
+  /** Short cause of a missing 3D view, for tooltips and toasts. */
+  const no3dWhy = () => (noWebgl ? 'WebGL is disabled or not supported' : 'the 3D view could not start');
   /** Tell the user a 3D-only action cannot run; true when it was refused. */
   function refuse3D() {
     if (!no3d) return false;
-    toast('The 3D view is unavailable in this browser (WebGL is disabled or not supported).', 'warn');
+    toast(noWebgl ? 'The 3D view is unavailable in this browser (WebGL is disabled or not supported).' : 'The 3D view could not start; see the note in the 3D area.', 'warn');
     return true;
   }
 

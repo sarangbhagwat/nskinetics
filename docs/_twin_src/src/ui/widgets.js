@@ -68,9 +68,12 @@ export function createDialogs(layer, shell) {
 // ------------------------------------------------------------------- toasts
 export function createToasts(region) {
   return function toast(message, kind = 'info') {
+    // the same message already on screen: keep that one and restart its timer
+    const same = [...region.children].find((x) => x.dataset.msg === `${kind}|${message}`);
+    if (same) { same._restart?.(); return same._remove; }
     const ic = { good: 'check', warn: 'warning', bad: 'warning', info: 'info' }[kind] ?? 'info';
     const close = h('button', { type: 'button', class: 'tw-iconbtn tw-toast__close', 'aria-label': 'Dismiss' }, icon('close'));
-    const el = h('div', { class: `tw-toast tw-toast--${kind}`, role: kind === 'bad' ? 'alert' : 'status' },
+    const el = h('div', { class: `tw-toast tw-toast--${kind}`, role: kind === 'bad' ? 'alert' : 'status', dataset: { msg: `${kind}|${message}` } },
       icon(ic, 'tw-toast__icon'), h('span', { class: 'tw-toast__msg', text: String(message) }), close);
     let t;
     const remove = () => { clearTimeout(t); el.remove(); };
@@ -79,7 +82,9 @@ export function createToasts(region) {
     el.addEventListener('mouseleave', () => { t = setTimeout(remove, 2500); });
     region.appendChild(el);
     while (region.children.length > 4) region.firstElementChild.remove();
-    t = setTimeout(remove, kind === 'bad' ? 8000 : 4500);
+    el._restart = () => { clearTimeout(t); t = setTimeout(remove, kind === 'bad' ? 8000 : 4500); };
+    el._remove = remove;
+    el._restart();
     return remove;
   };
 }

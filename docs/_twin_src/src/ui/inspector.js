@@ -99,7 +99,7 @@ export function createInspector(el, ctx, ui, { close }) {
     focusBtn.hidden = !sel;
     if (ui.has3D === false) {
       focusBtn.setAttribute('aria-disabled', 'true');
-      focusBtn.dataset.tip = 'The 3D view is unavailable (WebGL is disabled or not supported)';
+      focusBtn.dataset.tip = `The 3D view is unavailable (${ui.no3dWhy ?? 'the 3D view could not start'})`;
     }
     clearBtn.hidden = !sel;
     let content;
