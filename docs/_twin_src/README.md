@@ -1,0 +1,349 @@
+# Isobutanol plant digital twin — source
+
+Source of the interactive **3D digital twin** of the isobutanol biorefinery
+(`nskinetics.biorefineries.isobutanol`), an educational tool for chemical
+engineering courses. The built page is one self-contained HTML file,
+`docs/source/_static/digital_twin.html`, embedded in the documentation
+(`docs/source/case_studies/isobutanol/digital_twin.rst`). It also runs from
+`file://` (double-click) and as a published Artifact: it makes no network
+request at run time.
+
+Nothing here is imported by the `nskinetics` package; these are authoring
+tools, like `docs/_demo_src`.
+
+## Layout
+
+| Path | Role |
+| --- | --- |
+| `export_plant_data.py` | Runs the real BioSTEAM flowsheet and writes `data/plant_data.json` (needs the `isobutanol` extra). |
+| `data/plant_data.json` | Everything the twin shows: topology, per-scenario stream and unit results, fermentation trajectories, TEA, phase-equilibrium curves. Committed, so the twin rebuilds without the simulation stack. |
+| `data/kinetics_reference.json` | RoadRunner reference trajectories used by the JavaScript kinetics tests. |
+| `src/core/app.js` | Shared context: event bus, state, data access. |
+| `src/kinetics/` | JavaScript port of the *S. cerevisiae* fed-batch model and of the `V406` feeding and aeration logic. Pure functions, no DOM. |
+| `src/equipment/` | Procedural 3D equipment library (one builder per equipment kind). |
+| `src/scene/` | three.js scene: plot plan, piping, flow animation, picking, overlays, camera. |
+| `src/ui/` | Application shell, inspector, overlays legend, scenario comparison, economics, stream tables, tours and exercises players. |
+| `src/content/` | Educational content as data: unit explanations, guided tours, exercises, glossary. |
+| `src/lab/` | Fermentation lab (live kinetics) and distillation lab (McCabe–Thiele). |
+| `src/dev/` | Stand-alone harness entries used while developing one module. |
+| `tests/` | `node --test` suites (kinetics port against RoadRunner, data integrity, content integrity). |
+| `build.mjs`, `template.html` | Bundle everything into one HTML file with esbuild. |
+
+## Build and test
+
+```bash
+cd docs/_twin_src
+npm install            # three + esbuild (dev only; node_modules is gitignored)
+npm test               # node --test tests/
+npm run build          # -> ../source/_static/digital_twin.html
+```
+
+Regenerate the data (a few minutes per scenario; one simulating process at a
+time, see `docs/source/case_studies/isobutanol/running_analyses.rst`):
+
+```bash
+python docs/_twin_src/export_plant_data.py
+```
+
+## Conventions
+
+- **Units of length:** 1 scene unit = 1 m. Scene axes: +X east, +Y up, +Z south.
+- **Truth comes from the simulation.** Every number shown is read from
+  `plant_data.json` or computed live by the JavaScript kinetics from the same
+  parameters. Text never hard-codes a simulated number; it interpolates it
+  from the data.
+- **No network at run time**, no CDN, no web fonts. System font stacks only.
+- **No `alert`/`confirm`/`prompt`, no forced downloads** (they fail inside an
+  Artifact frame). Offer *Copy* for exports; a download link may be offered in
+  addition, wrapped in `try/catch`.
+- `localStorage` only for conveniences (theme, exercise progress), always in
+  `try/catch`; the page must work without it.
+- Both a light and a dark theme, switchable (`state.theme`), default `auto`.
+- Respect `prefers-reduced-motion` (`state.reducedMotion`): no camera
+  fly-throughs or looping animation; cut instead of tween.
+- Keyboard reachable: every control is a real `<button>`/`<input>` with a
+  visible focus state; `Esc` closes overlays.
+- Plain ES modules, no framework, no TypeScript. Dependencies: `three` only.
+
+---
+
+# Contracts
+
+The modules are developed independently. They meet only at the interfaces
+below; change an interface only together with this section.
+
+## 1. Data: `data/plant_data.json`
+
+Written by `export_plant_data.py`. All quantities are SI-based engineering
+units as named; `null` where a value does not exist. Non-finite numbers are
+never written (`NaN` becomes `null`).
+
+```jsonc
+{
+  "meta": {
+    "generated": "2026-12-04",
+    "versions": {"nskinetics": "...", "biosteam": "...", "thermosteam": "...", "biorefineries": "...", "hensmith": "..."},
+    "operating_hours": 7920,
+    "cepci": 797.9, "price_year": 2023,
+    "notes": ["..."]                       // caveats worth showing in an About dialog
+  },
+  "defaultScenario": "A",
+
+  "chemicals": [                           // every chemical that appears in any stream
+    {"id": "Ethanol", "name": "Ethanol", "formula": "C2H6O", "MW": 46.07,
+     "group": "product"}                   // group: water | sugar | product | solid | gas | nutrient | other
+  ],
+
+  "areas": [                               // process areas = BioSTEAM unit groups, in process order
+    {"id": "fermentation", "name": "Fermentation", "code": "400",
+     "description": "one sentence", "units": ["V406", "K330", "..."]}
+  ],
+
+  "units": [                               // static topology (scenario independent)
+    {"id": "V406",                         // unique key (duplicate BioSTEAM IDs are disambiguated, e.g. "MX6" / "MX6_2")
+     "label": "V406",                      // the BioSTEAM ID as shown to users
+     "cls": "FermentationSaccharomycesEthanolIsobutanol",   // Python class name
+     "line": "Fermentation",               // BioSTEAM `line`
+     "name": "Fed-batch fermentors",       // short human name
+     "area": "fermentation",
+     "kind": "fermentor",                  // equipment kind, see section 3
+     "ins": ["glucose_initial_feed", "s35", "glucose_spike_feed", "s84"],   // stream ids, null for an empty port
+     "outs": ["fermentation_vent", "fermentation_effluent"],
+     "facility": false}                    // true for utilities/facilities without process piping
+  ],
+
+  "streams": [                             // static
+    {"id": "fermentation_effluent", "source": "V406", "sink": "P406",   // unit ids or null
+     "role": "internal"}                   // feed | product | waste | internal | utility
+  ],
+
+  "scenarios": {
+    "A": {
+      "id": "A", "label": "A · wild-type ethanol, fed-batch", "description": "...",
+      "feeding": {"threshold_conc": 0, "target_conc": 0, "max_n_spikes": 0, "tau_max": 0, "...": 0},
+      "kinetics": {                        // everything the JS kinetics needs to reproduce V406
+        "parameters": {"k1": 0.0},         // every Antimony parameter value used
+        "initial": {"s_glu": 0.0},         // initial species amounts/concentrations
+        "aeration": {"...": 0},            // two-stage aeration settings
+        "notes": "..."
+      },
+      "streams": {
+        "fermentation_effluent": {
+          "F_mass": 0.0,                   // kg/h
+          "F_mol": 0.0,                    // kmol/h
+          "F_vol": 0.0,                    // m3/h
+          "T": 305.15, "P": 101325.0,      // K, Pa
+          "phase": "l",                    // l | g | s | mixed
+          "H": 0.0,                        // kJ/h (thermosteam reference state)
+          "price": 0.0,                    // $/kg, 0 if none
+          "cost": 0.0,                     // $/h (+ = purchase cost of a feed, revenue of a product)
+          "comp": {"Water": 0.0}           // kg/h by chemical; flows below 1e-6 kg/h omitted
+        }
+      },
+      "units": {
+        "V406": {
+          "active": true,                  // false: placeholder/bypassed in this scenario (zero flow, zero cost)
+          "design": {"Reactor volume": [3671.9, "m3"]},
+          "purchase_costs": {"Reactors": 0.0},     // $ by item
+          "purchase_cost": 0.0, "installed_cost": 0.0,   // $
+          "utility_cost": 0.0,             // $/h
+          "power": 0.0,                    // kW, + consumed, - produced
+          "heat_utilities": [{"agent": "cooling_water", "duty": -1.0e6, "flow": 0.0, "cost": 0.0}],  // kJ/h, kmol/h, $/h
+          "duty": 0.0,                     // net kJ/h (+ heating, - cooling)
+          "extra": {}                      // class-specific results: tau, N, titers, reflux ratio, stage count, ...
+        }
+      },
+      "fermentation": {                    // V406 trajectory of this scenario (kinetic model output)
+        "t": [0.0],                        // h
+        "series": {"glucose": [0.0]},      // g/L of water unless the key says otherwise; see "seriesMeta"
+        "seriesMeta": {"glucose": {"label": "Glucose", "units": "g/L"}},
+        "events": {"spikes": [9.1], "aeration_end": 12.1, "tau": 61.6},
+        "results": {"ethanol_titer": 0.0, "ethanol_yield": 0.0, "ethanol_productivity": 0.0,
+                    "isobutanol_titer": 0.0, "isobutanol_yield": 0.0, "isobutanol_productivity": 0.0,
+                    "n_spikes": 7, "tau": 61.6}
+      },
+      "tea": {
+        "IRR": 0.0, "MPSP": {"ethanol": 0.0, "isobutanol": null}, "MESP_per_GGE": 0.0,
+        "TCI": 0.0, "installed_equipment_cost": 0.0, "AOC": 0.0, "FOC": 0.0, "VOC": 0.0,
+        "material_cost": 0.0, "utility_cost": 0.0, "sales": 0.0, "NPV": 0.0,   // $ or $/y
+        "production": {"ethanol": 0.0, "isobutanol": 0.0, "DDGS": 0.0, "crude_oil": 0.0},  // kg/h
+        "prices": {"ethanol": 0.835, "isobutanol": 1.5, "corn": 0.0, "...": 0.0},          // $/kg
+        "by_area": [{"area": "fermentation", "installed_cost": 0.0, "heating_duty": 0.0,
+                     "cooling_duty": 0.0, "power": 0.0, "material_cost": 0.0}],
+        "cost_breakdown": [{"item": "Corn", "kind": "material", "cost_per_year": 0.0}],
+        "sensitivity": [                   // one-at-a-time TEA re-solves (no re-simulation)
+          {"parameter": "corn_price", "label": "Corn price", "units": "$/kg", "baseline": 0.0,
+           "values": [0.0], "MPSP_ethanol": [0.0], "IRR": [0.0]}
+        ]
+      }
+    }
+  },
+
+  "thermo": {                              // phase equilibrium from thermosteam, for the distillation lab
+    "ethanol_water": {"P": 101325, "x": [0.0], "y": [0.0], "T": [0.0]},     // mole fraction of the first-named species
+    "isobutanol_water": {"P": 101325, "x": [0.0], "y": [0.0], "T": [0.0],
+                         "lle": {"x_aqueous": 0.0, "x_organic": 0.0, "T": 0.0, "y_azeotrope": 0.0}}
+  },
+
+  "feeding_surface": null                  // optional precomputed plant response to the feeding strategy (see exporter)
+}
+```
+
+The exporter documents every additional key it writes in its module docstring.
+Keys not listed here are allowed; listed keys must be present.
+
+## 2. Shared context: `src/core/app.js`
+
+```js
+import ctx, { bus, state, setState, data, resolvedTheme } from '../core/app.js';
+```
+
+- `state` keys: `scenario`, `compareScenario`, `selection`, `hover`,
+  `overlay`, `flowAnimation`, `labels`, `theme`, `workspace`, `cutaway`,
+  `reducedMotion`. Change them only with `setState({...})`.
+- Events: `state:<key>` → `{value, previous}`; `state` → `{changed: [keys]}`.
+- `selection` / `hover`: `{type: 'unit' | 'stream' | 'area', id}` or `null`.
+- `overlay` values: `none`, `temperature`, `pressure`, `mass_flow`, `phase`,
+  `ethanol`, `isobutanol`, `water`, `glucose`, `installed_cost`, `heat_duty`,
+  `power`.
+- Other bus events (payloads are plain objects):
+  - `camera:focus` `{type: 'unit'|'stream'|'area'|'pose'|'home', id?, pose?, duration?}` — ask the scene to move the camera.
+  - `scene:highlight` `{units: [ids], streams: [ids]}` — emphasise a set (tours, exercises); empty arrays clear it.
+  - `fermentor:frame` `{t, tau, volumeFraction, glucose, ethanol, isobutanol, cells, aerated, spike}` — emitted by the fermentation lab while a batch plays; the scene animates `V406` from it. `null` payload ends playback.
+  - `ui:toast` `{message, kind?}`.
+- `data.unit(id)`, `data.stream(id)`, `data.area(id)`, `data.scenario(id?)`,
+  `data.unitState(unitId, scenarioId?)`, `data.streamState(streamId, scenarioId?)`,
+  plus `data.units`, `data.streams`, `data.areas`, `data.chemicals`,
+  `data.scenarioIds`, `data.meta`, `data.raw`.
+- `ctx.ui` and `ctx.scene` are attached by `main.js` after creation.
+
+## 3. Equipment library: `src/equipment/index.js`
+
+```js
+export const KINDS;                       // array of every kind string
+export function buildEquipment(unit, unitState, options) // -> THREE.Group
+```
+
+- `unit` is a record of `data.units`, `unitState` a record of
+  `data.unitState(...)` (may be `undefined`/inactive: build a sensible default
+  size). `options`: `{theme: 'light'|'dark', detail: 'high'|'low'}`.
+- The group is built around its own origin: footprint centred on X/Z, base at
+  Y = 0, in metres, sized from the design results where they exist (column
+  diameter and height, vessel volume, number of parallel reactors, heat
+  transfer area, …) and from flow otherwise, with a floor so small equipment
+  stays visible (pumps are drawn larger than life).
+- `group.userData` carries:
+  - `unitId`, `kind`
+  - `footprint: {w, d}` and `height` (m)
+  - `ports: {ins: [{position: Vector3, direction: Vector3}], outs: [...]}` in
+    group-local coordinates, one per entry of `unit.ins` / `unit.outs`, in
+    order; `direction` is the outward unit vector a pipe leaves along.
+  - `labelAnchor: Vector3` (where a floating label sits)
+  - `setCutaway(on)` — reveal internals (trays, impeller, tube bundle, packing, …) where the kind has any.
+  - `update(dt, t, flowing)` — optional per-frame animation (agitator, rotating drum, fan); must be cheap.
+  - `setFermentorFrame(frame)` — only on `fermentor`: liquid level, broth colour, bubbles, spike pulse.
+- Every mesh is pickable through its ancestor group; materials are created
+  through `src/equipment/materials.js` so the scene can recolour for overlays
+  (`mesh.userData.baseColor` is kept) and for themes.
+- Kinds (map from `unit.kind`): `grain_handling`, `silo`, `hammer_mill`,
+  `conveyor`, `hopper`, `tank`, `mix_tank`, `storage_tank`, `jet_cooker`,
+  `pump`, `compressor`, `valve`, `heat_exchanger`, `evaporator`, `fermentor`,
+  `scrubber`, `distillation_column`, `molecular_sieve`, `decanter`,
+  `centrifuge`, `drum_dryer`, `thermal_oxidizer`, `mixer`, `splitter`,
+  `anaerobic_reactor`, `membrane_bioreactor`, `filter`, `belt_thickener`,
+  `reverse_osmosis`, `boiler_turbogenerator`, `cooling_tower`, `chiller`,
+  `heat_exchanger_network`, `process_water_center`, `cip_package`,
+  `air_package`, `fire_water_tank`, `biogas_upgrading`, `generic`.
+
+## 4. Scene: `src/scene/index.js`
+
+```js
+export async function createScene(container, ctx) // -> scene API
+```
+
+The scene owns the renderer, camera, controls, plot plan, piping, labels and
+picking. It reacts to `state:*` and bus events by itself, and writes
+`selection`/`hover` through `setState`. API returned:
+
+```js
+{
+  focus({type, id}, {duration}),      // fly to a unit, stream or area
+  home({duration}),
+  getPose(), setPose(pose, {duration}),   // pose = {position: [x,y,z], target: [x,y,z]}
+  unitPosition(id),                    // world Vector3 of a unit's label anchor, or null
+  screenToUnit(x, y),                  // id under a client coordinate, or null
+  resize(), dispose(),
+  renderOnce(),                        // force a frame (used by tests)
+  stats()                              // {drawCalls, triangles, fps}
+}
+```
+
+For tests the scene also sets `window.__twinScene = api`.
+
+## 5. UI shell: `src/ui/index.js`
+
+```js
+export function createUI(root, ctx) // -> ui API
+```
+
+```js
+{
+  viewport,                            // the element the scene renders into
+  attachScene(scene), ready(),
+  registerWorkspace({id, title, icon?, order?, mount(el, ctx), onShow?(), onHide?()}),
+  openWorkspace(id),
+  toast(message, kind?),
+  openDialog({title, body: Node, wide?}) // -> {close()}
+}
+```
+
+- A *workspace* is a tab of the main side panel (Explore, Tours, Fermentation
+  lab, Distillation lab, Economics, Exercises, Glossary, About).
+  `mount` is called once, lazily, with an empty container element.
+- Shared chart helpers live in `src/ui/charts.js` (SVG line and bar charts
+  with labelled axes); labs may use them.
+- Design tokens (CSS custom properties, defined for both themes in
+  `src/ui/styles.css`); every module styles through them:
+  `--bg`, `--surface`, `--surface-2`, `--border`, `--text`, `--muted`,
+  `--accent`, `--accent-contrast`, `--good`, `--warn`, `--bad`,
+  `--font-ui`, `--font-mono`, `--radius`, `--shadow`, and the series palette
+  `--c-glucose`, `--c-ethanol`, `--c-isobutanol`, `--c-cells`, `--c-acetate`,
+  `--c-water`, `--c-oxygen`, `--c-solids`, `--c-gas`.
+- Class prefix per module to avoid collisions: `tw-` (shell), `lab-`
+  (fermentation lab), `dl-` (distillation lab).
+
+## 6. Content: `src/content/*.js`
+
+Plain data, no DOM. Text may contain `{{path}}` placeholders that the UI
+resolves against the active scenario (`{{unit.V406.design.Reactor volume}}`,
+`{{stream.ethanol.F_mass}}`, `{{tea.MPSP.ethanol}}`, optional format after a
+pipe: `{{... | 0.1f}}`).
+
+```js
+// units.js — keyed by equipment kind, with optional per-unit overrides
+export const KIND_INFO = { distillation_column: {title, what, how, principles: [..], equations: [{label, tex, plain}], lookFor: [..], courses: [..]} };
+export const UNIT_INFO = { V406: {role, notes: [..]} };
+// tours.js
+export const TOURS = [{id, title, summary, level, minutes, stops: [{title, focus: {type, id}, pose?, highlight?: {units, streams}, overlay?, scenario?, text, question?: {prompt, answer}}]}];
+// exercises.js
+export const EXERCISES = [{id, title, course, level, prompt, data: [{label, path}], answer: {path | compute(data, scenario), units, tolerance}, hints: [..], solution}];
+// glossary.js
+export const GLOSSARY = [{term, definition, see?: [..]}];
+```
+
+## 7. Kinetics: `src/kinetics/index.js`
+
+```js
+export function simulateBatch({parameters, initial, feeding, aeration, options}) // -> {t, series, events, results}
+```
+
+Pure and synchronous (a batch must integrate in well under a second), same
+output shape as `scenarios[id].fermentation`. Validated in
+`tests/kinetics.test.mjs` against RoadRunner.
+
+## 8. Labs: `src/lab/index.js`, `src/lab/distillation.js`
+
+```js
+export function registerFermentationLab(ctx)   // calls ctx.ui.registerWorkspace(...)
+export function registerDistillationLab(ctx)
+```

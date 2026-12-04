@@ -1,0 +1,16 @@
+{
+  "name": "nskinetics-isobutanol-digital-twin",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Source of the 3D digital twin of the NSKinetics isobutanol biorefinery (docs/source/_static/digital_twin.html).",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test tests/"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "three": "0.187.0"
+  }
+}

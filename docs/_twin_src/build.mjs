@@ -1,0 +1,61 @@
+// Build the digital twin into ONE self-contained HTML file.
+//
+//   node build.mjs                      -> ../source/_static/digital_twin.html
+//   node build.mjs --out some/file.html (any path)
+//   node build.mjs --entry src/dev/scene_dev.js --out /tmp/x.html   (dev harness)
+//   node build.mjs --no-minify          (readable bundle, for debugging)
+//
+// The bundle inlines three.js, every src/ module, the stylesheet(s) imported
+// from JS and data/*.json, so the page works from file://, from the docs
+// site and as a published Artifact (no network requests at run time).
+import { build } from 'esbuild';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const args = process.argv.slice(2);
+const opt = (name, fallback) => {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 ? args[i + 1] : fallback;
+};
+const entry = resolve(here, opt('entry', 'src/main.js'));
+const out = resolve(opt('out', resolve(here, '../source/_static/digital_twin.html')));
+const template = resolve(here, opt('template', 'template.html'));
+const minify = !args.includes('--no-minify');
+
+const result = await build({
+  entryPoints: [entry],
+  bundle: true,
+  format: 'iife',
+  target: ['es2020'],
+  minify,
+  legalComments: 'none',
+  write: false,
+  outdir: 'out',
+  loader: { '.json': 'json', '.css': 'css', '.svg': 'text', '.glsl': 'text', '.txt': 'text' },
+  define: { 'process.env.NODE_ENV': '"production"' },
+  logLevel: 'warning',
+});
+
+let js = '';
+let css = '';
+for (const f of result.outputFiles) {
+  if (f.path.endsWith('.css')) css += f.text;
+  else js += f.text;
+}
+// A literal "</script>" inside the bundle would end the inline script early.
+js = js.replace(/<\/script/gi, '<\\/script');
+css = css.replace(/<\/style/gi, '<\\/style');
+
+let html = await readFile(template, 'utf8');
+for (const key of ['__TWIN_CSS__', '__TWIN_JS__']) {
+  if (!html.includes(key)) throw new Error(`template is missing ${key}`);
+}
+// Function replacers: the bundle contains "$&"-like sequences.
+html = html.replace('__TWIN_CSS__', () => css).replace('__TWIN_JS__', () => js);
+
+await mkdir(dirname(out), { recursive: true });
+await writeFile(out, html, 'utf8');
+const kb = (n) => `${(n / 1024).toFixed(0)} kB`;
+console.log(`built ${out}  (js ${kb(js.length)}, css ${kb(css.length)}, total ${kb(html.length)})`);

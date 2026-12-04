@@ -118,3 +118,6 @@ CLAUDE.md
 docs/superpowers
 
 docs/reports
+
+# Digital twin authoring tools (docs/_twin_src): never commit node tooling.
+docs/_twin_src/node_modules/
