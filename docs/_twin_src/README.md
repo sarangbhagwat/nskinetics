@@ -536,7 +536,15 @@ export function registerDistillationLab(ctx)
   `scene:theme-applied {theme}` once pipes and equipment show the new theme,
   and `createScene` throws an Error with `code: 'NO_WEBGL'` before touching
   the container when WebGL is missing. Pipe-class colours and cues live in
-  `src/scene/theme.js` and reach the UI through `pipeLegend()`. A bypassed or
+  `src/scene/theme.js` and reach the UI through `pipeLegend()`. When a frame
+  costs so much that the flow animation could draw less often than every
+  0.5 s (or with reduced motion) the scene does not animate: dashes stand
+  still and arrowheads show the direction. `scene.flowStatus()` returns
+  `{on, animated, reason: null|'slow-renderer'|'reduced-motion', message}`
+  and the scene emits `scene:flow-status` with the same object when it
+  changes; the flow toggle and the legend follow it. The tank-farm bund holds
+  at least 110 % of the largest tank over all scenarios
+  (`tests/layout.test.mjs`). A bypassed or
   inactive unit is always ghosted. Every plot-plan slot holds the unit's
   largest envelope over all ten scenarios, so units keep their place when
   the scenario changes. Envelopes come from

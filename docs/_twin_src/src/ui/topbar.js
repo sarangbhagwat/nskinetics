@@ -216,6 +216,18 @@ export function createTopbar(el, ctx, ui) {
   });
   bus.on('state:compareScenario', render);
   for (const k of ['labels', 'flowAnimation', 'cutaway']) bus.on(`state:${k}`, syncToggles);
+  // The scene pauses the flow animation on a slow renderer (and with reduced
+  // motion) and shows static direction cues instead: the control says so.
+  bus.on('scene:flow-status', (st = {}) => {
+    const paused = !!(st.on && !st.animated && st.message);
+    for (const [b, key] of toggles) {
+      if (key !== 'flowAnimation') continue;
+      const label = paused ? st.message : 'Flow animation';
+      b.setAttribute('aria-label', label);
+      b.dataset.tip = paused ? `${st.message} (F)` : 'Flow animation (F)';
+      b.classList.toggle('is-paused', paused);
+    }
+  });
   render();
   return { render };
 }

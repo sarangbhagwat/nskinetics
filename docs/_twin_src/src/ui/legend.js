@@ -112,6 +112,8 @@ export function createLegend(host, ctx, ui) {
   // microtask after state:theme: redraw on its signal (and, without a scene,
   // on the next frame after the change)
   bus.on('scene:theme-applied', render);
+  // the cue text of the pipe legend changes when the scene pauses the animation
+  bus.on('scene:flow-status', render);
   bus.on('state:theme', () => { if (!ctx.scene) requestAnimationFrame(render); });
   bus.on('ui:layout', ({ left = 0, right = 0 } = {}) => {
     if (userSet) return;
