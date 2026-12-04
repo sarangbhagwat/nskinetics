@@ -35,6 +35,7 @@ export const THEMES = {
     },
     band: 0x0b1d2b,                  // rings of a utility pipe
     dash: 0xffffff, dashEmissive: 0.0, dashMix: 0.5,
+    arrow: 0x000000, arrowMix: 0.42,  // still arrowheads: the pipe colour, shaded towards this
     neutral: 0xa9b1b6,               // objects without a value under an overlay
     dim: 0xc3c9cb,                   // de-emphasised objects (scene:highlight)
     hover: 0x0a84d6, select: 0xff6a00, highlight: 0xf2b600, outlineEdge: 0x1b1206,
@@ -56,6 +57,7 @@ export const THEMES = {
     },
     band: 0x0a1a26,
     dash: 0xffffff, dashEmissive: 0.12, dashMix: 0.5,
+    arrow: 0xffffff, arrowMix: 0.5,
     neutral: 0x59636b,
     dim: 0x3a434a,
     hover: 0x62c4e6, select: 0xffa040, highlight: 0xffd84d, outlineEdge: 0x05080b,
@@ -73,16 +75,17 @@ export const THEMES = {
  * @param {'light'|'dark'} theme
  * @returns {Array<{key, label, color, cue, cueText, dashed, description}>}
  */
-export function pipeLegendFor(theme) {
+export function pipeLegendFor(theme, still = false) {
   const p = THEMES[theme === 'dark' ? 'dark' : 'light'].pipe;
   const hex = (n) => `#${n.toString(16).padStart(6, '0')}`;
+  const moving = still ? 'arrowheads pointing with the flow' : 'light dashes moving with the flow';
   const item = (key, label, cueText, description, cue = 'solid') => ({ key, label, color: hex(p[key]), cue, cueText, dashed: cue === 'thin-dashed', description: `${description} In 3D: ${cueText}.` });
   return [
-    item('liquid', 'Process liquid', 'round pipe, light dashes moving with the flow', 'Liquid process stream (mash, beer, stillage, condensate).'),
-    item('gas', 'Vapor / gas', 'round pipe, light dashes moving with the flow', 'Vapor or gas stream (column overheads, vents, air, biogas).'),
+    item('liquid', 'Process liquid', `round pipe, ${moving}`, 'Liquid process stream (mash, beer, stillage, condensate).'),
+    item('gas', 'Vapor / gas', `round pipe, ${moving}`, 'Vapor or gas stream (column overheads, vents, air, biogas).'),
     item('solid', 'Solids', 'square duct instead of a round pipe', 'Conveyed solids (corn, wet cake, DDGS): an enclosed conveyor.', 'thick'),
-    item('mixed', 'Mixed phases', 'round pipe, light dashes moving with the flow', 'Stream carrying more than one phase.'),
-    item('product', 'Product', 'round pipe, light dashes moving with the flow', 'Stream sold at the plant gate (ethanol, isobutanol, DDGS, corn oil).'),
+    item('mixed', 'Mixed phases', `round pipe, ${moving}`, 'Stream carrying more than one phase.'),
+    item('product', 'Product', `round pipe, ${moving}`, 'Stream sold at the plant gate (ethanol, isobutanol, DDGS, corn oil).'),
     item('utility', 'Utility', 'dark rings along the pipe', 'Utility stream of the flowsheet (steam, water, air, natural gas).', 'banded'),
     item('idle', 'No flow', 'thin, translucent, broken line; nothing moves', 'No flow in this scenario.', 'thin-dashed'),
   ];

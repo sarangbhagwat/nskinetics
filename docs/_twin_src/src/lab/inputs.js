@@ -35,10 +35,16 @@
 //     correct_saccharification_feed_flows: yeast.F_mass = yeast_loading *
 //     mash.F_mass) and the model's cell density is that yeast per litre of
 //     WATER in the charge, so a more dilute charge (less sugar and solids per
-//     litre of water) starts with fewer cells per litre. With this coupling
-//     the lab's batch is the flowsheet's batch at every feeding strategy of
-//     the plant's feeding surface (same titers and yields to 0.02 %, batch
-//     time to one output row); without it they drift apart by up to 4 %.
+//     litre of water) starts with fewer cells per litre. The dilution of
+//     the charge by the yeast stream grows with that dose (chargeGlucose).
+//     With this coupling the lab's batch is the flowsheet's batch at every
+//     feeding strategy of the plant's feeding surface (same titers and
+//     yields to 0.02 %, batch time to one output row); without it they
+//     drift apart by up to 4 %. One exception, which no coupling removes:
+//     a batch whose harvest time is not well defined (harvestConditioning
+//     of the kinetics: glucose levels off on a rounding boundary of the
+//     harvest rule), where the batch time of the flowsheet and of the lab
+//     can differ by tens of hours. The lab detects and labels those.
 //
 // LEVERS are the strain design variables of the package's own kinetic
 // optimisation (nskinetics/biorefineries/isobutanol/kinetic_optimization.py,
@@ -316,6 +322,7 @@ export function resolveInputs(scenario, edits = {}) {
 export function chargeGlucose(base, target, dose = 1) {
   const t0 = base?.feeding?.target_conc, s0 = base?.initial?.s_glu;
   if (!(t0 > 0) || !isNum(s0) || !(s0 > 0)) return target;
+  if (target === t0 && dose === 1) return s0;   // the plant's own batch, to the last bit
   const dilution = t0 / s0 - 1;                 // water the yeast stream adds, per unit of mash water
   return target / (1 + dilution * dose);
 }

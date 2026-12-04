@@ -149,7 +149,7 @@ export function createLab(el, ctx) {
   const resetAll = button('Reset all', { icon: 'reset', cls: 'lab-btn--small', title: 'Put every input back to the plant values', onclick: () => { S.edits = {}; S.beforeExperiment = null; invalidate(); } });
   const expandBtn = button('', { icon: 'expand', cls: 'lab-btn--icon lab-expand', 'aria-label': 'Open the lab in a large view', title: 'Large view', onclick: () => toggleExpand() });
   const presentBtn = button('Present', { cls: 'lab-btn--small lab-present-btn', pressed: S.present,
-    title: 'Present: hide the inputs and tiles, enlarge the chart and its text for a projector', onclick: () => setPresent(!S.present) });
+    title: 'Present: open the large view, hide the inputs and tiles, enlarge the chart and its text for a projector', onclick: () => setPresent(!S.present) });
   const kpis = h('div', { class: 'lab-kpis' });
   const statusPill = h('span', { class: 'lab-pill' });
   const bar = h('div', { class: 'lab-bar' },
@@ -330,7 +330,7 @@ export function createLab(el, ctx) {
     if (S.tab === 'plant') plantView.update();
     if (S.tab === 'experiments') experiments.update();
     const st = S.run?.stats ?? {};
-    modelNote.textContent = `Model: ${S.scenario.kinetics?.model?.name ?? 'fed-batch yeast kinetics'}, integrated in your browser (${fix(S.simMs, 0)} ms${isNum(st.kinetic_runs) ? `, ${st.kinetic_runs} integration${st.kinetic_runs === 1 ? '' : 's'}` : ''}). Your batch is computed here by a JavaScript port of the fermentor’s kinetic model, tested against RoadRunner, the solver the flowsheet uses. “Plant” (dashed) is the batch exported from the BioSTEAM flowsheet for this scenario. The Plant tab marks each number as exported, computed here, or estimated. Concentrations are per litre of water.`;
+    modelNote.textContent = `Model: ${S.scenario.kinetics?.model?.name ?? 'fed-batch yeast kinetics'}, integrated in your browser (${fix(S.simMs, 0)} ms${isNum(st.kinetic_runs) ? `, ${st.kinetic_runs} integration${st.kinetic_runs === 1 ? '' : 's'}` : ''}). Your batch is computed here by a JavaScript port of the fermentor’s kinetic model, tested against RoadRunner, the solver the flowsheet uses. “Plant” (dashed) is the batch exported from the BioSTEAM flowsheet for this scenario. The Plant tab marks each number as exported, computed here, or estimated. Concentrations are per litre of water. The batch time is read where glucose, rounded to whole g/L, stops falling (the flowsheet’s rule). For a batch that stalls with sugar left, or creeps to its end, that moment can hinge on the fifth digit of the charge, in the flowsheet as much as here: two almost equal feeding strategies can then differ by tens of hours of batch time, and with it in the number of fermentors and the capital cost. The lab says so where it finds it (“not well defined”) and gives a range.`;
     if (held?.isConnected) {
       const shift = held.getBoundingClientRect().top - heldTop;
       if (Math.abs(shift) >= 1) {
@@ -658,7 +658,7 @@ export function createLab(el, ctx) {
     root.classList.toggle('lab--present', S.present);
     root.classList.toggle('lab--pwide', S.present && w >= PRESENT_WIDE_AT);
     root.classList.toggle('lab--large', !!dialog);
-    expandBtn.hidden = !ctx.ui?.openDialog || (!dialog && window.innerWidth < 760);
+    expandBtn.hidden = !dialog && !canExpand();
     if (wide !== S.wide) {
       S.wide = wide;
       tabButtons.controls.hidden = wide;
@@ -697,11 +697,23 @@ export function createLab(el, ctx) {
     detailCharts.forEach((c, i) => c.setLayout({ height: Math.round((def?.panels[i]?.small ? 170 : 240) * L.grow), minFont: L.minFont, lineWidth: L.lineWidth }));
     if (S.tab === 'plant' && S.run) plantView.update();
   }
-  function setPresent(on, store = true) {
+  /** The shell can show the lab in its large view (a wide dialog) and the window has room for one. */
+  const canExpand = () => !!ctx.ui?.openDialog && window.innerWidth >= 760;
+  /**
+   * Present is a projector mode, so it takes the large view: a 360 px side panel has no room
+   * for an enlarged chart. Switching it on opens the large view, switching it off returns the
+   * lab to its panel, and leaving the large view ends Present (as in the distillation lab).
+   * Where there is no large view (no dialog in the shell, or a narrow window, where the panel
+   * already has the full width) Present stays in the panel.
+   */
+  function setPresent(on, { store = true, fromClose = false } = {}) {
     S.present = !!on;
     if (store) { try { localStorage.setItem(PRESENT_KEY, S.present ? '1' : '0'); } catch { /* storage unavailable: the choice lasts for this visit */ } }
     presentBtn.setAttribute('aria-pressed', String(S.present));
+    if (S.present && !dialog && shown && canExpand()) toggleExpand(true);
+    else if (!S.present && dialog && !fromClose) toggleExpand(false);
     applyWidth(root.getBoundingClientRect().width);
+    if (S.present && dialog && typeof requestAnimationFrame === 'function') requestAnimationFrame(() => presentBtn.focus());
   }
   const ro = typeof ResizeObserver === 'function' ? new ResizeObserver((entries) => applyWidth(entries[0].contentRect.width)) : null;
   ro?.observe(root);
@@ -721,7 +733,9 @@ export function createLab(el, ctx) {
         add(clear(expandBtn), icon('expand'));
         expandBtn.setAttribute('aria-label', 'Open the lab in a large view');
         mo?.disconnect();
-        applyWidth(root.getBoundingClientRect().width);
+        // the large view was closed (its close button, Esc, the backdrop): Present ends with it
+        if (S.present) setPresent(false, { fromClose: true });
+        else applyWidth(root.getBoundingClientRect().width);
       };
       dialog = ctx.ui.openDialog({ title: 'Fermentation lab', body: holder, wide: true, onClose: back }) ?? { close() {} };
       applyWidth(root.getBoundingClientRect().width);
@@ -733,7 +747,11 @@ export function createLab(el, ctx) {
     } else if (!open && dialog) {
       const d = dialog;
       d.close();
-      if (dialog === d) { dialog = null; el.insertBefore(root, placeholder); placeholder.hidden = true; applyWidth(root.getBoundingClientRect().width); }
+      if (dialog === d) {       // a shell that does not call onClose
+        dialog = null; el.insertBefore(root, placeholder); placeholder.hidden = true;
+        if (S.present) setPresent(false, { fromClose: true });
+        else applyWidth(root.getBoundingClientRect().width);
+      }
     }
   }
 
@@ -763,6 +781,8 @@ export function createLab(el, ctx) {
       if (p !== S.present) { S.present = p; presentBtn.setAttribute('aria-pressed', String(p)); }
       const id = ctx.state.scenario ?? data.raw.defaultScenario;
       if (!S.scenario || (data.scenario(id) && data.scenario(id) !== S.scenario)) { loadScenario(); dirty = true; }
+      // Present left on (in an earlier visit, or by the other lab): it goes with the large view
+      if (S.present && !dialog && canExpand()) toggleExpand(true);
       applyWidth(root.getBoundingClientRect().width);
       if (dirty || !S.run) simulate();
     },

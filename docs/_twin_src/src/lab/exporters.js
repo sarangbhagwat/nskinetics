@@ -10,6 +10,9 @@
 import { SERIES } from '../kinetics/index.js';
 import { plain } from './fmt.js';
 import { describeEdits } from './inputs.js';
+import { harvestReport } from './analysis.js';
+
+const HARVEST_REASON = 'the model harvests when glucose, rounded to whole g/L, stops falling; this batch levels off on a rounding boundary, so the fifth digit of the charge decides the harvest';
 
 const csvCell = (s) => (/[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
 
@@ -56,6 +59,11 @@ export function inputsJSON({ scenario, edits = {}, inputs, run }) {
     inputs,
     outcome: run ? { status: run.status, message: run.message || null, results: run.results } : null,
   };
+  // a batch time that is not well defined: say so next to the number, with the candidates
+  const hv = harvestReport(run);
+  if (hv?.ill) {
+    doc.outcome.batch_time = { well_defined: false, this_run_h: hv.tau, candidates_h: hv.candidates.map((c) => [c.from, c.to]), reason: HARVEST_REASON };
+  }
   return `${JSON.stringify(doc, null, 2)}\n`;
 }
 
@@ -68,5 +76,7 @@ export function runComments({ scenario, edits = {}, run }) {
     ? `changed: ${changed.map((e) => `${e.key} = ${e.to === null ? 'none' : plain(e.to)}`).join('; ')}`
     : 'inputs: as the plant ran it');
   if (run) out.push(`status: ${run.status}; tau = ${plain(run.results?.tau ?? NaN) || '?'} h; concentrations per litre of water`);
+  const hv = harvestReport(run);
+  if (hv?.ill) out.push(`tau is not well defined (${hv.text.replace(/–/g, ' to ')}): ${HARVEST_REASON}`);
   return out;
 }

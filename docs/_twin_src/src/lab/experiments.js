@@ -28,7 +28,7 @@
 import { fix, sig, pct } from './fmt.js';
 import { LEVER_BY_ID, leverPatch, keyOf } from './inputs.js';
 import { sugarLoading } from './plant.js';
-import { peak, trough, regulationAt } from './analysis.js';
+import { peak, trough, regulationAt, harvestReport } from './analysis.js';
 import { harvestTime, valueAt } from './playback.js';
 
 const P = (id) => keyOf('parameters', id);
@@ -59,6 +59,29 @@ export function limitingProduct(run) {
   const inh = regulationAt(run, harvestTime(run))?.r1?.inhibition;
   if (!inh) return mainProduct(run);
   return (inh.isobutanol ?? 0) > (inh.ethanol ?? 0) ? 'isobutanol' : 'ethanol';
+}
+
+/**
+ * One sentence for every run of an experiment whose batch time is not well
+ * defined (harvestReport): the comparison of batch times and productivities
+ * then rests on a harvest that the fifth digit of the charge decides.
+ *
+ * @param {object} labels  {ref, test, also} column names of the experiment
+ * @param {object} runs    {ref, test, also} the runs (missing ones are skipped)
+ * @returns {string[]}
+ */
+export function harvestCaveats(labels, runs) {
+  const out = [];
+  for (const key of ['ref', 'test', 'also']) {
+    const hv = runs?.[key] ? harvestReport(runs[key]) : null;
+    if (!hv?.ill) continue;
+    const sum = (r) => (r.ethanol_titer ?? 0) + (r.isobutanol_titer ?? 0);
+    const steady = Math.abs(sum(hv.high) - sum(hv.low)) <= 0.02 * Math.max(sum(hv.high), sum(hv.low));
+    out.push(`The batch time of “${labels?.[key] ?? key}” is not well defined: ${hv.text} (this run gives ${fix(hv.tau, 1)} h). `
+      + 'The model harvests when glucose, rounded to whole g/L, stops falling, and here glucose levels off right on a rounding boundary, so a change in the fifth digit of the charge moves the harvest. '
+      + `Read the batch times and productivities of this comparison with that in mind${steady ? '; titers and yields hardly differ between these harvests' : ''}.`);
+  }
+  return out;
 }
 
 /** Comparison rows shown under every experiment: [{label, units, decimals, ref, test}]. */
@@ -419,8 +442,11 @@ export const EXPERIMENTS = [
         out.push(`Early on the cells multiply exponentially, at up to μ = ${fix(mu, 2)} 1/h in this run. Ten times more cells save the time the culture needs for one ten-fold increase: ln(10)/μ ≈ ${fix(Math.log(10) / mu, 1)} h at that rate, more where growth is slower.`
           + (airMoved > 0.05 ? ` You can see it in the aeration: the air went off at ${fix(b.aeration_end, 1)} h instead of ${fix(a.aeration_end, 1)} h.` : ''));
       }
+      // "ran longer" is only said of batch times that are well defined
+      const shaky = harvestReport(ref)?.ill || harvestReport(test)?.ill;
       out.push((b.tau > a.tau
-        ? `After that head start nothing more is gained; here the rest of the batch even ran ${fix(b.tau - a.tau + Math.max(0, airMoved), 1)} h longer. `
+        ? (shaky ? 'After that head start nothing more is gained. '
+          : `After that head start nothing more is gained; here the rest of the batch even ran ${fix(b.tau - a.tau + Math.max(0, airMoved), 1)} h longer. `)
         : 'The long part of the batch is the product-inhibited tail, and the inoculum does not change it. ')
         + `The titer is unchanged (${productText(ref)} → ${productText(test)}). Nobody sets the batch time: it is read off the simulation as the moment glucose bottoms out, and the plant sizes its fermentors from it (see “Plant”).`);
       return out;

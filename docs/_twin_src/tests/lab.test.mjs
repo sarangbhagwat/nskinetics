@@ -14,25 +14,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { data } from '../src/core/app.js';
-import { simulateBatch, inputsFromScenario, PARAMETERS, SERIES, MIN_SPIKE_THRESHOLD, DEFAULT_PARAMETERS } from '../src/kinetics/index.js';
+import { simulateBatch, inputsFromScenario, PARAMETERS, SERIES, MIN_SPIKE_THRESHOLD, DEFAULT_PARAMETERS, harvestConditioning } from '../src/kinetics/index.js';
 import { loadReference } from './reference_io.mjs';
 import { rangeCases, auditCases, presetCases, outsideRanges } from './make_range_audit_cases.mjs';
 import {
   baselineInputs, baseValue, buildControls, controlByKey, setEdit, applyPatch, carryEdits, resolveInputs,
   describeEdits, editKinds, toSlider, fromSlider, rangeFor, decimalsOf, LEVERS, LEVER_BY_ID, leverControl,
-  leverState, leverPatch, leverReset, strainGroups, SECTIONS, inoculumDilution, MASH_STREAM_ID,
+  leverState, leverPatch, leverReset, strainGroups, SECTIONS, inoculumDilution, MASH_STREAM_ID, chargeGlucose,
 } from '../src/lab/inputs.js';
 import {
   sizeBattery, exportedBattery, estimateBattery, sugarLoading, glucoseThroughput, surfaceLookup, capColumn,
   surfaceFields, nodeValues, discreteDifferences, responseRows, verdict, relativeSpread, WITHIN_REPEATABILITY, BATCH_METRICS,
-  plantResponse, surfaceOf, pointOk, SURFACE_METRICS, metricRange,
+  plantResponse, surfaceOf, pointOk, SURFACE_METRICS, metricRange, nodeBattery, REPEATABILITY_MARGIN,
 } from '../src/lab/plant.js';
 import { frameAt, frames, createClock, valueAt, sampleAt, harvestTime, locate } from '../src/lab/playback.js';
 import {
   THEORY, statusReport, cumulativeFluxes, fluxesAt, peakFlux, regulationAt, productRows, FLUX_REACTIONS,
+  harvestReport, harvestExplanation, resultsAtRow,
 } from '../src/lab/analysis.js';
 import { trajectoryCSV, inputsJSON, runComments, csvColumns } from '../src/lab/exporters.js';
-import { EXPERIMENTS, EXPERIMENT_BY_ID, allowedStatuses, comparison } from '../src/lab/experiments.js';
+import { EXPERIMENTS, EXPERIMENT_BY_ID, allowedStatuses, comparison, harvestCaveats } from '../src/lab/experiments.js';
 import { fix, sig, delta, pct, plain, parseNumber, DASH } from '../src/lab/fmt.js';
 import { sci } from '../src/ui/format.js';
 import { PATHWAY, pathwayGeometry } from '../src/lab/pathway_data.js';
@@ -175,7 +176,11 @@ test('resolveInputs: no edits reproduce the plant batch; threshold and charge fo
   const offset = base.feeding.target_conc - base.feeding.threshold_conc;
   const r = resolveInputs(A, { 'feeding.target_conc': base.feeding.target_conc + 40 });
   close(r.inputs.feeding.threshold_conc, base.feeding.target_conc + 40 - offset);
-  close(r.inputs.initial.s_glu / r.inputs.feeding.target_conc, base.initial.s_glu / base.feeding.target_conc);
+  // the charge: the target diluted by the yeast stream, whose share follows the yeast dose
+  const dose = inoculumDilution(A, base.feeding.target_conc + 40);
+  close(r.inputs.initial.s_glu, chargeGlucose(base, base.feeding.target_conc + 40, dose), 1e-12);
+  close(r.inputs.initial.s_glu, (base.feeding.target_conc + 40) / (1 + (base.feeding.target_conc / base.initial.s_glu - 1) * dose), 1e-12);
+  assert.ok(r.inputs.initial.s_glu < base.feeding.target_conc + 40);
   assert.equal(r.values['initial.s_glu'], r.inputs.initial.s_glu);
   // an edited threshold is kept, but never at or above the target
   const t = resolveInputs(A, { 'feeding.threshold_conc': base.feeding.target_conc + 10 });
@@ -465,6 +470,218 @@ test('battery sizing reproduces the exported V406 design of every scenario', () 
   close(s1.working_volume * s1.N, s1.total_working_volume);
 });
 
+// ------------------------------------------- a batch time that is not well defined
+// Full flowsheet runs of scenario A as a plain batch (spike cap 0), made by the
+// simulation-fidelity review (its r2_pts2_A.json, r2_pts3_A.json): glucose target, glucose of
+// the charge in the flowsheet (g/L), its batch time (h), its fermentors and their size (m³).
+const PLAIN_A = [
+  [350, 349.96062813362903, 107.62762762762763, 6, 3370.6526906410845],
+  [345, 344.96060429423625, 108.10810810810811, 6, 3430.7237627521],
+  [342, 341.9612273799371, 109.30930930930931, 6, 3496.006772813355],
+  [340.3, 340.26156314406137, 66.66666666666667, 4, 3629.8494280401246],
+  [340, 339.961619721793, 110.3903903903904, 6, 3548.914746936073],
+  [338, 337.9619962807279, 111.47147147147147, 6, 3602.4198335137708],
+  [337, 336.9621792494725, 112.1921921921922, 6, 3635.085676553441],
+  [336, 335.9623590105506, 112.91291291291292, 6, 3667.9362065423284],
+  [335, 334.96253577050766, 113.75375375375376, 6, 3704.7847967610237],
+  [333, 332.9628810778896, 115.7957957957958, 7, 3158.8419327633883],
+  [325, 324.9642802386097, 63.42342342342342, 4, 3611.467596106682],
+  [320, 319.9649928865335, 63.54354354354354, 4, 3670.633216791952],
+  [310, 309.9663201162391, 63.54354354354354, 4, 3780.9439946900766],
+  [270, 269.97144901785606, 64.62462462462463, 5, 3280.4369973744997],
+];
+const plainA = (target) => {
+  const r = resolveInputs(sc('A'), applyPatch(sc('A'), {}, { 'feeding.target_conc': target, 'feeding.max_n_spikes': 0 }));
+  return { ...r, run: simulateBatch(r.inputs) };
+};
+
+test('the charge of a changed batch is the flowsheet\'s charge to 0.001 g/L', (t) => {
+  const base = baselineInputs(sc('A'));
+  let worst = 0, worstFixed = 0;
+  for (const [target, charge] of PLAIN_A) {
+    const lab = plainA(target).inputs.initial.s_glu;
+    worst = Math.max(worst, Math.abs(lab - charge));
+    assert.ok(Math.abs(lab - charge) < 1e-3, `target ${target}: charge ${lab} g/L here, ${charge} g/L in the flowsheet`);
+    // a fixed dilution (the charge as a constant fraction of the target) is several times further off
+    worstFixed = Math.max(worstFixed, Math.abs(target * base.initial.s_glu / base.feeding.target_conc - charge));
+  }
+  assert.ok(worstFixed > 4 * worst, `${worstFixed} against ${worst}`);
+  t.diagnostic(`${PLAIN_A.length} flowsheet charges: worst difference ${worst.toExponential(2)} g/L (${worstFixed.toExponential(2)} g/L with a fixed dilution)`);
+  // no mash stream to read the yeast dose from: the plant's own dilution
+  close(chargeGlucose(base, 300), 300 * base.initial.s_glu / base.feeding.target_conc, 1e-12);
+  assert.equal(chargeGlucose(base, base.feeding.target_conc), base.initial.s_glu, 'the plant batch, to the last bit');
+  assert.equal(chargeGlucose({}, 300), 300);
+});
+
+test('batch time: a stalled batch that levels off on a rounding boundary is reported as not well defined', (t) => {
+  const step = 120 / 999;                      // one output row of scenario A, h
+  const seen = [];
+  // (a) scenario A as a plain batch at whole-number targets: about 250.5 g/L is consumed, so the
+  // residual sits at x.50 g/L and the harvest rule (glucose rounded to whole g/L) has two answers
+  for (const target of [335, 340, 345, 350]) {
+    const { run, values } = plainA(target);
+    assert.equal(run.status, 'ok');
+    assert.ok(run.results.glucose_residual > 50, 'sugar is left');
+    const hv = harvestReport(run);
+    assert.equal(hv.ill, true, `target ${target}: the batch time is not well defined`);
+    assert.equal(hv.candidates.length, 2, `target ${target}: ${hv.text}`);
+    assert.ok(Math.abs(hv.level - hv.boundary) < 0.01, `levels off at ${hv.level}, boundary ${hv.boundary}`);
+    assert.ok(hv.low.tau < 70 && hv.high.tau > 100 && hv.span > 30, `${hv.low.tau} to ${hv.high.tau} h`);
+    assert.equal(hv.tau, run.results.tau);
+    assert.ok(hv.candidates.some((c) => c.own.tau === run.results.tau), 'one candidate holds this run\'s harvest');
+    // the flowsheet's own harvest is one of the candidates the lab shows
+    const flowsheet = PLAIN_A.find((p) => p[0] === target)[2];
+    assert.ok(hv.candidates.some((c) => flowsheet >= c.from - step && flowsheet <= c.to + step), `target ${target}: flowsheet ${flowsheet} h is not among ${hv.text}`);
+    // productivity = titer / batch time: a range; titer and yield hardly move (the batch has stalled)
+    const p = hv.range('ethanol_productivity');
+    assert.ok(p[1] / p[0] > 1.5, `productivity ${p}`);
+    close(p[1], hv.low.ethanol_titer / hv.low.tau, 1e-12);
+    const titer = hv.range('ethanol_titer');
+    assert.ok(titer[1] - titer[0] < 0.5, `titer ${titer}`);
+    assert.deepEqual(hv.range('tau'), [hv.low.tau, hv.high.tau]);
+    // what the page says
+    const text = harvestExplanation(hv);
+    assert.match(text, /^The batch time is not well defined: [\d.]+ h or \d+–\d+ h\. /);
+    assert.match(text, /rounded to whole g\/L, stops falling/);
+    assert.match(text, /rounding boundary \(\d+\.5 g\/L\)/);
+    assert.match(text, /fifth digit of the charge/);
+    assert.ok(text.includes(`This run gives ${run.results.tau.toFixed(1)} h`));
+    const rep = statusReport(run, values);
+    assert.equal(rep.label, 'Sugar left at harvest');
+    assert.equal(rep.harvest, text);
+    // the exports say it too
+    const comments = runComments({ scenario: sc('A'), edits: { 'feeding.target_conc': target }, run });
+    assert.ok(comments.some((c) => /^tau is not well defined \(/.test(c)), comments.join('\n'));
+    const doc = JSON.parse(inputsJSON({ scenario: sc('A'), edits: {}, inputs: run.inputs, run }));
+    assert.equal(doc.outcome.batch_time.well_defined, false);
+    assert.equal(doc.outcome.batch_time.candidates_h.length, 2);
+    // the battery estimate at the two ends: different numbers of fermentors, the flowsheet's in between
+    const exported = exportedBattery(data.unitState('V406', 'A'));
+    const glucose = glucoseThroughput(sc('A'), data.unit('V406'));
+    const size = (results) => estimateBattery({ exported, baseResults: baseRun('A').results, results, glucose });
+    const lo = size(hv.low), hi = size(hv.high), N = PLAIN_A.find((p) => p[0] === target)[3];
+    assert.ok(lo.N < hi.N && N >= lo.N && N <= hi.N, `target ${target}: ${lo.N} to ${hi.N} fermentors estimated, ${N} in the flowsheet`);
+    seen.push(`${target}: ${hv.text} (flowsheet ${flowsheet.toFixed(1)} h, ${N} fermentors; estimate ${lo.N} to ${hi.N})`);
+  }
+  t.diagnostic(seen.join('; '));
+  // (b) every flowsheet run of the review: where the lab calls the batch time well defined it is
+  // the flowsheet's, to one output row; where it does not, the flowsheet's is among its candidates
+  let ill = 0;
+  for (const [target, , tau] of PLAIN_A) {
+    const { run } = plainA(target);
+    const hv = harvestReport(run);
+    if (hv.ill) {
+      ill += 1;
+      assert.ok(hv.candidates.some((c) => tau >= c.from - step && tau <= c.to + step), `target ${target}: flowsheet ${tau} h, lab ${hv.text}`);
+    } else assert.ok(Math.abs(run.results.tau - tau) <= step + 0.01, `target ${target}: ${run.results.tau} h here, ${tau} h in the flowsheet`);
+  }
+  assert.ok(ill >= 8 && ill < PLAIN_A.length, `${ill} of ${PLAIN_A.length} not well defined`);
+  // (c) controls. A target off the whole numbers: the residual is off the boundary, one harvest
+  const off = plainA(340.3);
+  const hvOff = harvestReport(off.run);
+  assert.equal(hvOff.ill, false);
+  assert.ok(off.run.results.glucose_residual > 50 && Math.abs(hvOff.level - hvOff.boundary) > 0.005);
+  assert.equal(harvestExplanation(hvOff), '');
+  assert.ok(!statusReport(off.run, off.values).harvest);
+  assert.ok(!runComments({ scenario: sc('A'), edits: {}, run: off.run }).some((c) => /not well defined/.test(c)));
+  assert.equal(JSON.parse(inputsJSON({ scenario: sc('A'), edits: {}, inputs: off.run.inputs, run: off.run })).outcome.batch_time, undefined);
+  // the flagship stalls too at a high target, but sharply: its batch time is well defined
+  const F = 'opt_PI_TRY_informed';
+  for (const [target, cap] of [[300, 0], [300, 2], [400, 0]]) {
+    const run = runWith(F, applyPatch(sc(F), {}, { 'feeding.target_conc': target, 'feeding.max_n_spikes': cap }));
+    assert.ok(run.results.glucose_residual > 50, `${F} (${target}, ${cap}) stalls`);
+    const hv = harvestReport(run);
+    assert.equal(hv.ill, false, `${F} (${target}, ${cap}): ${hv.text}`);
+    assert.ok(hv.span < 0.05 * run.results.tau);
+  }
+  // the plant's own batch of every scenario is well defined, and not reported otherwise
+  for (const id of ids) {
+    const hv = harvestReport(baseRun(id));
+    assert.equal(hv.ill, false, `${id}: ${hv.text}`);
+    assert.ok(!statusReport(baseRun(id), resolveInputs(sc(id), {}).values).harvest, id);
+    // the results at the harvest row, recomputed from the series, are the run's results
+    const again = resultsAtRow(baseRun(id), baseRun(id).results.tau_index);
+    for (const [k, v] of Object.entries(again)) close(v, baseRun(id).results[k], 1e-9, `${id} ${k}`);
+  }
+  // no harvest, no report
+  assert.equal(harvestReport(null), null);
+  assert.equal(harvestReport({ status: 'invalid_input' }), null);
+  assert.equal(harvestConditioning({}), null);
+});
+
+test('simulated plants: the lab\'s batch time is the node\'s unless it is not well defined; the fermentors shown are the node\'s', (t) => {
+  const surfaces = raw.feeding_surface ?? {};
+  const flagged = {}, countOff = {};
+  let nodes = 0;
+  for (const [id, surface] of Object.entries(surfaces)) {
+    const exported = exportedBattery(data.unitState('V406', id));
+    const glucose = glucoseThroughput(sc(id), data.unit('V406'));
+    const T = surface.axes.target_conc, C = surface.axes.max_n_spikes;
+    flagged[id] = []; countOff[id] = [];
+    let worstTau = 0, worstFlowDone = 0, worstFlowLeft = 0;
+    T.forEach((target, i) => C.forEach((cap, j) => {
+      if (!pointOk(surface, i, j)) return;
+      nodes += 1;
+      const v = nodeValues(surface, i, j), where = `${id} (${target}, ${cap})`;
+      const run = runWith(id, applyPatch(sc(id), {}, { 'feeding.target_conc': target, 'feeding.max_n_spikes': cap }));
+      const step = run.t[1] - run.t[0];
+      assert.equal(run.results.n_spikes, v.n_spikes, `${where}: spikes fired`);
+      const hv = harvestReport(run);
+      if (hv.ill) {
+        // flagged on the page ("not well defined"): the node's batch time is one of the candidates
+        flagged[id].push(`${target},${cap}`);
+        assert.ok(hv.candidates.some((c) => v.tau >= c.from - step && v.tau <= c.to + step), `${where}: node ${v.tau} h, lab ${hv.text}`);
+      } else {
+        worstTau = Math.max(worstTau, Math.abs(run.results.tau - v.tau));
+        assert.ok(Math.abs(run.results.tau - v.tau) <= step + 0.01, `${where}: batch time ${run.results.tau} h here, ${v.tau} h in the flowsheet`);
+      }
+      // what the Plant tab prints at a node: the node's fermentors, size and batch time, and the
+      // broth flow the sizing rule gives back from them
+      const sim = nodeBattery(exported, v);
+      assert.deepEqual([sim.N, sim.reactor_volume, sim.tau], [v.number_of_reactors, v.reactor_volume, v.tau]);
+      const forward = sizeBattery({ ...exported, F_vol: sim.F_vol, tau: sim.tau });
+      assert.equal(forward.N, sim.N, `${where}: BioSTEAM's sizing rule returns the node's count from the recovered flow`);
+      close(forward.reactor_volume, sim.reactor_volume, 1e-9, where);
+      close(sim.batch_time, sim.tau + exported.tau_0 + sim.loading_time, 1e-12);
+      // the lab's estimate, which is NOT shown at a node: its count is one off at a few
+      const est = estimateBattery({ exported, baseResults: baseRun(id).results, results: run.results, glucose });
+      if (est.N !== sim.N) { countOff[id].push(`${target},${cap}`); assert.equal(Math.abs(est.N - sim.N), 1, where); }
+      if (!hv.ill) {
+        const off = Math.abs(est.F_vol / sim.F_vol - 1);
+        if (run.results.glucose_residual < 1) worstFlowDone = Math.max(worstFlowDone, off); else worstFlowLeft = Math.max(worstFlowLeft, off);
+      }
+    }));
+    // the claims of the estimate's note in the Plant tab
+    assert.ok(worstFlowDone < 0.01, `${id}: broth flow ${worstFlowDone} off where the sugar is used up`);
+    assert.ok(worstFlowLeft < 0.08, `${id}: broth flow ${worstFlowLeft} off where sugar is left`);
+    t.diagnostic(`${id}: batch time within ${worstTau.toFixed(3)} h of the node at every well-defined node; not well defined at ${flagged[id].length} (${flagged[id].join('; ')}); `
+      + `estimated fermentor count one off at ${countOff[id].length} (${countOff[id].join('; ')}); broth flow within ${(100 * worstFlowDone).toFixed(2)} % (sugar used up), ${(100 * worstFlowLeft).toFixed(1)} % (sugar left)`);
+  }
+  if (surfaces.A && surfaces.opt_PI_TRY_informed && nodes === 465) {
+    // the shipped grid: three stalled plain batches of A are flagged, none of the flagship
+    assert.deepEqual(flagged, { A: ['330,0', '360,0', '400,0'], opt_PI_TRY_informed: [] });
+    assert.equal(countOff.A.length + countOff.opt_PI_TRY_informed.length, 10);
+    assert.ok(countOff.opt_PI_TRY_informed.includes('260,1'));
+  }
+  // the reviewer's plain batch at 350 g/L: 6 fermentors of 3,370.65 m³ at 107.63 h
+  const exported = exportedBattery(data.unitState('V406', 'A'));
+  const sim = nodeBattery(exported, { number_of_reactors: 6, reactor_volume: 3370.6526906410845, tau: 107.62762762762763 });
+  close(sim.F_vol, 3370.6526906410845 * exported.V_wf * 5 / (107.62762762762763 + exported.tau_0), 1e-12);
+  close(sim.loading_time, (107.62762762762763 + exported.tau_0) / 5, 1e-12);
+  // the plant's own node gives the exported design back
+  for (const [id, surface] of Object.entries(surfaces)) {
+    const e = exportedBattery(data.unitState('V406', id));
+    const own = nodeBattery(e, surface.baseline_point.metrics);
+    if (!own) continue;
+    assert.equal(own.N, e.N);
+    close(own.F_vol, e.F_vol, 2e-3, `${id}: flow recovered from the plant's own node`);
+    close(own.loading_time, e.loading_time, 2e-3);
+  }
+  assert.equal(nodeBattery(exported, {}), null);
+  assert.equal(nodeBattery(exported, { number_of_reactors: 1, reactor_volume: 3000, tau: 60 }), null);
+  assert.equal(nodeBattery(null, { number_of_reactors: 5, reactor_volume: 3000, tau: 60 }), null);
+});
+
 // A small hand-made surface with the features of the real ones: the batch absorbs fewer spikes
 // at high targets (so the cap stops binding), and a cost that steps with the spikes fired.
 function toySurface() {
@@ -601,7 +818,7 @@ test('feeding surface: every node of every shipped surface is returned exactly; 
         const v = verdict(row.metric, value, plant, spread);
         assert.deepEqual([row.nodes[0].delta, row.nodes[0].verdict, row.nodes[0].within], v ? [v.delta, v.verdict, v.within] : [null, null, null]);
         if (!v) continue;
-        const inNoise = Math.abs(value - plant) <= spread * Math.max(Math.abs(value), Math.abs(plant));
+        const inNoise = Math.abs(value - plant) <= REPEATABILITY_MARGIN * spread * Math.max(Math.abs(value), Math.abs(plant));
         if (v.verdict) {
           verdicts += 1;
           assert.ok(!inNoise, `${id} ${row.metric.id} (${t}, ${c}): ${v.verdict} for a difference inside the repeatability`);
@@ -667,7 +884,13 @@ test('feeding surface: every node of every shipped surface is returned exactly; 
   assert.equal(verdict(m, 0.4900, 0.4895, 0).verdict, 'worse');
   assert.deepEqual([verdict(m, 0.4900, 0.4895, 1.07e-3).verdict, verdict(m, 0.4900, 0.4895, 1.07e-3).within], [null, 'repeatability']);
   assert.equal(verdict(m, 0.4895, 0.4900, 1.07e-3).within, 'repeatability', 'in either direction');
-  assert.equal(verdict(m, 0.4910, 0.4895, 1.07e-3).verdict, 'worse', 'just outside the noise');
+  // the margin: the stated spread is the largest seen in the repeats that were made, and one more
+  // run can fall a little outside it, so a response starts at twice the spread
+  assert.equal(REPEATABILITY_MARGIN, 2);
+  assert.equal(verdict(m, 0.4895 + 1.5 * 1.07e-3 * 0.49, 0.4895, 1.07e-3).within, 'repeatability', '1.5 times the spread: still noise');
+  assert.equal(verdict(m, 0.4895 + 1.9 * 1.07e-3 * 0.49, 0.4895, 1.07e-3).within, 'repeatability');
+  assert.equal(verdict(m, 0.4895 + 2.2 * 1.07e-3 * 0.49, 0.4895, 1.07e-3).verdict, 'worse', 'just outside twice the spread');
+  assert.equal(verdict(m, 0.4910, 0.4895, 1.07e-3).verdict, 'worse', 'outside the noise');
   // a spread the data does not state is no floor
   assert.equal(relativeSpread({}, 'MPSP_ethanol'), 0);
   assert.equal(relativeSpread({ repeatability: { relative_spread: { MPSP_ethanol: 'x' } } }, 'MPSP_ethanol'), 0);
@@ -684,20 +907,31 @@ const LIVE_POINTS = {
     { shown: 'node', target: 226, cap: 16, fired: 5, MPSP_ethanol: 0.857174, IRR: 0.130319, TCI: 136875000, AOC: 115564000, ethanol_production: 18637.6 },
     { shown: 'node', target: 245, cap: 0, fired: 0, MPSP_ethanol: 0.895079, IRR: 0.0975124, TCI: 145820000, AOC: 119177000, ethanol_production: 18634.0 },
     { shown: 'node', target: 190, cap: 8, fired: 8, MPSP_ethanol: 0.878418, IRR: 0.111768, TCI: 140387000, AOC: 117047000, ethanol_production: 18487.3 },
+    // round 2 of the review (r2_exp_A.json): the one live node check outside the stated spread
+    // (TCI 7.2e-5 off against a stated 6.5e-5), which is why the verdicts use twice the spread
+    { shown: 'node', target: 240, cap: 2, fired: 2, MPSP_ethanol: 0.890973, IRR: 0.101239, TCI: 145436000, AOC: 118766000, ethanol_production: 18650.7 },
+    // between two simulated plants (r2_pts_A.json). `outside`: the live value is NOT between the
+    // two plants, which is why the page says "usually", not "always"
+    { shown: 'bracket', target: 247.5, cap: 5, fired: 1, outside: ['TCI'], MPSP_ethanol: 0.900192, IRR: 0.0937151, TCI: 147536000, AOC: 119042000, ethanol_production: 18506.3 },
+    { shown: 'bracket', target: 233, cap: 0, fired: 0, MPSP_ethanol: 0.856782, IRR: 0.130396, TCI: 134337000, AOC: 115529000, ethanol_production: 18550.5 },
   ],
   opt_PI_TRY_informed: [
     { shown: 'node', target: 200, cap: 1, fired: 1, MPSP_ethanol: 0.488957, MPSP_isobutanol: 1.13761, IRR: 0.269735, TCI: 132069000, AOC: 115131000, ethanol_production: 8065.88, isobutanol_production: 7316.35 },
     { shown: 'node', target: 187, cap: 3, fired: 2, MPSP_ethanol: 0.49896, MPSP_isobutanol: 1.13526, IRR: 0.269392, TCI: 133636000, AOC: 115520000, ethanol_production: 8378.30, isobutanol_production: 7332.56 },
     { shown: 'node', target: 175, cap: 8, fired: 4, MPSP_ethanol: 0.553948, MPSP_isobutanol: 1.17763, IRR: 0.251752, TCI: 134284000, AOC: 115412000, ethanol_production: 8465.62, isobutanol_production: 7010.46 },
     { shown: 'bracket', target: 210, cap: 0, fired: 0, MPSP_ethanol: 0.502522, MPSP_isobutanol: 1.1512, IRR: 0.26502, TCI: 129430000, AOC: 114575000, ethanol_production: 7875.87, isobutanol_production: 7131.17 },
+    // round 2 (r2_pts_TRY.json): capital cost outside the two plants; the largest error of the straight line
+    { shown: 'bracket', target: 216, cap: 2, fired: 1, outside: ['TCI'], MPSP_ethanol: 0.537001, MPSP_isobutanol: 1.19188, IRR: 0.249720, TCI: 128815000, AOC: 114170000, ethanol_production: 7494.17, isobutanol_production: 6884.26 },
+    { shown: 'bracket', target: 197, cap: 0, fired: 0, MPSP_ethanol: 0.484890, MPSP_isobutanol: 1.12175, IRR: 0.275268, TCI: 132038000, AOC: 115242000, ethanol_production: 8371.88, isobutanol_production: 7361.23 },
   ],
 };
 
-test('feeding surface against live flowsheet runs: a node, a refusal to blend, or a bracket that holds the truth', (t) => {
+test('feeding surface against live flowsheet runs: a node, a refusal to blend, or an estimate between two plants that usually hold the truth', (t) => {
   const seen = { node: 0, refused: 0, bracket: 0 };
   const ROUNDING = 1e-6;      // the live values are rounded to 6 significant digits
   const brackets = [];
-  let worstNode = 0, checked = 0;
+  let worstNode = 0, checked = 0, worstBlend = 0;
+  const beyondStated = [], outsideBracket = [];
   for (const [id, points] of Object.entries(LIVE_POINTS)) {
     const surface = surfaceOf(raw, id);
     if (!surface) { t.diagnostic(`${id}: no feeding surface in this build of the data`); continue; }
@@ -711,7 +945,7 @@ test('feeding surface against live flowsheet runs: a node, a refusal to blend, o
       assert.equal(res.available, true, res.message);
       const at = res.lookup;
       checked += 1;
-      const names = Object.keys(p).filter((k) => !['target', 'cap', 'fired', 'shown'].includes(k));
+      const names = Object.keys(p).filter((k) => !['target', 'cap', 'fired', 'shown', 'outside'].includes(k));
       // how the shipped surface shows this strategy (a change of the grid changes this on purpose)
       assert.equal(at.kind === 'node' ? 'node' : at.blended ? 'bracket' : 'refused', p.shown, `${id} (${p.target}, ${p.cap}) is shown as ${p.shown}`);
       if (at.kind === 'node') {
@@ -721,8 +955,10 @@ test('feeding surface against live flowsheet runs: a node, a refusal to blend, o
         assert.equal(at.nodes[0].values.n_spikes, p.fired);
         for (const k of names) {
           const off = Math.abs(at.nodes[0].values[k] - p[k]) / Math.abs(p[k]);
-          const floor = relativeSpread(surface, k) + ROUNDING;
-          worstNode = Math.max(worstNode, off / floor);
+          // the floor of the verdicts: REPEATABILITY_MARGIN (2) times the stated spread
+          const floor = REPEATABILITY_MARGIN * relativeSpread(surface, k) + ROUNDING;
+          worstNode = Math.max(worstNode, off / (relativeSpread(surface, k) + ROUNDING));
+          if (off > relativeSpread(surface, k) + ROUNDING) beyondStated.push(`${id} (${p.target}, ${p.cap}) ${k}`);
           assert.ok(off <= floor, `${id} (${p.target}, ${p.cap}) ${k}: node ${at.nodes[0].values[k]} vs live ${p[k]}, `
             + `${off.toExponential(2)} apart, repeatability ${relativeSpread(surface, k).toExponential(2)}`);
         }
@@ -730,9 +966,19 @@ test('feeding surface against live flowsheet runs: a node, a refusal to blend, o
         seen.bracket += 1;
         brackets.push(`${id} (${p.target}, ${p.cap}) between targets ${at.nodes.map((n) => n.target_conc).join(' and ')}`);
         for (const k of names) {
-          const slack = (relativeSpread(surface, k) + ROUNDING) * Math.abs(p[k]);
-          assert.ok(p[k] >= at.blended[k].min - slack && p[k] <= at.blended[k].max + slack,
-            `${id} (${p.target}, ${p.cap}) ${k}: live ${p[k]} outside the shown bracket ${at.blended[k].min} to ${at.blended[k].max}`);
+          // "between" to within the noise of one simulation (the margin the verdicts use)
+          const slack = (REPEATABILITY_MARGIN * relativeSpread(surface, k) + ROUNDING) * Math.abs(p[k]);
+          const inside = p[k] >= at.blended[k].min - slack && p[k] <= at.blended[k].max + slack;
+          worstBlend = Math.max(worstBlend, Math.abs(at.blended[k].value / p[k] - 1));
+          if (p.outside?.includes(k)) {
+            // the known exceptions: the page says "usually", and prints the two plants, not a bound
+            outsideBracket.push(`${id} (${p.target}, ${p.cap}) ${k}: live ${p[k]}, the two plants ${at.blended[k].min} and ${at.blended[k].max}`);
+            assert.ok(!inside, `${id} (${p.target}, ${p.cap}) ${k} is listed as outside the two plants but lies between them`);
+            // not far outside: within 1 % of the nearer plant
+            assert.ok(Math.min(Math.abs(p[k] - at.blended[k].min), Math.abs(p[k] - at.blended[k].max)) < 0.01 * Math.abs(p[k]));
+          } else {
+            assert.ok(inside, `${id} (${p.target}, ${p.cap}) ${k}: live ${p[k]} outside the two plants ${at.blended[k].min} and ${at.blended[k].max}`);
+          }
         }
       } else {
         seen.refused += 1;
@@ -741,11 +987,17 @@ test('feeding surface against live flowsheet runs: a node, a refusal to blend, o
       }
     }
   }
-  t.diagnostic(`live points: ${seen.node} are nodes (worst ${worstNode.toFixed(2)} of the repeatability), `
-    + `${seen.bracket} inside the shown bracket (${brackets.join('; ')}), ${seen.refused} not blended`);
-  if (checked === 8) {
-    assert.deepEqual(seen, { node: 7, refused: 0, bracket: 1 });
-    assert.deepEqual(brackets, ['opt_PI_TRY_informed (210, 0) between targets 205 and 212']);
+  t.diagnostic(`live points: ${seen.node} are nodes (worst ${worstNode.toFixed(2)} times the stated repeatability; beyond it: ${beyondStated.join(', ') || 'none'}), `
+    + `${seen.bracket} shown as an estimate between two plants (${brackets.join('; ')}), ${seen.refused} not blended`);
+  assert.ok(worstNode < REPEATABILITY_MARGIN, 'every live node run is within the margin the verdicts use');
+  t.diagnostic(`straight-line estimates: worst ${(100 * worstBlend).toFixed(1)} % off the live value; outside the two plants: ${outsideBracket.join('; ') || 'none'}`);
+  if (checked === 13) {
+    assert.deepEqual(seen, { node: 8, refused: 0, bracket: 5 });
+    // what INTERPOLATION_NOTE says of the estimate: usually between the two plants, capital cost
+    // not always, and the straight line itself up to a few percent off
+    assert.equal(outsideBracket.length, 2);
+    assert.ok(outsideBracket.every((x) => / TCI: /.test(x)));
+    assert.ok(worstBlend > 0.01 && worstBlend < 0.05, `worst error of a straight-line estimate ${worstBlend}`);
   }
 });
 
@@ -932,7 +1184,8 @@ test('guided experiments: definitions are complete', () => {
   assert.equal(bvf.next, 'volume_guard');
 });
 
-test('guided experiments: every one runs in every scenario it applies to and explains itself from the runs', () => {
+test('guided experiments: every one runs in every scenario it applies to and explains itself from the runs', (t) => {
+  const illRuns = [];
   const counts = Object.fromEntries(EXPERIMENTS.map((e) => [e.id, 0]));
   const outcomes = Object.fromEntries(EXPERIMENTS.map((e) => [e.id, new Set()]));
   for (const id of ids) {
@@ -981,6 +1234,16 @@ test('guided experiments: every one runs in every scenario it applies to and exp
         assert.ok(!p.includes(DASH), `${id}/${e.id} has a missing number: ${p}`);
         assert.ok(!/\b1 spikes\b/.test(p), p);
       }
+      // a batch time that is not well defined is said under the explanation, run by run
+      const caveats = harvestCaveats(e.labels, { ref, test: run, also });
+      const shaky = [ref, run, also].filter((r) => r && harvestReport(r)?.ill).length;
+      assert.equal(caveats.length, shaky, `${id}/${e.id}`);
+      for (const c of caveats) {
+        assert.match(c, /^The batch time of “.+” is not well defined: .+ \(this run gives [\d.]+ h\)\. /);
+        assert.ok(!/NaN|undefined|null/.test(c), c);
+        illRuns.push(`${id}/${e.id}`);
+      }
+      if (shaky) assert.ok(!text.some((p) => /even ran .* longer/.test(p)), `${id}/${e.id}: a longer batch is claimed from a batch time that is not well defined`);
       const rows = comparison(ref, run);
       assert.ok(rows.length >= 6);
       for (const r of rows) assert.ok(r.label && r.ref !== undefined && r.test !== undefined);
@@ -992,4 +1255,7 @@ test('guided experiments: every one runs in every scenario it applies to and exp
     // every outcome is one of the answers offered: no experiment ends in "none of the answers"
     assert.ok(![...outcomes[e.id]].includes('other'), `${e.id} outcomes: ${[...outcomes[e.id]]}`);
   }
+  t.diagnostic(`experiment runs whose batch time is not well defined (said on the page): ${illRuns.join(', ') || 'none'}`);
+  assert.deepEqual(harvestCaveats({}, {}), []);
+  assert.deepEqual(harvestCaveats({ ref: 'Plant' }, { ref: baseRun('A') }), []);
 });

@@ -53,6 +53,19 @@ const readJSON = (name) => {
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
 };
 
+// The fixtures are committed with the tests. A missing one is a failure that names the file,
+// never a skipped test: a skip would report the whole comparison with RoadRunner as passed.
+const HOW = {
+  'kinetics_reference.json': 'python tests/make_kinetics_reference.py',
+  'kinetics_range_audit.json': 'node tests/make_range_audit_cases.mjs CASES.json, then python tests/make_kinetics_reference.py --audit CASES.json',
+  'plant_data.json': 'the data export (README, "Regenerating the data")',
+  'fermentation_reference.json': 'the data export (README, "Regenerating the data")',
+};
+const need = (fixture, name) => {
+  const file = name.split(' ')[0];
+  assert.ok(fixture, `data/${name} is missing, so this test cannot run. The file is committed with the tests; restore it from git or regenerate it with ${HOW[file]}.`);
+};
+
 const REF = loadReference('kinetics_reference.json');
 // One RoadRunner run for every end of every input range of the fermentation lab, plus the
 // spike-threshold minimum and hard combinations (tests/make_range_audit_cases.mjs lists them,
@@ -178,7 +191,8 @@ test('reference file is present', () => {
   assert.equal(REF.meta.integrator.name, 'cvode');
 });
 
-test('model defaults equal the Antimony values RoadRunner reports', { skip: !REF }, () => {
+test('model defaults equal the Antimony values RoadRunner reports', () => {
+  need(REF, 'kinetics_reference.json');
   const js = K.DEFAULT_PARAMETERS;
   for (const [id, value] of Object.entries(REF.defaults)) {
     if (/Delay$/.test(id)) continue;                 // FeedSpike event delays, 0
@@ -186,9 +200,14 @@ test('model defaults equal the Antimony values RoadRunner reports', { skip: !REF
     assert.equal(js[id], value, `default of ${id}`);
   }
   for (const id of Object.keys(js)) assert.ok(id in REF.defaults, `${id} is not a constant of the RoadRunner model`);
+  // This is the check that covers the constants the trajectories barely feel (WEAKLY_IDENTIFIED,
+  // which the negative control only catches when 10 % off): every one is compared here, exactly.
+  for (const id of WEAKLY_IDENTIFIED) assert.equal(js[id], REF.defaults[id], `default of ${id}`);
+  assert.ok(Object.keys(REF.defaults).length >= 70, `${Object.keys(REF.defaults).length} constants compared`);
 });
 
-test('rate laws and assignment rules: pointwise equal to RoadRunner at its own states', { skip: !REF }, (t) => {
+test('rate laws and assignment rules: pointwise equal to RoadRunner at its own states', (t) => {
+  need(REF, 'kinetics_reference.json');
   // Independent of the integrator: feed RoadRunner's state rows to the port's
   // right-hand side and compare every reaction rate and rule it stored.
   const STATE = ['[s_glu]', '[s_pyr]', '[s_acetate]', '[s_acetald]', '[s_EtOH]', '[x]', '[s_AL]',
@@ -335,7 +354,8 @@ for (const c of REF?.cases ?? []) {
   test(`reference case ${c.id}`, (t) => { summary.push(checkReferenceCase(c, t)); });
 }
 
-test('cost of the reference calls: bounded work in every case (wall-clock budgets: npm run bench)', { skip: !REF }, (t) => {
+test('cost of the reference calls: bounded work in every case (wall-clock budgets: npm run bench)', (t) => {
+  need(REF, 'kinetics_reference.json');
   // cases whose comparison failed are reported by their own test; this one looks at the rest
   assert.ok(summary.length > 0, 'no reference case completed');
   const slowest = summary.reduce((a, b) => (b.ms > a.ms ? b : a));
@@ -353,9 +373,78 @@ test('cost of the reference calls: bounded work in every case (wall-clock budget
   for (const s of single) wallClock(s.ms, BUDGET_MS / 2, `${s.id} (single run)`);
 });
 
-test('tau lands on RoadRunner\'s row in every reference case', { skip: !REF }, () => {
+test('tau lands on RoadRunner\'s row in every reference case', () => {
+  need(REF, 'kinetics_reference.json');
   assert.equal(summary.length, REF.cases.length, 'a reference case did not complete (see its own test)');
   assert.deepEqual(summary.filter((s) => !s.exact).map((s) => s.id), []);
+});
+
+test('harvestConditioning: a harvest decided by the fifth digit of the charge is flagged, a sharp one is not', () => {
+  need(PLANT, 'plant_data.json');
+  // Scenario A as a plain batch at a glucose target of 340 g/L: the culture stalls after about
+  // 250.5 g/L, so glucose levels off at 89.50 g/L, on the boundary of the harvest rule (glucose
+  // rounded to whole g/L). Two charges 0.0046 g/L apart (the fermentation lab's former charge
+  // and the flowsheet's, simulation-fidelity review round 2) are harvested 47 h apart, here as
+  // in RoadRunner (63.423 h on the first, 110.39 h in the flowsheet run on the second).
+  const base = K.inputsFromScenario(PLANT.scenarios.A, { replay: false });
+  const gap = base.feeding.target_conc - base.feeding.threshold_conc;
+  const plain = (s_glu, target) => K.simulateBatch({
+    ...base,
+    initial: { ...base.initial, s_glu, x: 0.005342415761050379 },
+    feeding: { ...base.feeding, target_conc: target, threshold_conc: target - gap, max_n_spikes: 0 },
+  });
+  const early = plain(339.9662, 340), late = plain(339.9616, 340);
+  assert.equal(early.status, 'ok');
+  assert.equal(late.status, 'ok');
+  assert.ok(Math.abs(early.results.tau - 63.423) < 0.01, `tau ${early.results.tau}`);
+  assert.ok(Math.abs(late.results.tau - 110.390) < 0.01, `tau ${late.results.tau}`);
+  assert.ok(Math.abs(early.results.ethanol_titer - late.results.ethanol_titer) < 0.005 * late.results.ethanol_titer,
+    `the same stalled batch: ${early.results.ethanol_titer} and ${late.results.ethanol_titer} g/L ethanol`);
+  for (const out of [early, late]) {
+    const c = K.harvestConditioning(out);
+    assert.equal(c.ill, true);
+    assert.equal(c.variable, 'glucose');
+    assert.equal(c.decimals, 0);
+    assert.equal(c.boundary, 89.5);
+    assert.ok(Math.abs(c.level - 89.5) < 0.005, `levels off at ${c.level}`);
+    assert.equal(c.row, out.results.tau_index);
+    assert.equal(c.tau, out.results.tau);
+    // both harvests are among the candidates of either run
+    assert.equal(c.candidates.length, 2);
+    assert.equal(c.candidates.filter((x) => x.own).length, 1);
+    for (const tau of [early.results.tau, late.results.tau]) {
+      assert.ok(c.candidates.some((x) => tau >= x.from - 1e-9 && tau <= x.to + 1e-9), `${tau} h is not a candidate`);
+    }
+    assert.ok(c.candidates[0].to < 70 && c.candidates[1].from > 95);
+    assert.equal(c.low, c.candidates[0].from);
+    assert.equal(c.high, c.candidates[1].to);
+    assert.ok(Math.abs(c.span - (c.high - c.low)) < 1e-12 && c.span > 40);
+    assert.ok(c.rows.includes(out.results.tau_index) && c.rows.every((row, k) => k === 0 || row > c.rows[k - 1]));
+    // the test is a perturbation of the rounding decision: none, no finding
+    assert.equal(K.harvestConditioning(out, { shift: 0 }).ill, false);
+    // "material" is a fraction of the batch time
+    assert.equal(K.harvestConditioning(out, { material: 1 }).ill, false);
+  }
+  assert.equal(early.results.tau > 0 && K.harvestConditioning(early, { shift: 1e-4 }).ill, false, 'a shift smaller than the distance to the boundary');
+  // a charge that leaves the residual off the boundary (89.80 g/L): one harvest
+  const sharp = plain(340.26156, 340.3);
+  const c = K.harvestConditioning(sharp);
+  assert.equal(c.ill, false);
+  assert.equal(c.candidates.length, 1);
+  assert.ok(c.span < 0.5 && Math.abs(c.level - c.boundary) > 0.2);
+  // the plant's own batch of every scenario
+  for (const [id, scenario] of Object.entries(PLANT.scenarios)) {
+    const out = K.simulateBatch(K.inputsFromScenario(scenario, { replay: false }));
+    const own = K.harvestConditioning(out);
+    assert.equal(own.ill, false, `${id}: ${JSON.stringify(own.candidates)}`);
+    assert.ok(own.span < 0.05 * own.tau, `${id}: span ${own.span} h of ${own.tau} h`);
+  }
+  // nothing to judge: no harvest, a failed run, another harvest policy
+  assert.equal(K.harvestConditioning(null), null);
+  assert.equal(K.harvestConditioning({}), null);
+  assert.equal(K.harvestConditioning(K.simulateBatch({ ...base, feeding: { ...base.feeding, threshold_conc: 0 } })), null);
+  const fixed = K.simulateBatch({ ...base, options: { ...base.options, tau_update_policy: null } });
+  assert.equal(K.harvestConditioning(fixed), null);
 });
 
 // ------------------------------------------------------------ negative control
@@ -381,7 +470,8 @@ function firstCaseThatRejects(cases, id, factor, tight) {
   return null;
 }
 
-test('negative control: a rate constant 0.1 % off is caught by the reference comparison', { skip: !REF }, (t) => {
+test('negative control: a rate constant 0.1 % off is caught by the reference comparison', (t) => {
+  need(REF, 'kinetics_reference.json');
   const ids = K.PARAMETERS.filter((p) => p.adjustable).map((p) => p.id);
   for (const id of WEAKLY_IDENTIFIED) assert.ok(ids.includes(id), `${id} is a constant of the model`);
   // the unperturbed port passes every case (otherwise "rejected" below would prove nothing)
@@ -425,7 +515,8 @@ for (const group of AUDIT_GROUPS) {
   });
 }
 
-test('range audit: every case agrees with RoadRunner; tau lands on its row', { skip: !AUDIT }, (t) => {
+test('range audit: every case agrees with RoadRunner; tau lands on its row', (t) => {
+  need(AUDIT, 'kinetics_range_audit.json');
   assert.equal(auditSummary.length, AUDIT.cases.length);
   const worst = auditSummary.reduce((a, b) => (b.worst > a.worst ? b : a));
   const offRow = auditSummary.filter((s) => !s.exact);
@@ -485,7 +576,8 @@ test('a 500-point, 120 h batch (the interactive case) is cheap: bounded work (a 
   wallClock(ms, 30, 'interactive batch');
 });
 
-test('tolerance: results converge as rtol is tightened', { skip: !REF }, (t) => {
+test('tolerance: results converge as rtol is tightened', (t) => {
+  need(REF, 'kinetics_reference.json');
   const c = REF.cases.find((k) => k.id === 'A_fed_batch');
   const skip = discontinuityFilter(c.expected);
   const line = [];
@@ -505,7 +597,8 @@ test('tolerance: results converge as rtol is tightened', { skip: !REF }, (t) => 
 });
 
 // -------------------------------------------------------------- sanity tests
-test('carbon balance closes (model stoichiometry conserves carbon)', { skip: !REF }, (t) => {
+test('carbon balance closes (model stoichiometry conserves carbon)', (t) => {
+  need(REF, 'kinetics_reference.json');
   let worst = 0;
   for (const c of REF.cases) {
     if (c.inputs.parameters.D > 0) continue;       // outflow carries carbon away
@@ -529,7 +622,8 @@ test('reaction stoichiometry in the metadata conserves carbon', () => {
   }
 });
 
-test('monotone quantities are monotone; nothing goes negative', { skip: !REF }, () => {
+test('monotone quantities are monotone; nothing goes negative', () => {
+  need(REF, 'kinetics_reference.json');
   for (const c of REF.cases) {
     const out = K.simulateBatch(c.inputs);
     const s = out.series, n = out.t.length;
@@ -562,7 +656,8 @@ test('monotone quantities are monotone; nothing goes negative', { skip: !REF }, 
   }
 });
 
-test('positivity: a step cannot jump over the zero of an even rate law (pyruvate through r3)', { skip: !REF }, () => {
+test('positivity: a step cannot jump over the zero of an even rate law (pyruvate through r3)', () => {
+  need(REF, 'kinetics_reference.json');
   // r3 ~ pyr^4/(pyr^4 + K_3) has the same value at +pyr and -pyr. With ALS off and
   // a weak Pdc, pyruvate piles up and then drains at full rate into that zero; a
   // step that lands beyond it would pass the error test and keep draining
@@ -580,7 +675,8 @@ test('positivity: a step cannot jump over the zero of an even rate law (pyruvate
   assert.ok(Math.abs(out.series.pyruvate[last] - end['[s_pyr]']) < 1e-4, `pyruvate at the end ${out.series.pyruvate[last]}`);
 });
 
-test('stiffness: the fast pools relax in seconds, the batch takes days', { skip: !REF }, (t) => {
+test('stiffness: the fast pools relax in seconds, the batch takes days', (t) => {
+  need(REF, 'kinetics_reference.json');
   // Spectral radius of the Jacobian (power iteration on a finite-difference
   // Jacobian) along the trajectory: the reason an implicit, L-stable
   // integrator is used. An explicit Runge-Kutta step is stable only for
@@ -770,7 +866,8 @@ test('aeration: null limits mean never; the earlier of the two limits wins', () 
   assert.ok(relDiff(byCells.results.cumulative_O2, s.O2_consumed[stop]) < 0.05);
 });
 
-test('spike retry: reduce-then-retry gives the same run as a fixed cap', { skip: !REF }, () => {
+test('spike retry: reduce-then-retry gives the same run as a fixed cap', () => {
+  need(REF, 'kinetics_reference.json');
   const c = REF.cases.find((k) => k.id === 'A_fed_batch');
   const retried = K.simulateBatch(c.inputs);
   assert.equal(retried.stats.kinetic_runs, 10);
@@ -1008,7 +1105,8 @@ test('metadata: every model constant is described; ranges contain the defaults',
   }
 });
 
-test('metadata: roles, reactions, modules and effectors are those of parameter_categories.py', { skip: !REF?.categories }, () => {
+test('metadata: roles, reactions, modules and effectors are those of parameter_categories.py', () => {
+  need(REF?.categories, 'kinetics_reference.json (its categories block)');
   const pc = REF.categories;
   for (const role of pc.roles) assert.ok(role in K.ROLES, `role ${role}`);
   for (const m of pc.modules) assert.ok(m in K.MODULES, `module ${m}`);
@@ -1061,7 +1159,8 @@ test('metadata: species, reactions and series are complete and consistent', () =
 });
 
 // --------------------------------------------- exported plant scenarios (V406)
-test('plant_data.json: every scenario trajectory is reproduced from its kinetics inputs', { skip: !PLANT && 'data/plant_data.json not present' }, (t) => {
+test('plant_data.json: every scenario trajectory is reproduced from its kinetics inputs', (t) => {
+  need(PLANT, 'plant_data.json');
   const ids = Object.keys(PLANT.scenarios);
   assert.ok(ids.length >= 1);
   for (const id of ids) {
@@ -1175,7 +1274,8 @@ function checkPlantScenario(id, r, inputs, t) {
   return worst;
 }
 
-test('fermentation_reference.json: the RoadRunner state of all ten plant scenarios is reproduced', { skip: !FERM_REF && 'data/fermentation_reference.json not present' }, (t) => {
+test('fermentation_reference.json: the RoadRunner state of all ten plant scenarios is reproduced', (t) => {
+  need(FERM_REF, 'fermentation_reference.json');
   const full = Object.keys(FERM_REF.scenarios), sparse = Object.keys(FERM_REF.sparse_scenarios ?? {});
   for (const id of full) {
     const r = FERM_REF.scenarios[id];

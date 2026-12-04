@@ -20,7 +20,8 @@
 //   2. every unit of the data is in the scene, none as a fallback box, and in
 //      every scenario no two footprints overlap, each fits its plot slot, and
 //      every unit that does not run (inactive or bypassed) is drawn as a
-//      ghost while every unit that runs is not;
+//      ghost while every unit that runs is not; every unit shows a tag of
+//      its own on its label and its hover tag;
 //   3. in every scenario every stream with two ends has a pipe that starts at
 //      the source nozzle and ends at the sink nozzle, every one-ended stream
 //      ends in a terminal, facility units get no pipes; no pipe touches
@@ -45,8 +46,10 @@
 //  10. at the home view, the pixels that change when a unit gets selected
 //      (its lit body and its outline) pick that unit, at least 95 % of them
 //      for every unit;
-//  11. robustness: the frame loop sleeps while nothing moves and wakes for
-//      the flow animation; a theme change is announced with
+//  11. robustness: the frame loop sleeps while nothing moves; the flow
+//      animation runs where the renderer is fast enough, and where it is not
+//      arrowheads stand on the pipes instead, the view and flowStatus() say
+//      so, and nothing more is drawn; a theme change is announced with
 //      `scene:theme-applied` once the pipe colours are those of the new
 //      theme; without WebGL the scene throws one clear error and leaves
 //      nothing in the viewport;
@@ -257,6 +260,19 @@ try {
   }
   check('the equipment library never falls back to a generic vessel', generic.length === 0, brief(generic, 3));
   check('the plot plan is identical in every scenario', moved.length === 0, brief(moved));
+  // one tag a unit, the same on the 3D label and the hover tag: the label, or the id where units share a label
+  const tags = await inPage(`
+    const shown = [...document.querySelectorAll('.tws-label.tws-unit b')].map((b) => b.textContent);
+    const tips = C.data.units.map((u) => S.debug.tipFor({type: 'unit', id: u.id})?.tag);
+    const count = new Map();
+    for (const u of C.data.units) count.set(u.label, (count.get(u.label) ?? 0) + 1);
+    const want = C.data.units.map((u) => (count.get(u.label) > 1 ? u.id : u.label ?? u.id));
+    const twice = (list) => [...new Set(list.filter((t, i) => list.indexOf(t) !== i))];
+    return {units: C.data.units.length, shown: shown.length, twiceShown: twice(shown), twiceTips: twice(tips),
+      wrong: want.filter((t, i) => tips[i] !== t || !shown.includes(t)), shared: C.data.units.filter((u) => count.get(u.label) > 1).map((u) => u.id)};`);
+  check(`every unit has a tag of its own on its 3D label and its hover tag (${tags.shown} labels; units that share a label show their id: ${brief(tags.shared) || 'none'})`,
+    tags.shown === tags.units && !tags.twiceShown.length && !tags.twiceTips.length && !tags.wrong.length,
+    `${tags.shown} labels for ${tags.units} units; shown twice: ${brief(tags.twiceShown)}; hover tag twice: ${brief(tags.twiceTips)}; not as expected: ${brief(tags.wrong)}`);
   // the bund of the tank farm: net capacity against the largest tank of any scenario, worked out here from the data
   const bunds = await inPage(`
     const L = S.debug.layout, out = [];
@@ -521,7 +537,9 @@ try {
   const robust = await inPage(`
     const out = [];
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    // (a) the frame loop sleeps while nothing moves, and wakes for the flow animation
+    // (a) the frame loop sleeps while nothing moves. With the flow animation on, a renderer that is fast
+    // enough draws it; a slow one shows arrowheads that stand still instead, says so, and draws nothing more.
+    // Both are tried on any machine by telling the scene what a frame costs.
     const flow = C.state.flowAnimation;
     C.setState({flowAnimation: false, hover: null});
     S.home({duration: 0}); S.renderOnce();
@@ -531,13 +549,64 @@ try {
     window.requestAnimationFrame = (fn) => { calls += 1; return raf.call(window, fn); };
     await wait(1500);
     const idle = calls;
-    C.setState({flowAnimation: true});
-    await wait(4000);                                           // a slow renderer draws the animation every few seconds only
-    const running = calls - idle;
+    if (idle > 4) out.push('the idle scene asked for ' + idle + ' animation frames in 1.5 s');
+    const said = [];
+    const offFlow = C.bus.on('scene:flow-status', (e) => said.push(e));
+    const arrows = S.debug.pipes.arrows;
+    if (!C.state.reducedMotion) {
+      S.debug.forcePace(20);
+      C.setState({flowAnimation: true});
+      await wait(3000);
+      const running = calls - idle, fast = S.flowStatus();
+      if (running < 3) out.push('on a fast renderer the flow animation asked for only ' + running + ' frames in 3 s');
+      if (!fast.on || !fast.animated || fast.reason || fast.message) out.push('on a fast renderer flowStatus() is ' + JSON.stringify(fast));
+      if (arrows.visible || document.querySelector('.tws-note.tws-on')) out.push('on a fast renderer the still arrowheads or their note show');
+      S.debug.forcePace(400);
+      await wait(1500);
+      const c0 = calls;
+      await wait(3000);
+      const slow = S.flowStatus(), note = document.querySelector('.tws-note.tws-on')?.textContent ?? '';
+      const flowing = S.listStreams().filter((x) => x.flowing).length;
+      if (calls - c0 > 0) out.push('with the animation paused for a slow renderer the scene asked for ' + (calls - c0) + ' frames in 3 s');
+      if (!slow.on || slow.animated || slow.reason !== 'slow-renderer' || !/paused/i.test(slow.message) || !/slow/i.test(slow.message)) out.push('on a slow renderer flowStatus() is ' + JSON.stringify(slow));
+      if (!arrows.visible || S.debug.pipes.arrowCount < flowing) out.push('on a slow renderer ' + S.debug.pipes.arrowCount + ' arrowheads for ' + flowing + ' flowing pipes, visible: ' + arrows.visible);
+      // a ray through the flank of an arrowhead, outside its pipe, hits that pipe (or another pipe in front of it)
+      {
+        const P = S.debug.pipes, cam = S.debug.rig.camera.position, px = P.uniforms.uPx.value, shape = P.arrowShape;
+        let tried = 0, own = 0, missed = 0;
+        for (const [id, p, a, radius] of P.arrowList.filter((x, i) => i % 9 === 0)) {
+          const v = [p[0] - cam.x, p[1] - cam.y, p[2] - cam.z], t0 = Math.hypot(...v);
+          const n = [a[1] * v[2] - a[2] * v[1], a[2] * v[0] - a[0] * v[2], a[0] * v[1] - a[1] * v[0]], nl = Math.hypot(...n);
+          if (nl < 0.3 * t0) continue;                         // seen end-on
+          const rr = Math.max(radius, shape.minPx * px * t0), back = 0.25 * shape.length * rr, side = 0.6 * 0.75 * shape.base * rr;
+          const q = [0, 1, 2].map((k) => p[k] - a[k] * back + (n[k] / nl) * side);
+          const d = [q[0] - cam.x, q[1] - cam.y, q[2] - cam.z], dl = Math.hypot(...d);
+          const hit = P.pick({origin: cam, direction: {x: d[0] / dl, y: d[1] / dl, z: d[2] / dl}}, 0).exact;
+          tried += 1;
+          // from the overview many arrowheads lie behind other pipes: a hit on another pipe counts as long as it is in front
+          if (hit?.id === id) own += 1; else if (!hit || hit.distance > dl) missed += 1;
+        }
+        if (tried < 20 || missed > 0 || own < 0.4 * tried) out.push('arrowheads: ' + own + ' of ' + tried + ' picked their pipe through the flank, ' + missed + ' picked nothing or something behind');
+      }
+      if (!/paused/i.test(note) || !/slow/i.test(note)) out.push('on a slow renderer the view does not say that the animation is paused: "' + note + '"');
+      if (!said.some((e) => e?.reason === 'slow-renderer' && e.animated === false)) out.push('no scene:flow-status event for the slow renderer');
+      C.setState({flowAnimation: false});
+      await wait(300);
+      if (arrows.visible || S.flowStatus().on || document.querySelector('.tws-note.tws-on')) out.push('with the flow display off the arrowheads or their note stay');
+      // back to what this machine really does: the display and the status agree, and a paused animation draws nothing
+      S.debug.forcePace(null);
+      C.setState({flowAnimation: true});
+      await wait(4000);
+      const c1 = calls;
+      await wait(2000);
+      const real = S.flowStatus(), pace = S.debug.pace();
+      if (pace.paused !== (real.reason === 'slow-renderer') || arrows.visible !== !!real.reason) out.push('measured: pace ' + JSON.stringify(pace) + ' but flowStatus() ' + JSON.stringify(real) + ', arrowheads ' + arrows.visible);
+      if (pace.paused && calls - c1 > 0) out.push('paused on this renderer, yet ' + (calls - c1) + ' frames asked for in 2 s');
+      if (!pace.paused && calls - c1 < 2) out.push('not paused on this renderer, yet only ' + (calls - c1) + ' frames asked for in 2 s');
+    }
+    offFlow?.();
     window.requestAnimationFrame = raf;
     C.setState({flowAnimation: flow});
-    if (idle > 4) out.push('the idle scene asked for ' + idle + ' animation frames in 1.5 s');
-    if (!C.state.reducedMotion && running < 3) out.push('the flow animation asked for only ' + running + ' frames in 4 s');
     // (b) a theme change is announced once the scene has taken the new colours
     const was = S.debug.theme(), other = was === 'dark' ? 'light' : 'dark', setting = C.state.theme;
     const before = JSON.stringify(S.pipeLegend().map((e) => e.color));
@@ -555,7 +624,7 @@ try {
     if (S.debug.theme() !== was) out.push('the theme did not come back');
     S.renderOnce();
     return out;`);
-  check('robustness: the frame loop sleeps when idle and wakes for the flow animation; scene:theme-applied follows a theme change', robust.length === 0, robust.join('; '));
+  check('robustness: the frame loop sleeps when idle; the flow animation runs on a fast renderer and gives way to still arrowheads and a note on a slow one; scene:theme-applied follows a theme change', robust.length === 0, robust.join('; '));
 
   // ------------------------------------------------------- 12. performance
   // The page must stay usable where the renderer is slow (this check runs on
@@ -569,7 +638,7 @@ try {
     const tasksSince = (t0) => page.evaluate((t) => window.__longTasks.filter((e) => e[0] + e[1] > t).map((e) => [Math.round(e[0] - t), Math.round(e[1])]), t0);
     const now = () => page.evaluate(() => performance.now());
     const home = await inPage('const s = S.stats(); return {drawCalls: s.drawCalls, triangles: s.triangles, pace: S.debug.pace()};');
-    console.log(`home view, nothing selected: ${home.drawCalls} draw calls, ${home.triangles} triangles a frame; a frame costs the page ${home.pace.cost} ms here, the flow animation draws every ${home.pace.interval} ms`);
+    console.log(`home view, nothing selected: ${home.drawCalls} draw calls, ${home.triangles} triangles a frame; a frame costs the page ${home.pace.cost} ms here, ${home.pace.paused ? 'so the flow animation is paused and arrowheads show the direction' : `the flow animation draws every ${home.pace.interval} ms`}`);
 
     // (a) three scenario switches, 10 s each
     const others = first.scenarios.filter((id) => id !== first.scenarios[0]).slice(0, 2).concat(first.scenarios[0]);

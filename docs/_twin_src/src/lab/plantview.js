@@ -42,7 +42,7 @@ const tagEl = (kind) => (TAGS[kind] ? h('span', { class: `lab-tag lab-tag--${TAG
 // What the lab does between simulated plants, in the words the page uses (the README and the
 // About notes say the same): node values at nodes; between two nodes of the same discrete plant
 // state a labelled straight-line estimate with the two nodes as its bracket; nothing across a step.
-export const INTERPOLATION_NOTE = 'The last column is a straight-line estimate between the two simulated plants, which fire the same number of spikes and differ in no other step (number of fermentors, units in use). The true value was not simulated. It usually lies between the two plants (the range given), but not always: in checks against flowsheet runs between simulated plants, price, IRR and operating cost did every time, while capital cost fell just outside the range in a few cases, and the straight-line value itself was up to a few percent off. No better/worse verdict is given for an estimate.';
+export const INTERPOLATION_NOTE = 'The last column is a straight-line estimate between the two simulated plants, which fire the same number of spikes and differ in no other step (number of fermentors, units in use). The true value was not simulated. It usually lies between the two plants (their values are printed under the estimate), but not always: in checks against flowsheet runs between simulated plants, price, IRR and operating cost did every time, while capital cost fell just outside the range in a few cases, and the straight-line value itself was up to a few percent off. No better/worse verdict is given for an estimate.';
 export const INTRO_NOTE = (nNodes) => `The plant was re-simulated with the full flowsheet at ${nNodes} feeding strategies (the grid below). Its response is not smooth: the spikes a batch absorbs and the number of fermentors change in whole steps, and cost steps with them. So a simulated plant is shown as such; between two simulated plants that differ in no such step a straight-line estimate is given, labelled as one, with the two plants as its range; across a step nothing is estimated.`;
 
 // discrete outcomes of a simulated plant, in words
@@ -130,8 +130,10 @@ export function createPlantView(api) {
     if (sim) {
       headTag = 'flowsheet';
       const v = versus(sim);
+      // the other end of the range: the candidate harvest farther from the simulated plant's
+      const other = lo && hi ? (Math.abs(sim.tau - lo.tau) > Math.abs(sim.tau - hi.tau) ? lo : hi) : null;
       headline = ill
-        ? `The flowsheet simulation of this feeding strategy, harvested at ${f1(sim.tau)} h, has ${battery_(sim)} (plant: ${exported.N} of ${f0(exported.reactor_volume)} m³). The batch time of this batch is not well defined (${hv.text}), and the battery moves with it: harvested at ${f1(hv.low.tau)} h it would need about ${lo ? battery_(lo) : '?'}.`
+        ? `The flowsheet simulation of this feeding strategy, harvested at ${f1(sim.tau)} h, has ${battery_(sim)} (plant: ${exported.N} of ${f0(exported.reactor_volume)} m³). The batch time of this batch is not well defined (${hv.text}), and the battery moves with it${other ? `: harvested at ${f1(other.tau)} h it would need about ${battery_(other)}` : ''}.`
         : v ? `The flowsheet simulation of this feeding strategy has ${battery_(sim)} (plant: ${exported.N} of ${f0(exported.reactor_volume)} m³): ${v}.`
           : `The flowsheet simulation of this feeding strategy has the same battery as the plant: ${battery_(exported)}.`;
     } else if (range) {
@@ -177,7 +179,7 @@ export function createPlantView(api) {
         ill ? h('li', { class: 'lab-plant__ill' }, h('b', { text: 'Batch time not well defined. ' }), harvestExplanation(hv).replace(/^The batch time is not well defined: /, 'Candidates: ')) : null,
         h('li', tagEl('estimate'), sim
           ? ` Not used above. From its own batch the lab would estimate ${battery_(est)}${estimateAgrees ? ', the fermentor count of the simulated plant' : `: ${est.N > sim.N ? 'one more' : 'fewer'} than the simulated plant has`}. The estimate takes the plant’s broth flow and changes only its water (same corn per hour), leaving out the volume of the dissolved products and the evaporator; the number of fermentors is a rounded-up number, so near a step of the count the estimate can be one fermentor off. Where a strategy was simulated, the simulated plant is shown.`
-          : ' The broth flow of a changed batch, and the fermentors sized from it. The plant mills the same corn whatever the feeding strategy, so the same sugar and solids arrive per hour and only the water changes; the lab adds or removes that water and leaves out the volume of the dissolved products and the evaporator. Checked against full flowsheet simulations of other feeding strategies, the flow was within a few percent. The number of fermentors is a rounded-up number, so near a step of the count the estimate can be one fermentor off (it is at a few of the simulated strategies); at a simulated strategy the lab shows the simulated plant instead. Only a flowsheet simulation gives the true design and its cost.'),
+          : ' The broth flow of a changed batch, and the fermentors sized from it. The plant mills the same corn whatever the feeding strategy, so the same sugar and solids arrive per hour and only the water changes; the lab adds or removes that water and leaves out the volume of the dissolved products and the evaporator. Checked against the flowsheet simulations of the grid below, the flow was within 1 % where the batch uses up its sugar and within about 7 % where sugar is left. The number of fermentors is a rounded-up number, so near a step of the count the estimate can be one fermentor off (it is at a few of the simulated strategies); at a simulated strategy the lab shows the simulated plant instead. Only a flowsheet simulation gives the true design and its cost.'),
         h('li', 'The exported batch time can differ from the lab’s in the last digit (', fix(exported.tau, 2), ' h exported, ', fix(base.results.tau, 2), ' h recomputed here).')));
   }
 
@@ -237,7 +239,7 @@ export function createPlantView(api) {
         rows.map(({ metric: m, nodes: cells, blend }) => h('tr', h('th', { scope: 'row' }, h('span', { class: 'lab-calc__label', text: m.label }), h('span', { class: 'lab-calc__formula', text: m.units })),
           cells.map((cell) => h('td', print(m, cell.value), h('span', { class: 'lab-delta', text: verdictText(m, cell) }))),
           blended ? h('td', { class: 'lab-calc__blend' }, blend ? `≈ ${print(m, blend.value)}` : '—',
-            h('span', { class: 'lab-delta', text: blend ? `between ${print(m, blend.min)} and ${print(m, blend.max)}` : '' })) : null)))));
+            h('span', { class: 'lab-delta', text: blend ? `the two plants: ${print(m, blend.min)} and ${print(m, blend.max)}` : '' })) : null)))));
   }
 
   // one sentence where the panel withheld a verdict because of the simulation's repeatability

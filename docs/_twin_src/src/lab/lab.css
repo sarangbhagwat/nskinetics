@@ -45,7 +45,9 @@
 .lab-bar__row { display: flex; align-items: center; gap: 8px; min-height: 26px; }
 .lab-bar__scenario { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lab-bar__row--state { flex-wrap: wrap; row-gap: 4px; margin-top: 2px; }
-.lab-bar__changed { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* never clipped: where the pill, this text and the reset button do not fit on one line, the row wraps */
+.lab-bar__changed { flex: 1 0 auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.lab-bar__row--state > .lab-btn { margin-left: auto; }
 .lab-bar__changed.is-changed { color: var(--text); }
 .lab-bar__changed.is-changed::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--accent); }
 .lab-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px 1px 6px; border: 1px solid currentColor; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
@@ -57,6 +59,9 @@
 .lab-kpi__unit, .lab-tile__unit { font-size: 11px; font-weight: 400; color: var(--muted); }
 .lab-kpi__delta { min-height: 15px; line-height: 15px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lab-kpi__delta.is-moved { color: var(--text); font-weight: 600; }
+/* a batch time that is not well defined: a range, and the words in full (they may take two lines) */
+.lab-kpi--range .lab-kpi__delta, .lab-tile--range .lab-tile__delta { white-space: normal; overflow: visible; color: var(--warn); font-weight: 600; }
+.lab-kpi--range, .lab-tile--range { box-shadow: inset 0 0 0 1px var(--warn); }
 
 /* layout */
 .lab-body { display: block; }
@@ -104,6 +109,7 @@
 .lab-status { padding: 8px 10px; border: 1px solid var(--border); border-left: 4px solid var(--muted); border-radius: var(--radius); background: var(--surface-2); }
 .lab-status--good { border-left-color: var(--good); } .lab-status--warn { border-left-color: var(--warn); } .lab-status--bad { border-left-color: var(--bad); }
 .lab-status__advice { margin: 4px 0 0; padding-left: 18px; list-style: disc; }
+.lab-status__harvest { margin-top: 6px !important; padding-top: 6px; border-top: 1px dashed var(--border); }
 
 /* charts */
 .lab-chart { min-width: 0; }
@@ -275,6 +281,8 @@ button.lab-legend__toggle { cursor: pointer; }
 .lab-calc__blend { font-weight: 400 !important; font-style: italic; }
 .lab-calc__discrete td { font-weight: 400; }
 .lab-plant__notes { margin: 8px 0 0; padding-left: 16px; list-style: disc; color: var(--muted); font-size: var(--lab-small); display: grid; gap: 4px; }
+.lab-plant__ill { color: var(--text); }
+.lab-exp__caveat { padding-left: 8px; border-left: 3px solid var(--warn); }
 .lab-plant__why { padding: 8px 10px; border: 1px dashed var(--border); border-radius: var(--radius); margin-bottom: 6px !important; }
 .lab-plant__dev { color: var(--bad); font-weight: 700; font-size: var(--lab-small); margin-bottom: 4px !important; }
 .lab-heat__bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0 4px; }
@@ -364,4 +372,5 @@ button.lab-legend__toggle { cursor: pointer; }
 .lab--pwide .lab-kpi__unit { font-size: 13px; }
 .lab--pwide .lab-kpi__delta { min-height: 0; font-size: 13px; line-height: inherit; }
 .lab--pwide .lab-kpi__delta:not(.is-moved) { display: none; }
+.lab--pwide .lab-kpi--range { box-shadow: none; }
 .lab--present .lab-path__svg { max-width: 760px; }

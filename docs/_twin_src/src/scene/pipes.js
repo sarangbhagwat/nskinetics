@@ -29,8 +29,9 @@ import { PIPE_SIDES, DASH_PERIOD } from './constants.js';
 const N = PIPE_SIDES;
 const MIN_PX_SOLID = 1.15, MIN_PX_IDLE = 0.7;      // least half-width of a pipe on screen, px
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3();
+const _col = new THREE.Color();
 // Arrowheads of the still mode, in pipe radii: half-width of the base and length; one about every ARROW_EVERY metres of a straight run.
-const ARROW_BASE = 2.3, ARROW_LEN = 5.4, ARROW_EVERY = 30;
+const ARROW_BASE = 2.8, ARROW_LEN = 6.6, ARROW_EVERY = 30;
 
 // ----------------------------------------------------------------- shader
 function patch(material, uniforms, minPx) {
@@ -307,6 +308,10 @@ export class PipeSystem {
     this.arrows.userData.noPick = true;
     this.still = false;
     this.arrowCount = 0;
+    this.arrowList = [];
+    this.arrowShape = { base: ARROW_BASE, length: ARROW_LEN, minPx: MIN_PX_SOLID };     // in pipe radii (tests)
+    this.arrowTint = new THREE.Color(0x000000);
+    this.arrowMix = 0.4;
     this.halo = { hover: new THREE.Mesh(new THREE.BufferGeometry(), this.matHalo.hover), select: new THREE.Mesh(new THREE.BufferGeometry(), this.matHalo.select) };
     for (const m of Object.values(this.halo)) { m.visible = false; m.renderOrder = 3; m.frustumCulled = false; }
     this.group.add(this.solid, this.idle, this.arrows, this.halo.hover, this.halo.select);
@@ -397,12 +402,16 @@ export class PipeSystem {
     for (const r of this.routes.values()) {
       const st = this.styles.get(r.id);
       if (!st || !st.flowing || st.veil || !(st.dash ?? true) || r.points.length < 2) continue;
-      for (const [p, dir] of arrowPlaces(r.points, st.radius, hashPhase(r.id) / DASH_PERIOD)) places.push([st, p, dir]);
+      for (const [p, dir] of arrowPlaces(r.points, st.radius, hashPhase(r.id) / DASH_PERIOD)) places.push([st, p, dir, r.id]);
     }
     const w = new Writer(places.length * CONE_VERTS, places.length * CONE_INDEX);
     w.speed = 0; w.flag = 0;
+    // for pick(): [pipe id, middle, unit direction, pipe radius]
+    this.arrowList = places.map(([st, p, dir, id]) => { const l = Math.hypot(dir[0], dir[1], dir[2]) || 1; return [id, p, [dir[0] / l, dir[1] / l, dir[2] / l], st.radius]; });
     for (const [st, p, dir] of places) {
-      w.r = st.color.r; w.g = st.color.g; w.b = st.color.b;
+      // the colour of the pipe, shaded so that the arrowhead stands out against it
+      _col.copy(st.color).lerp(this.arrowTint, this.arrowMix);
+      w.r = _col.r; w.g = _col.g; w.b = _col.b;
       w.radius = st.radius;
       writeArrow(w, p, dir);
     }
@@ -432,6 +441,9 @@ export class PipeSystem {
     this.uniforms.uBand.value.setHex(theme.band ?? 0x10202c);
     this.uniforms.uDashGlow.value = theme.dashEmissive;
     this.uniforms.uDashMix.value = theme.dashMix;
+    this.arrowTint.setHex(theme.arrow ?? 0x000000);
+    this.arrowMix = theme.arrowMix ?? 0.4;
+    this.arrowsStale = true;
     this.matHalo.hover.color.setHex(theme.hover);
     this.matHalo.select.color.setHex(theme.select);
   }
@@ -483,6 +495,29 @@ export class PipeSystem {
         // prefer the pipe whose centreline is nearest in screen terms, then the nearer one
         const score = t + (dist / reach) * 0.5;
         if (!near || score < near.score) near = { id: r.id, distance: t, score, point };
+      }
+    }
+    // an arrowhead of the still mode is wider than its pipe: what the ray hits of it is that pipe
+    if (this.still) {
+      for (const [id, p, a, radius] of this.arrowList) {
+        const t0 = (p[0] - o.x) * d.x + (p[1] - o.y) * d.y + (p[2] - o.z) * d.z;
+        if (t0 <= 0) continue;
+        const rr = Math.max(radius, MIN_PX_SOLID * px * t0), len = ARROW_LEN * rr;
+        // closest points of the ray and the axis of the cone, from its base (s = 0) to its tip (s = 1)
+        const ux = a[0] * len, uy = a[1] * len, uz = a[2] * len;
+        const wx = o.x - (p[0] - ux / 2), wy = o.y - (p[1] - uy / 2), wz = o.z - (p[2] - uz / 2);
+        const uu = len * len, ud = ux * d.x + uy * d.y + uz * d.z;
+        const uw = ux * wx + uy * wy + uz * wz, dw = d.x * wx + d.y * wy + d.z * wz;
+        const den = uu - ud * ud;
+        let s = den > 1e-9 ? (uw - ud * dw) / den : 0;
+        s = Math.min(1, Math.max(0, s));
+        const t = s * ud - dw;
+        if (t <= 0) continue;
+        const dist = Math.hypot(wx + d.x * t - ux * s, wy + d.y * t - uy * s, wz + d.z * t - uz * s);
+        const wide = ARROW_BASE * rr * (1 - s);
+        if (dist > wide) continue;
+        const front = Math.max(0.01, t - Math.sqrt(Math.max(0, wide * wide - dist * dist)));
+        if (!exact || front < exact.distance) exact = { id, distance: front, point: p };
       }
     }
     return { exact, near };

@@ -9,7 +9,7 @@
 // explanation written from them (experiments.js holds the definitions).
 import { h, clear, button, uid, add } from './dom.js';
 import { fix } from './fmt.js';
-import { EXPERIMENTS, EXPERIMENT_BY_ID, comparison } from './experiments.js';
+import { EXPERIMENTS, EXPERIMENT_BY_ID, comparison, harvestCaveats } from './experiments.js';
 
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
 
@@ -84,7 +84,8 @@ export function createExperiments(api) {
             h('td', { text: fix(r.ref, r.decimals) }),
             h('td', { class: differs(r, r.test), text: fix(r.test, r.decimals) }),
             also ? h('td', { class: differs(r, extra[i].test), text: fix(extra[i].test, r.decimals) }) : null) : null))))),
-        h('div', { class: 'lab-exp__why' }, h('h4', { text: 'Why' }), e.explain(ref, test, also).map((p) => h('p', { text: p }))),
+        h('div', { class: 'lab-exp__why' }, h('h4', { text: 'Why' }), e.explain(ref, test, also).map((p) => h('p', { text: p })),
+          harvestCaveats(e.labels, { ref, test, also }).map((p) => h('p', { class: 'lab-exp__caveat', text: p }))),
         h('p', { class: 'lab-exp__look' }, h('b', { text: 'Look: ' }), e.lookAt.text, ' ',
           button(e.lookAt.chart === 'main' ? 'Show the chart' : 'Open it', { cls: 'lab-btn--small', onclick: () => api.lookAt(e.lookAt.chart) })));
     }

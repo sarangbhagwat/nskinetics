@@ -29,7 +29,16 @@
 //   5. the number fields: "0,5" is accepted as 0.5; "abc" is rejected with a message and the
 //      last valid value comes back on leaving the field; a value outside the range is held at
 //      the range end, with a message;
-//   6. no console error and no page error from the moment the lab opens. (At start the shell
+//   6. a batch time that is not well defined is shown as such: scenario A as a plain batch at a
+//      glucose target of 340 g/L (a stalled batch whose residual sits on a rounding boundary of
+//      the harvest rule) shows a range for the batch time and the productivity, both candidate
+//      harvest times with the reason, a fermentor battery given for both ends without a
+//      more/less verdict, and not the sentence "this is the batch the flowsheet runs". At a
+//      simulated strategy (target 330) the Plant tab prints the simulated plant's fermentors.
+//      At 340.3 g/L (well defined) none of this appears;
+//   7. Present opens the large view and leaving it ends Present; the line under the scenario
+//      name is never clipped;
+//   8. no console error and no page error from the moment the lab opens. (At start the shell
 //      itself logs why the 3D view could not be created: that one message is expected and is
 //      reported, not counted.)
 import fs from 'node:fs';
@@ -204,7 +213,96 @@ const shown = Number(await target.inputValue());
 check('a value outside the range is announced and held at the range end', /Outside the range/.test(outside) && shown < 99999 && /held at/.test(await msg.innerText()), `${outside} -> ${shown}`);
 await shot('lab_fields');
 
-// ---- 6. errors
+// ---- 6. a batch time that is not well defined
+const squash = (text) => text.replace(/\s+/g, ' ');
+const setField = async (key, value) => {
+  if (await controlsTab.isVisible().catch(() => false)) await controlsTab.click();
+  const box = row(key).locator('input.lab-ctl__num');
+  await box.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  await box.fill(String(value));
+  await box.press('Enter');
+  await page.waitForTimeout(500);
+};
+const plantTab = async () => {
+  await page.getByRole('tab', { name: 'Plant', exact: true }).click();
+  await page.waitForTimeout(400);
+  return squash(await page.locator('.lab-plant').first().innerText());
+};
+const resetAll = page.getByRole('button', { name: /^Reset all/ });
+if (await resetAll.isEnabled()) { await resetAll.click(); await page.waitForTimeout(500); }
+const scenarioName = await page.locator('.lab-bar__scenario').innerText();
+if (!/^A\b/.test(scenarioName)) {
+  check('the page opens on scenario A (the checks of the batch time need it)', false, scenarioName);
+} else {
+  await setField('feeding.max_n_spikes', 0);
+  await setField('feeding.target_conc', 340);
+  const k = await kpis();
+  check('A, plain batch, target 340: the batch time is a range, marked "not well defined"', /Batchtimeτ\d+–\d+hnotwelldefined/.test(k), k.slice(0, 120));
+  const status = squash(await page.locator('.lab-status').innerText());
+  const both = status.match(/The batch time is not well defined: ([\d.]+) h or (\d+)–(\d+) h\./);
+  check('the status names both candidate harvest times', !!both && Number(both[1]) < 70 && Number(both[2]) > 95, both ? both[0] : status.slice(0, 160));
+  check('and says why (the harvest rule rounds glucose to whole g/L; the residual sits on a rounding boundary)',
+    /rounded to whole g\/L, stops falling/.test(status) && /rounding boundary/.test(status) && /fifth digit of the charge/.test(status));
+  const results = squash(await page.locator('.lab-results, .lab-table').first().innerText());
+  check('the productivity is a range too', /\d\.\d\d–\d\.\d\d ?τ not well defined/.test(results), results.slice(0, 200));
+  const plant = await plantTab();
+  check('Plant tab: the battery is given for both harvests, without a more/less verdict',
+    /The fermentor battery of this batch is not well defined/.test(plant) && /\b\d or \d\b/.test(plant) && !/(more|less) installed fermentor volume/.test(plant), plant.slice(120, 420));
+  check('Plant tab: no claim that this is the batch the flowsheet runs', !/this is the batch the flowsheet runs/.test(plant) && /need not be harvested when this run is/.test(plant));
+  check('Plant tab: the batch line gives the candidates and a productivity range', /batch time not well defined \([\d.]+ h or \d+–\d+ h\)/.test(plant) && /\d\.\d\d–\d\.\d\d g\/L\/h/.test(plant));
+  await shot('lab_batch_time_not_well_defined');
+  // a simulated strategy with the same trouble: the simulated plant's own fermentors are printed
+  await setField('feeding.target_conc', 330);
+  const node = await plantTab();
+  const sim = node.match(/The flowsheet simulation of this feeding strategy, harvested at ([\d.]+) h, has (\d+) fermentors of ([\d,]+) m³/);
+  check('at a simulated strategy (target 330) the Plant tab prints the simulated plant\'s fermentors and batch time', !!sim && /This strategy ?FLOWSHEET/i.test(node), sim ? sim[0] : node.slice(120, 360));
+  check('and still says that the batch time is not well defined', /not well defined/.test(node) && !/this is the batch the flowsheet runs/.test(node));
+  // the control: a target off the whole numbers has one harvest time
+  await setField('feeding.target_conc', 340.3);
+  const k2 = await kpis();
+  const status2 = squash(await page.locator('.lab-status').innerText());
+  check('target 340.3: one batch time, nothing marked', /Batchtimeτ[\d.]+h/.test(k2) && !/notwelldefined/.test(k2) && !/not well defined/.test(status2), k2.slice(0, 120));
+  const plant2 = await plantTab();
+  check('and the Plant tab says that this is the batch the flowsheet runs', /this is the batch the flowsheet runs at this feeding strategy/.test(plant2) && !/not well defined/.test(plant2.split('Whole-plant response')[0]));
+}
+
+// ---- 7. Present takes the large view; the state line is never clipped
+{
+  const changed = page.locator('.lab-bar__changed');
+  const fits = () => changed.evaluate((e) => e.scrollWidth <= e.clientWidth + 1 && getComputedStyle(e).textOverflow !== 'ellipsis');
+  check('the line under the scenario name is shown in full', await fits(), await changed.innerText());
+  await resetAll.click();
+  await page.waitForTimeout(400);
+  check('and in full for the plant\'s own inputs', (await fits()) && /Inputs as the plant ran it/.test(await changed.innerText()), await changed.innerText());
+  const present = page.getByRole('button', { name: 'Present', exact: true });
+  const labBox = () => page.locator('.lab').first().evaluate((e) => ({ w: Math.round(e.getBoundingClientRect().width), present: e.classList.contains('lab--present'), large: e.classList.contains('lab--large'), inDialog: !!e.closest('.lab-dialog') }));
+  const before = await labBox();
+  const canExpand = await page.locator('.lab-expand').isVisible();
+  await present.click();
+  await page.waitForTimeout(700);
+  const on = await labBox();
+  if (canExpand) {
+    check('Present opens the large view', on.present && on.large && on.inDialog && on.w > 2 * before.w, `lab ${before.w} px wide in the panel, ${on.w} px presenting`);
+    await shot('lab_present');
+    check('the Present button is pressed', (await present.getAttribute('aria-pressed')) === 'true');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(600);
+    const closed = await labBox();
+    check('leaving the large view ends Present', !closed.present && !closed.large && !closed.inDialog && (await present.getAttribute('aria-pressed')) === 'false', JSON.stringify(closed));
+    await present.click();
+    await page.waitForTimeout(600);
+    await present.click();
+    await page.waitForTimeout(600);
+    const off = await labBox();
+    check('switching Present off returns the lab to its panel', !off.present && !off.inDialog, JSON.stringify(off));
+  } else {
+    check('Present, where there is no large view, stays in the panel', on.present && !on.inDialog, JSON.stringify(on));
+    await present.click();
+    await page.waitForTimeout(300);
+  }
+}
+
+// ---- 8. errors
 const boot = errors.filter((e) => !e.lab), inLab = errors.filter((e) => e.lab);
 if (boot.length) console.log(`      at start, before the lab opened (${boot.length}): ${[...new Set(boot.map((e) => e.text))].join(' | ').slice(0, 300)}`);
 if (!withWebGL && isApp) check('at start the only error logged is the shell\'s own report that WebGL is missing', boot.every((e) => /webgl|3d|context/i.test(e.text)), `${boot.length} message(s)`);

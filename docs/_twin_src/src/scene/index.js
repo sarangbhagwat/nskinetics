@@ -577,7 +577,9 @@ export async function createScene(container, ctx) {
 
   let time = 0, lastRender = 0, fps = 0, frameMs = 0;
   const lastInfo = { drawCalls: 0, triangles: 0 };
-  const flowRunning = () => !!state.flowAnimation && !state.reducedMotion && !document.hidden && (pipes.hasFlow || plant.animated.length > 0);
+  // `tooSlow`: the renderer is too slow for the flow animation to tell anything (see judgePace)
+  let tooSlow = false;
+  const flowRunning = () => !!state.flowAnimation && !state.reducedMotion && !tooSlow && !document.hidden && (pipes.hasFlow || plant.animated.length > 0);
 
   /**
    * The sizing rule of the tank bund in a sentence: for a tank inside it
@@ -655,22 +657,60 @@ export async function createScene(container, ctx) {
   // (new shadows, a shader being compiled) does not count.
   const costs = [];
   let drewAt = 0, animatedAt = 0;
-  const frameCost = () => (costs.length ? Math.min(...costs) : 0);
+  let costForced = null;             // debug: pretend that a frame costs this much
+  const frameCost = () => costForced ?? (costs.length ? Math.min(...costs) : 0);
   /**
-   * Least time between two frames drawn for the flow animation alone. A fast
-   * machine draws every second display frame. A machine that needs longer
-   * than a display frame draws less often, a slow one (software rendering)
-   * much less often: the animation may stutter, the page must stay usable.
+   * Least time between two frames drawn for the flow animation alone, for a
+   * frame of the given cost. A fast machine draws every second display
+   * frame; one that needs longer than a display frame draws less often, so
+   * that the page stays usable.
    */
-  const animationInterval = () => { const over = Math.max(0, frameCost() - 17); return Math.min(3000, Math.max(30, 2 * over, (over * over) / 25)); };
+  const intervalFor = (cost) => { const over = Math.max(0, cost - 17); return Math.max(30, 2 * over, (over * over) / 25); };
+  // until three frames have been timed the animation draws at once: the verdict below should not take long
+  const animationInterval = () => (costForced == null && costs.length < 3 ? 30 : intervalFor(frameCost()));
   const slowRenderer = () => frameCost() > 80;
+
+  // ---- flow animation, or arrowheads that stand still
+  // Dashes that jump once every second or two say nothing about the flow. So
+  // when the animation could draw less often than every STILL_ABOVE ms
+  // (software rendering), it is not run at all: the dashes stand still,
+  // arrowheads on the pipes show the direction, and a line in the corner of
+  // the view says why. The same picture serves reduced motion. Nothing is
+  // drawn while nothing changes, as with the animation switched off.
+  const STILL_ABOVE = 500, MOVING_BELOW = 250;
+  /** After a frame has been timed: too slow when the best of three frames is, fast again when one frame is. */
+  function judgePace() {
+    const slow = costForced != null ? intervalFor(costForced) > STILL_ABOVE
+      : tooSlow ? intervalFor(costs[costs.length - 1]) >= MOVING_BELOW
+        : costs.length === 3 && intervalFor(Math.min(...costs)) > STILL_ABOVE;
+    if (slow === tooSlow) return;
+    tooSlow = slow;
+    syncFlow();
+  }
+  /** What the flow display does: {on, animated, reason: null|'slow-renderer'|'reduced-motion', message}. */
+  function flowStatus() {
+    const on = !!state.flowAnimation;
+    const reason = !on ? null : state.reducedMotion ? 'reduced-motion' : tooSlow ? 'slow-renderer' : null;
+    const message = reason === 'slow-renderer' ? 'Flow animation paused: rendering is slow on this device. Arrowheads on the pipes show the flow direction.'
+      : reason === 'reduced-motion' ? 'Flow animation off (reduced motion). Arrowheads on the pipes show the flow direction.' : '';
+    return { on, animated: on && !reason, reason, message };
+  }
+  let flowKey = '';
+  function syncFlow() {
+    const status = flowStatus();
+    pipes.setStill(!!status.reason);
+    labels.setNote(status.reason === 'slow-renderer' ? 'Flow animation paused: rendering is slow here. Arrowheads show the flow direction.' : '');
+    const key = `${status.on}|${status.reason}`;
+    if (key !== flowKey) { flowKey = key; bus.emit('scene:flow-status', status); }
+    invalidate();
+  }
 
   function frame(now) {
     raf = 0;
     inFrame = true;
     let again = false, nap = 0;
     try {
-      if (drewAt) { costs.push(now - drewAt); if (costs.length > 3) costs.shift(); drewAt = 0; }
+      if (drewAt) { costs.push(now - drewAt); if (costs.length > 3) costs.shift(); drewAt = 0; judgePace(); }
       const real = Math.max(0, (now - last) / 1000);
       last = now;
       // the camera eases in real time, so a fly-to takes as long on a slow machine as on a fast one
@@ -734,8 +774,9 @@ export async function createScene(container, ctx) {
   on('state:hover', () => applyHover());
   on('state:cutaway', () => applyCutaway());
   on('state:labels', () => { labels.setEnabled(state.labels); labelsDirty = true; invalidate(); });
-  on('state:flowAnimation', invalidate);
-  on('state:reducedMotion', invalidate);
+  // switching the animation on is also "try again" after it was found too slow
+  on('state:flowAnimation', () => { if (state.flowAnimation && costForced == null) { tooSlow = false; costs.length = 0; } syncFlow(); });
+  on('state:reducedMotion', syncFlow);
   on('scene:highlight', (payload) => applyHighlight(payload));
   on('camera:focus', (p) => { if (p) focus(p, { duration: p.duration, closeUp: !!p.closeUp, isolate: !!p.isolate }); });
 
@@ -901,6 +942,7 @@ export async function createScene(container, ctx) {
   resize();
   buildStats.totalMs = performance.now() - t0;
   busy(false);
+  syncFlow();
   looping = true;
   wake();
 
@@ -986,8 +1028,15 @@ export async function createScene(container, ctx) {
     closeUp: (id, opts = {}) => focus({ type: 'unit', id }, { ...opts, closeUp: true }),
     /** Let the surroundings of a unit stand back (null: back to normal) without moving the camera. */
     isolate: (id) => { setIsolation(id && plant.entries.has(id) ? id : null); return !!isolation; },
+    /**
+     * What the flow display does now: {on, animated, reason, message}. `reason` is null (animated, or switched
+     * off), 'slow-renderer' (the animation would only jump, so arrowheads stand on the pipes instead) or
+     * 'reduced-motion'; `message` is a sentence for the control. The bus event scene:flow-status carries the
+     * same object whenever it changes.
+     */
+    flowStatus,
     /** Legend of the default pipe colours (overlay "none"): [{key, label, color, cue, cueText, dashed, description}]. */
-    pipeLegend: () => pipeLegendFor(themeName),
+    pipeLegend: () => pipeLegendFor(themeName, pipes.still),
     /** How one unit is drawn, in sentences for the inspector: library notes plus "ghosted because ...". */
     drawingNotes: (id) => [...plant.drawingNotes(id), ...bundNotes(id)],
     /** What is not to scale in the whole view, in sentences for the legend. */
@@ -1071,7 +1120,10 @@ export async function createScene(container, ctx) {
       /** What the hover would pick at a client position (no GPU readback, as while the pointer moves). */
       hoverPick(x, y) { const hit = picker.pick(x, y, 5, false); return hit ? { type: hit.type, id: hit.id } : null; },
       /** {cost: ms a frame costs the page, interval: ms between frames of the flow animation alone}. */
-      pace: () => ({ cost: Math.round(frameCost()), interval: Math.round(animationInterval()) }),
+      pace: () => ({ cost: Math.round(frameCost()), interval: Math.round(animationInterval()), paused: tooSlow }),
+      /** Pretend that a frame costs `ms` (null: measure again), to see the fast and the slow flow display on any machine. */
+      forcePace(ms) { costForced = Number.isFinite(ms) ? ms : null; if (costForced == null) { costs.length = 0; tooSlow = false; syncFlow(); } else judgePace(); wake(); },
+      tipFor,
       theme: () => themeName,
       ctx,                                           // lets a test drive the state on any build
       overlayIds: OVERLAYS.map((o) => o.id),

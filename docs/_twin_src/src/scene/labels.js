@@ -60,6 +60,9 @@ const CSS = `
 .tws-hud svg{width:34px;height:34px;filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.35))}
 .tws-hud .tws-scale{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
 .tws-hud .tws-bar{height:5px;box-sizing:border-box;border:1.5px solid var(--tws-fg);border-top:0;background:transparent;box-shadow:0 1px 0 var(--tws-bg)}
+.tws-hud .tws-note{display:none;max-width:230px;padding:3px 7px;border-radius:5px;background:var(--tws-bg);border:1px solid var(--tws-border);
+  font:500 11px/1.3 var(--font-ui,system-ui,sans-serif);text-align:right;white-space:normal;text-shadow:none}
+.tws-hud .tws-note.tws-on{display:block}
 .tws-focus{position:absolute;inset:0;border:2px solid var(--tws-accent);border-radius:3px;display:none;z-index:4}
 .tws-focus.tws-on{display:block}
 .tws-canvas{display:block;width:100%;height:100%;outline:none;touch-action:none}
@@ -94,7 +97,7 @@ export class LabelLayer {
     // north arrow and scale bar: part of the view, so always inside it whatever its size
     this.hud = document.createElement('div');
     this.hud.className = 'tws-hud';
-    this.hud.innerHTML = '<svg viewBox="-20 -20 40 40" aria-hidden="true"><g class="tws-north">'
+    this.hud.innerHTML = '<div class="tws-note"></div><svg viewBox="-20 -20 40 40" aria-hidden="true"><g class="tws-north">'
       + '<circle r="17" fill="var(--tws-bg)" stroke="currentColor" stroke-width="1.2"/>'
       + '<path d="M0 -14 L6 6 L0 2 L-6 6 Z" fill="currentColor"/>'
       + '<text y="15.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="currentColor">N</text></g></svg>'
@@ -103,6 +106,7 @@ export class LabelLayer {
     this.north = this.hud.querySelector('.tws-north');
     this.scaleText = this.hud.querySelector('.tws-scale span');
     this.scaleBar = this.hud.querySelector('.tws-bar');
+    this.note = this.hud.querySelector('.tws-note');
     // keyboard focus ring around the uncovered part of the view
     this.focusRing = document.createElement('div');
     this.focusRing.className = 'tws-focus';
@@ -124,6 +128,12 @@ export class LabelLayer {
   }
 
   setFocused(on) { this.focusRing.classList.toggle('tws-on', !!on); }
+
+  /** A line above the north arrow about the state of the view (empty: none). */
+  setNote(text) {
+    if (this.note.textContent !== text) this.note.textContent = text;
+    this.note.classList.toggle('tws-on', !!text);
+  }
 
   /** North arrow and scale bar for the present camera (the scale holds at the orbit target). */
   updateHud(camera, target, width, height) {
