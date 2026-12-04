@@ -169,6 +169,21 @@ export function createInspector(el, ctx, ui, { close }) {
   }
 
   // ---------------------------------------------------------------- unit
+  /** State chip, consistent with the scene's ghosting: Operating / Idle / Bypassed in this scenario. */
+  function unitStateChip(active, bypassed) {
+    if (bypassed) return pill('Bypassed in this scenario', 'warn', 'The feed passes straight through: no design, duty or cost. The 3D view draws it ghosted.');
+    if (!active) return pill('Idle in this scenario', 'neutral', 'Carries no flow in this scenario: a zero-cost placeholder. The 3D view draws it ghosted.');
+    return pill('Operating', 'good', 'Carries flow and is sized and costed in this scenario.');
+  }
+
+  /** "How this is drawn": the scene's honesty notes for one unit (scene.drawingNotes, optional). */
+  function drawingNotesSection(id) {
+    let notes = [];
+    try { notes = ctx.scene?.drawingNotes?.(id) ?? []; } catch (e) { console.error('[ui] scene.drawingNotes failed', e); }
+    if (!Array.isArray(notes) || !notes.length) return null;
+    return section('How this is drawn', h('ul', { class: 'tw-notes' }, ...notes.map((t) => h('li', { text: String(t) }))), { id: 'drawing', open: false });
+  }
+
   function renderUnit(id) {
     const u = data.unit(id);
     const st = data.unitState(id);
@@ -182,8 +197,7 @@ export function createInspector(el, ctx, ui, { close }) {
       h('div', { class: 'tw-ident__row' }, h('span', { class: 'tw-tag tw-tag--lg', text: u.label }),
         h('h2', { class: 'tw-ident__name', text: u.name ?? u.label })),
       h('div', { class: 'tw-ident__chips' },
-        active ? pill(bypassed ? 'Bypassed' : 'Active', bypassed ? 'warn' : 'good', bypassed ? 'The unit passes its feed through without design or cost in this scenario.' : 'Carries flow in this scenario.')
-          : pill('Idle', 'neutral', 'Carries no flow in this scenario: a zero-cost placeholder.'),
+        unitStateChip(active, bypassed),
         u.facility ? pill('Facility', 'accent', 'Utility or facility unit without process piping.') : null,
         areaBtn(u.area),
         h('span', { class: 'tw-chip', 'data-tip': `BioSTEAM class ${u.cls}`, tabindex: '0' }, h('span', { class: 'tw-mono', text: u.cls }))),
@@ -241,6 +255,8 @@ export function createInspector(el, ctx, ui, { close }) {
     // design
     const designRows = Object.entries(st?.design ?? {});
     if (designRows.length || xrows.length) wrap.appendChild(section('Design', designView(designRows, xrows, st?.extra, u), { id: 'design', open: active }));
+    const drawn = drawingNotesSection(id);
+    if (drawn) wrap.appendChild(drawn);
 
     // cost
     if (st && (st.installed_cost || st.utility_cost)) wrap.appendChild(section('Cost', costView(id, st), { id: 'cost' }));
@@ -620,7 +636,8 @@ export function createInspector(el, ctx, ui, { close }) {
       { key: 'tag', label: 'Unit', header: true, get: (x) => x.unit.label, render: (x) => unitBtn(x.unit.id) },
       { key: 'name', label: 'Name', get: (x) => x.unit.name },
       { key: 'cost', label: 'Installed', units: 'M$', num: true, get: (x) => x.state?.installed_cost ?? 0, render: (x) => (x.state?.installed_cost ? num(x.state.installed_cost / 1e6, 'sig3') : DASH) },
-      { key: 'active', label: 'State', get: (x) => (x.state?.active === false ? 1 : 0), render: (x) => (x.state?.active === false ? pill('Idle', 'neutral') : pill('Active', 'good')) },
+      { key: 'active', label: 'State', get: (x) => (x.state?.extra?.bypassed ? 2 : x.state?.active === false ? 1 : 0),
+        render: (x) => (x.state?.extra?.bypassed ? pill('Bypassed', 'warn') : x.state?.active === false ? pill('Idle', 'neutral') : pill('Operating', 'good')) },
     ], { rows: s.units, sortKey: 'cost', sortDir: -1, dense: true, onRowClick: (x) => select({ type: 'unit', id: x.unit.id }), rowLabel: (x) => `Inspect ${x.unit.label} ${x.unit.name}`, caption: `Units of ${a.name}` });
     wrap.appendChild(section(`Units (${s.units.length})`, t.el, { id: 'area-units' }));
     const c = compareId();

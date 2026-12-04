@@ -151,6 +151,7 @@ export function createPlantView(api) {
     add(response, h('div', { class: 'lab-heat__bar' }, h('span', { class: 'lab-heat__title', text: 'Simulated grid' }), select), heat.el, heatInfo);
     const p = res.point ?? (res.available ? null : { target_conc: api.values()['feeding.target_conc'], max_n_spikes: api.values()['feeding.max_n_spikes'] });
     const onGrid = res.available || ['missing_point', 'cap_outside'].includes(res.code);
+    heat.setLayout({ minFont: api.minFont?.() ?? 12 });
     heat.update({
       rows: T, cols: C, values: grid.map((r) => r.map((x) => (isNum(x) ? x * scale : null))), status: surface.status,
       rowLabel: 'glucose target', colLabel: 'Spike cap (maximum number of spikes)', lowerIsBetter: m.lowerIsBetter,

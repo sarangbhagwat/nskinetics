@@ -58,6 +58,27 @@ export function harvestTime(run) {
   return run?.t?.length ? run.t[run.t.length - 1] : 0;
 }
 
+// Largest value of the main pools up to harvest, per run (the frames of one
+// batch are read 60 times a second).
+const MAXIMA = new WeakMap();
+const FRAME_POOLS = ['glucose', 'ethanol', 'isobutanol', 'cells'];
+function batchMaxima(run) {
+  let mx = MAXIMA.get(run);
+  if (mx) return mx;
+  const { i } = locate(run.t, harvestTime(run));
+  const n = Math.min(run.t.length - 1, i + 1);
+  mx = {};
+  for (const key of FRAME_POOLS) {
+    const y = run.series?.[key];
+    let hi = 0;
+    if (y) for (let k = 0; k <= n; k += 1) if (isNum(y[k]) && y[k] > hi) hi = y[k];
+    mx[key] = hi;
+  }
+  MAXIMA.set(run, mx);
+  return mx;
+}
+const gPerL = (v) => (v >= 9.95 ? v.toFixed(0) : v.toFixed(1));
+
 /**
  * Payload of the `fermentor:frame` bus event at batch time `time`.
  *
@@ -66,8 +87,14 @@ export function harvestTime(run) {
  * @param {object} [o]
  * @param {number} [o.spikeWindow]      h; `spike` is true while a spike fired within this window before `time`
  *                                      (default: two rows of the output grid)
- * @returns {{t, tau, volumeFraction, glucose, ethanol, isobutanol, cells, aerated, spike}|null}
+ * @returns {{t, tau, volumeFraction, glucose, ethanol, isobutanol, cells, aerated, spike,
+ *            progress, glucoseFraction, ethanolFraction, isobutanolFraction, cellsFraction, label}|null}
  *   `volumeFraction` = working volume now / working volume at harvest.
+ *   Added for a stronger picture in the 3D view (all optional for a consumer):
+ *   `progress` = t / tau; `<pool>Fraction` = the pool now / its largest value
+ *   in this batch up to harvest (0 when the batch never has any), all in [0, 1];
+ *   `label` = a one-line readout, e.g. "t 21.8 h · glucose 42 g/L · ethanol 96 g/L"
+ *   (isobutanol is added for a batch that makes it).
  */
 export function frameAt(run, time, { spikeWindow } = {}) {
   if (!run?.t?.length || !run.series?.glucose) return null;
@@ -80,15 +107,22 @@ export function frameAt(run, time, { spikeWindow } = {}) {
   const times = run.events?.spike_times?.length ? run.events.spike_times : run.events?.spikes ?? [];
   const spike = times.some((s) => t >= s && t - s <= window);
   const aerobic = valueAt(run, 'aerobic', t);
+  const glucose = Math.max(0, v('glucose')), ethanol = Math.max(0, v('ethanol'));
+  const isobutanol = Math.max(0, v('isobutanol')), cells = Math.max(0, v('cells'));
+  const mx = batchMaxima(run);
+  const part = (value, key) => (mx[key] > 1e-9 ? clamp(value / mx[key], 0, 1) : 0);
   return {
     t, tau,
     volumeFraction: vEnd > 0 ? clamp(v('volume', 1) / vEnd, 0, 1) : 1,
-    glucose: Math.max(0, v('glucose')), ethanol: Math.max(0, v('ethanol')),
-    isobutanol: Math.max(0, v('isobutanol')), cells: Math.max(0, v('cells')),
+    glucose, ethanol, isobutanol, cells,
     aerated: aerobic === null
       ? (isNum(run.events?.aeration_end) ? t < run.events.aeration_end : false)
       : aerobic > 0.5,
     spike,
+    progress: tau > 0 ? clamp(t / tau, 0, 1) : 1,
+    glucoseFraction: part(glucose, 'glucose'), ethanolFraction: part(ethanol, 'ethanol'),
+    isobutanolFraction: part(isobutanol, 'isobutanol'), cellsFraction: part(cells, 'cells'),
+    label: `t ${t.toFixed(1)} h · glucose ${gPerL(glucose)} g/L · ethanol ${gPerL(ethanol)} g/L${mx.isobutanol > 0.05 ? ` · isobutanol ${gPerL(isobutanol)} g/L` : ''}`,
   };
 }
 

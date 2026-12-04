@@ -493,6 +493,8 @@ html, body { height: 100%; margin: 0; overflow: hidden; background: var(--bg); }
 .tw-legend__swatch--line { width: 18px; height: 4px; border: 0; }
 .tw-legend__swatch--line.is-dashed { background: repeating-linear-gradient(90deg, var(--sw) 0 5px, transparent 5px 8px); }
 .tw-legend__swatch--line.is-dotted { background: repeating-linear-gradient(90deg, var(--sw) 0 2px, transparent 2px 4px); }
+.tw-legend__swatch--line.is-banded { height: 6px; background: repeating-linear-gradient(90deg, var(--sw) 0 4px, color-mix(in srgb, var(--sw) 35%, var(--surface)) 4px 6px); }
+.tw-legend__swatch--line.is-thin-dashed { height: 2px; background: repeating-linear-gradient(90deg, var(--sw) 0 4px, transparent 4px 7px); }
 .tw-legend__swatch--line.is-double { height: 6px; background: linear-gradient(var(--sw) 0 2px, transparent 2px 4px, var(--sw) 4px 6px); }
 .tw-legend__swatch--line.is-thick { height: 7px; }
 .tw-legend__swatch--line.is-thin { height: 2px; }

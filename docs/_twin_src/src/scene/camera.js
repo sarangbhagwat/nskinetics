@@ -61,6 +61,7 @@ export class CameraRig {
     this.limits = null;
     this.tween = null;
     this.homeBox = new THREE.Box3(new THREE.Vector3(-50, 0, -50), new THREE.Vector3(50, 20, 50));
+    this.keepClear = [];
   }
 
   /** Site extents: orbit limits and the box the home view frames. */
@@ -106,8 +107,17 @@ export class CameraRig {
     this.controls.maxDistance = Math.max(this.baseMaxDistance, 1.3 * this.homeView().distance);
   }
 
+  /**
+   * Keep the orbit centre on the site. The camera moves by the same amount:
+   * otherwise panning against the edge would leave the centre behind and the
+   * camera would back away from it with every drag.
+   */
   clampTarget() {
-    if (this.limits) this.controls.target.clamp(this.limits.min, this.limits.max);
+    if (!this.limits) return;
+    const t = this.controls.target;
+    _v.copy(t);
+    t.clamp(this.limits.min, this.limits.max);
+    if (_v.x !== t.x || _v.y !== t.y || _v.z !== t.z) this.camera.position.add(_v.subVectors(t, _v));
   }
 
   resize(w, h) {
@@ -173,12 +183,47 @@ export class CameraRig {
     this.onChange?.();
   }
 
+  /**
+   * Rectangles of the view (container pixels: {left, top, width, height})
+   * that framing keeps clear, e.g. an open legend card in a corner.
+   */
+  setKeepClear(rects) {
+    this.keepClear = (rects ?? []).filter((r) => r && r.width > 4 && r.height > 4).slice(0, 3);
+    this.updateLimits();
+  }
+
   /** Uncovered rectangle of the viewport in NDC, shrunk by `margin` (a fraction of the viewport) on every side. */
   freeRect(margin = 0) {
     const { w, h } = this.size;
     const { left, right, top, bottom } = this.insets;
     const m = margin * 2;
     return { x0: (left / w) * 2 - 1 + m, x1: 1 - (right / w) * 2 - m, y0: (bottom / h) * 2 - 1 + m, y1: 1 - (top / h) * 2 - m };
+  }
+
+  /**
+   * The rectangles a framed object may use (NDC, without margin): the free
+   * rectangle, or, when something stands in a corner of it (see
+   * setKeepClear), the alternatives that step aside of it horizontally or
+   * vertically. The fit takes the one that shows the object largest.
+   */
+  freeRects() {
+    const { w, h } = this.size;
+    const i = this.insets;
+    let list = [{ l: i.left, t: i.top, r: w - i.right, b: h - i.bottom }];
+    for (const o of this.keepClear ?? []) {
+      const next = [];
+      for (const f of list) {
+        const ol = Math.max(f.l, o.left), or = Math.min(f.r, o.left + o.width), ot = Math.max(f.t, o.top), ob = Math.min(f.b, o.top + o.height);
+        if (or - ol < 2 || ob - ot < 2) { next.push(f); continue; }
+        const fw = f.r - f.l, fh = f.b - f.t;
+        for (const c of [{ ...f, l: or }, { ...f, r: ol }, { ...f, t: ob }, { ...f, b: ot }]) {
+          if (c.r - c.l >= 0.45 * fw && c.b - c.t >= 0.45 * fh) next.push(c);
+        }
+        if (!next.length) next.push(f);
+      }
+      list = next;
+    }
+    return list.map((f) => ({ x0: (f.l / w) * 2 - 1, x1: (f.r / w) * 2 - 1, y0: 1 - (f.b / h) * 2, y1: 1 - (f.t / h) * 2 }));
   }
 
   /** NDC bounding rectangle of a box seen from `target + dir * d`, or null if a corner is behind the camera. */
@@ -198,18 +243,16 @@ export class CameraRig {
 
   /**
    * Smallest distance along `dir` (unit vector from the target to the camera)
-   * at which every corner of the box is inside the uncovered rectangle.
+   * at which every corner of the box is inside the NDC rectangle `free`.
    */
-  fitDistance(box, target, dir, margin = 0.06) {
-    const cam = this.camera.clone();
-    const free = this.freeRect(margin);
+  fitDistance(box, target, dir, free, cam = this.camera.clone()) {
     const fits = (d) => {
       const r = this.projectBox(box, target, dir, d, cam);
       return !!r && r.x0 >= free.x0 && r.x1 <= free.x1 && r.y0 >= free.y0 && r.y1 <= free.y1;
     };
     let lo = 2, hi = Math.max(50, this.camera.far * 0.45);
     if (!fits(hi)) return hi;
-    for (let i = 0; i < 26; i++) { const mid = (lo + hi) / 2; if (fits(mid)) hi = mid; else lo = mid; }
+    for (let i = 0; i < 24; i++) { const mid = (lo + hi) / 2; if (fits(mid)) hi = mid; else lo = mid; }
     return hi;
   }
 
@@ -218,13 +261,24 @@ export class CameraRig {
    * along the ground so that the box sits in the middle of the uncovered
    * rectangle (in perspective the near half of a box looks larger than the
    * far half, so looking at its centre leaves it off-centre and smaller).
+   * `margin` is a fraction of the viewport kept free on every side.
    * @returns {{target: THREE.Vector3, distance: number}}
    */
   fit(box, dir, margin = 0.06) {
+    let best = null;
+    for (const rect of this.freeRects()) {
+      const f = this.fitIn(box, dir, rect, margin);
+      if (!best || f.distance < best.distance) best = f;
+    }
+    return best;
+  }
+
+  fitIn(box, dir, rect, margin) {
     const cam = this.camera.clone();
+    const m = margin * 2;
+    const free = { x0: rect.x0 + m, x1: rect.x1 - m, y0: rect.y0 + m, y1: rect.y1 - m };
     const target = box.getCenter(new THREE.Vector3());
-    let distance = this.fitDistance(box, target, dir, margin);
-    const free = this.freeRect(0);
+    let distance = this.fitDistance(box, target, dir, free, cam);
     const horizontal = Math.hypot(dir.x, dir.z);
     if (horizontal > 1e-3 && dir.y > 0.2) {
       const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
@@ -238,7 +292,7 @@ export class CameraRig {
         const sx = (ex * halfW) / horizontal, sz = (ey * halfH) / dir.y / horizontal;
         target.x += dir.z * sx - dir.x * sz;
         target.z += -dir.x * sx - dir.z * sz;
-        distance = this.fitDistance(box, target, dir, margin);
+        distance = this.fitDistance(box, target, dir, free, cam);
       }
     }
     return { target, distance };
@@ -251,12 +305,20 @@ export class CameraRig {
    * @param {object} [opts] {duration, azimuth, polar, margin, minDistance}
    */
   frameBox(box, { duration, azimuth, polar, margin = 0.08, minDistance = 9 } = {}) {
-    _s.setFromVector3(_v.copy(this.camera.position).sub(this.controls.target));
-    const theta = azimuth ?? _s.theta;
-    const phi = polar ?? THREE.MathUtils.clamp(_s.phi, 0.72, 1.12);
+    const here = this.view();
+    const theta = azimuth ?? here.azimuth;
+    const phi = polar ?? THREE.MathUtils.clamp(here.polar, 0.72, 1.12);
     const dir = new THREE.Vector3().setFromSphericalCoords(1, phi, theta);
     const { target, distance } = this.fit(box, dir, margin);
     this.flyTo(target.clone().addScaledVector(dir, Math.max(minDistance, distance)), target, duration);
+    return { azimuth: theta, polar: phi };
+  }
+
+  /** Compass direction and elevation the camera has, or is flying to: {azimuth, polar}. */
+  view() {
+    if (this.tween) return { azimuth: this.tween.to.theta, polar: this.tween.to.phi };
+    _s.setFromVector3(_v.copy(this.camera.position).sub(this.controls.target));
+    return { azimuth: _s.theta, polar: _s.phi };
   }
 
   /** The whole plant, as large as the free viewport allows (see HOME_VIEWS). */

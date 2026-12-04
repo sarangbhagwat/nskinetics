@@ -16,14 +16,24 @@
 //        mount's container fills the panel body (class tw-ws); it scrolls with the body
 //   ui.openWorkspace(id)
 //   ui.toast(message, kind?)         kind: 'info' | 'good' | 'warn' | 'bad'
-//   ui.openDialog({title, body: Node, wide?}) -> {close()}
+//   ui.openDialog({title, body: Node, wide?, onClose?}) -> {close()}
+//        onClose(): called once, with no arguments, however the dialog closes (close
+//        button, Esc, backdrop click, close(), closeAll); after the dialog has left the
+//        DOM and focus has returned to the element focused before it opened, so it may
+//        move focus itself; return value ignored, exceptions logged.
 //   ui.ready()                       call once everything is registered: shows the active
 //                                    workspace and the first-run welcome
 //   extras: ui.select(sel, {focus}), ui.openCompare(), ui.openHelp(), ui.layout() -> current insets
 //
+// Insets (scene.setInsets(insets), ui.layout(), event ui:layout {...insets, mode}):
+//   {left, right, top, bottom,              CSS px of the viewport covered by panels
+//    legend: {x, y, width, height, collapsed} | null}
+//   legend: the floating legend card, CSS px relative to the viewport's top-left corner;
+//   re-published whenever a panel or the legend opens, closes or resizes.
+//
 // Bus: listens to state:* (scenario, compareScenario, selection, overlay, theme,
 // workspace, labels, flowAnimation, cutaway), ui:toast; emits camera:focus,
-// scene:highlight, ui:layout {left, right, top, bottom, mode}.
+// scene:highlight, ui:layout {left, right, top, bottom, legend, mode}.
 import './styles.css';
 import { h, icon, iconButton, workspaceIcon, store, nextId } from './dom.js';
 import { createDialogs, createToasts, createTooltips, focusables } from './widgets.js';
@@ -115,6 +125,7 @@ export function createUI(root, ctx) {
   let scene = null;
   let isReady = false;
   let lastInsets = null;
+  let legend = null; // createLegend() below; read by reportInsets
 
   function computeMode() {
     const w = window.innerWidth;
@@ -180,10 +191,19 @@ export function createUI(root, ctx) {
       left = rail.offsetWidth + (panels.side.open ? side.offsetWidth : 0);
       right = panels.insp.open ? inspEl.offsetWidth : 0;
     }
-    const insets = { left: Math.round(left), right: Math.round(right), top: 0, bottom: Math.round(bottom) };
+    const insets = { left: Math.round(left), right: Math.round(right), top: 0, bottom: Math.round(bottom), legend: null };
     main.style.setProperty('--inset-left', `${insets.left}px`);
     main.style.setProperty('--inset-right', `${insets.right}px`);
     main.style.setProperty('--inset-bottom', `${insets.bottom}px`);
+    // The legend card floats over the 3D view at bottom-left (12 px from the
+    // panel edges): publish its final rectangle, in CSS px relative to the
+    // viewport's top-left corner, so the scene can keep the plant clear of it.
+    const lg = legend?.el;
+    if (lg && lg.isConnected && lg.offsetWidth) {
+      const vh = viewport.clientHeight || main.clientHeight;
+      insets.legend = { x: insets.left + 12, y: Math.round(vh - insets.bottom - 12 - lg.offsetHeight),
+        width: lg.offsetWidth, height: lg.offsetHeight, collapsed: !!legend.collapsed };
+    }
     const key = JSON.stringify(insets);
     if (key === lastInsets) return;
     lastInsets = key;
@@ -374,7 +394,9 @@ export function createUI(root, ctx) {
   };
 
   const topbar = createTopbar(topbarEl, ctx, ui);
-  const legend = createLegend(vpUI, ctx, ui);
+  legend = createLegend(vpUI, ctx, ui);
+  // re-publish the insets when the legend opens, closes or resizes
+  try { new ResizeObserver(() => { if (isReady) reportInsets(); }).observe(legend.el); } catch { /* old browsers */ }
   const inspector = createInspector(inspEl, ctx, ui, { close: () => userPanel('insp', false) });
 
   registerWorkspace({ id: 'explore', title: 'Explore', icon: 'explore', order: 0, mount: (el) => mountExplore(el, ctx, ui) });

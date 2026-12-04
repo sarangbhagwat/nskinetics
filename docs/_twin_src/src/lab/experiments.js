@@ -16,6 +16,11 @@
 // model does something none of them describes) and `explain(ref, test)`
 // writes the explanation from the two runs.
 //
+// Optional fields: `intro` (what the student must know about the model before
+// predicting), `also(env)` + `labels.also` (a third batch that puts the result
+// in context; passed to `explain(ref, test, also)`), `next` (the id of the
+// experiment to do afterwards).
+//
 //   env = {scenario, base, baseRun, refRun?, plantData}
 //     base     baselineInputs(scenario)
 //     baseRun  the scenario's own batch (simulateBatch of the baseline inputs)
@@ -47,6 +52,8 @@ const productText = (run, p = mainProduct(run)) => (bothProducts(run)
   ? `${fix(titer(run, 'ethanol'), 1)} g/L ethanol + ${fix(titer(run, 'isobutanol'), 1)} g/L isobutanol`
   : `${fix(titer(run, p), 1)} g/L ${p}`);
 const productSum = (run) => titer(run, 'ethanol') + titer(run, 'isobutanol');
+/** g of product (both alcohols) per litre and hour of batch time. */
+const productivity = (run) => (hours(run) > 0 ? productSum(run) / hours(run) : 0);
 /** The product that takes most of the glycolysis capacity away at harvest. */
 export function limitingProduct(run) {
   const inh = regulationAt(run, harvestTime(run))?.r1?.inhibition;
@@ -76,38 +83,56 @@ export const EXPERIMENTS = [
   {
     id: 'batch_vs_fed',
     title: 'Batch or fed-batch?',
-    summary: 'The same total sugar, charged at once or fed in spikes.',
-    question: 'Give the cells the same total sugar in two ways: all of it in the first charge (batch), or part of it later as concentrated spikes (fed-batch, as the plant does). Which makes more product?',
+    summary: 'Take the sugar spikes away and run a plain batch from the same first charge.',
+    intro: 'Know this first: the kinetic model has no substrate or osmotic inhibition. A high sugar level by itself does not slow these cells, so this experiment shows what feeding does to titer, batch time and productivity. It cannot show what very high sugar does to real yeast; the explanation comes back to that.',
+    question: 'The plant charges the fermentor once, then tops the sugar up with small spikes of syrup each time it runs low (fed-batch). Take the spikes away: one charge, no feeding (a plain batch). What do the spikes buy, and at what price?',
     choices: [
-      { id: 'fed', text: 'Fed-batch: it avoids the high sugar level at the start.' },
-      { id: 'same', text: 'About the same: the sugar level is not what limits the cells.' },
-      { id: 'batch', text: 'Batch: the cells have all the sugar from the first hour.' },
+      { id: 'tradeoff', text: 'More product per litre, but slowly: productivity (g/L/h) falls.' },
+      { id: 'both', text: 'More product per litre at no cost in productivity.' },
+      { id: 'nothing', text: 'Hardly anything: the batch ends at about the same titer either way.' },
     ],
-    labels: { ref: 'Fed-batch (plant)', test: 'Batch, same sugar' },
-    applies: ({ baseRun }) => (R(baseRun).n_spikes ?? 0) >= 1 && sugarLoading(R(baseRun)) > 0,
+    labels: { ref: 'Fed-batch (plant)', test: 'Batch: no spikes', also: 'Batch: all sugar at once' },
+    // only where the spikes are actually eaten: a batch that stalls with sugar left shows no contrast
+    applies: ({ baseRun }) => (R(baseRun).n_spikes ?? 0) >= 1 && (R(baseRun).glucose_residual ?? 0) < 5 && sugarLoading(R(baseRun)) > 0,
     reference: () => ({}),
-    test: ({ refRun }) => ({ 'feeding.max_n_spikes': 0, 'feeding.target_conc': sugarLoading(R(refRun)) }),
-    lookAt: { chart: 'main', text: 'Compare the glucose curves: the saw-teeth of the fed-batch against the single decline of the batch.' },
+    test: () => ({ 'feeding.max_n_spikes': 0 }),
+    // the same total sugar in one charge: equal to the fed-batch in this model, not in a real yeast
+    also: ({ refRun }) => ({ 'feeding.max_n_spikes': 0, 'feeding.target_conc': sugarLoading(R(refRun)) }),
+    next: 'volume_guard',
+    lookAt: { chart: 'main', text: 'Follow the product curve: the two batches run together until the plain batch is out of sugar; the fed-batch then climbs on slowly, spike after spike.' },
     outcome(ref, test) {
-      const p = mainProduct(ref);
-      const d = rel(titer(test, p), titer(ref, p));
-      return d < -0.03 ? 'fed' : d > 0.03 ? 'batch' : 'same';
+      const dT = rel(productSum(ref), productSum(test));
+      if (dT <= 0.03) return 'nothing';
+      return rel(productivity(ref), productivity(test)) < -0.03 ? 'tradeoff' : 'both';
     },
-    explain(ref, test) {
-      const p = mainProduct(ref);
-      const pk = (run) => peak(run, 'glucose').value;
+    explain(ref, test, also) {
+      const a = R(ref), b = R(test);
+      const dP = productSum(ref) - productSum(test), dTau = a.tau - b.tau;
+      const more = rel(sugarLoading(a), sugarLoading(b));
       const out = [
-        `Fed-batch: ${spikes(R(ref).n_spikes)}, glucose never above ${fix(pk(ref), 0)} g/L, ${fix(titer(ref, p), 1)} g/L ${p} after ${fix(hours(ref), 1)} h. `
-        + `Batch with the same sugar (${fix(sugarLoading(R(ref)), 0)} g per litre of final broth): glucose starts at ${fix(pk(test), 0)} g/L, ${fix(titer(test, p), 1)} g/L ${p} after ${fix(hours(test), 1)} h.`,
+        `Plain batch: ${productText(test)} after ${fix(b.tau, 1)} h, ${fix(productivity(test), 2)} g/L/h. `
+        + `Fed-batch: ${spikes(a.n_spikes)} added ${pct(more, 0)} more sugar and ${fix((a.volume_ratio - 1) * 100, 0)} % more volume; ${productText(ref)} after ${fix(a.tau, 1)} h, ${fix(productivity(ref), 2)} g/L/h.`,
       ];
-      const d = rel(titer(test, p), titer(ref, p));
-      if (Math.abs(d) <= 0.03) {
-        out.push(`The titers differ by ${pct(Math.abs(d), 1)}. In this model the sugar level itself does not slow the cells: glycolysis has no substrate-inhibition term. What stops the batch is the product, and the same sugar gives the same product either way.`);
+      const dProd = rel(productivity(ref), productivity(test));
+      const loss = (run) => regulationAt(run, harvestTime(run))?.r1?.inhibition?.total ?? 0;
+      if (rel(productSum(ref), productSum(test)) <= 0.03) {
+        out.push(`The spikes changed the titer by only ${pct(Math.abs(rel(productSum(ref), productSum(test))), 1)}: the cells could not use the extra sugar (${fix(a.glucose_residual, 0)} g/L glucose left at harvest).`);
+      } else if (dProd < -0.03) {
+        out.push(`The spikes bought ${fix(dP, 1)} g/L more product and cost ${fix(dTau, 1)} h: the plain batch made its ${fix(productSum(test), 1)} g/L in ${fix(b.tau, 1)} h, the extra ${fix(dP, 1)} g/L took ${dTau > b.tau ? 'even longer' : `another ${fix(dTau, 1)} h`}. `
+          + `That product is made late, against product inhibition: by the fed-batch's harvest ${pct(loss(ref), 0)} of the glycolysis capacity is switched off (plain batch at its harvest: ${pct(loss(test), 0)}). Feeding raises the titer and pays for it in fermentor time.`);
       } else {
-        out.push(`The ${d > 0 ? 'batch' : 'fed-batch'} ends ${pct(Math.abs(d), 0)} higher. Look at when the product reaches inhibiting levels in each run: that, not the sugar level, sets how much of the sugar is used.`);
+        const pyr = atHarvest(test, 'pyruvate');
+        out.push(`The spikes bought ${fix(dP, 1)} g/L more product in ${fix(dTau, 1)} h more, fast enough that productivity did not fall (${fix(productivity(test), 2)} → ${fix(productivity(ref), 2)} g/L/h): this strain still works well at the higher titer.`
+          + (pyr > 5 ? ` The plain batch was also harvested with ${fix(pyr, 0)} g/L pyruvate not yet converted (the batch time is read when glucose runs out); the spikes gave the later steps time to catch up.` : ''));
       }
-      const dt = hours(test) - hours(ref);
-      out.push(`The batch is ${fix(Math.abs(dt), 1)} h ${longerShorter(dt)}. Real yeast is also stressed by very high sugar (osmotic stress), which this model leaves out, so a real plant has one more reason to feed in spikes: it can start with less water to remove later and still keep the sugar level moderate.`);
+      if (also) {
+        const c = R(also);
+        const same = Math.abs(rel(productSum(also), productSum(ref))) <= 0.03;
+        out.push(`What the model leaves out: charge all that sugar at once (${fix(peak(also, 'glucose').value, 0)} g/L at the start) and it gives ${productText(also)} after ${fix(c.tau, 1)} h, `
+          + `${same ? 'the same titer as the fed-batch' : `against ${productText(ref)} for the fed-batch`}, because nothing in it penalises a high sugar level. `
+          + 'A real yeast would add osmotic stress: at very high sugar it grows more slowly, diverts carbon to glycerol and can stall. That is a main reason real plants feed in spikes, and this lab cannot show it.');
+      }
+      out.push('Feeding has a second price, volume: every spike dilutes the broth. The experiment “A spike feed that is too dilute” shows it.');
       return out;
     },
   },
@@ -119,7 +144,7 @@ export const EXPERIMENTS = [
     question: 'The plant blows air through the broth for the first hours, then stops. Switch the air off after half an hour instead. What do you lose?',
     choices: [
       { id: 'cells', text: 'Cells: fewer of them, so a slower batch or less product.' },
-      { id: 'nothing', text: 'Nothing: yeast ferments without air anyway.' },
+      { id: 'nothing', text: 'Nothing that matters: yeast ferments without air anyway.' },
       { id: 'yield', text: 'Yield: without air more sugar ends up as CO₂.' },
     ],
     labels: { ref: 'With stage-1 air (plant)', test: 'Air off after 0.5 h' },
@@ -131,7 +156,8 @@ export const EXPERIMENTS = [
       const p = mainProduct(ref);
       const dTau = rel(hours(test), hours(ref)), dT = rel(titer(test, p), titer(ref, p));
       const dX = rel(R(test).cell_density, R(ref).cell_density);
-      if (Math.abs(dTau) < 0.03 && Math.abs(dT) < 0.02 && Math.abs(dX) < 0.03) return 'nothing';
+      // fewer cells that cost neither time nor product are no loss
+      if (dTau <= 0.03 && dT >= -0.02) return 'nothing';
       if (dX < -0.03 || dTau > 0.03 || dT < -0.02) return 'cells';
       return rel(yieldOf(test, p), yieldOf(ref, p)) < -0.01 ? 'yield' : 'other';
     },
@@ -142,6 +168,9 @@ export const EXPERIMENTS = [
         `With air until ${fix(a.aeration_end, 1)} h the culture took up ${fix(a.cumulative_O2, 0)} mmol O₂ per litre and ended with ${fix(a.cell_density, 1)} g/L cells. Without it: ${fix(b.cell_density, 1)} g/L cells.`,
         `Product: ${fix(titer(ref, p), 1)} → ${fix(titer(test, p), 1)} g/L ${p}; batch time ${fix(a.tau, 1)} → ${fix(b.tau, 1)} h; spikes used ${a.n_spikes} → ${b.n_spikes}.`,
       ];
+      if (rel(hours(test), hours(ref)) <= 0.03 && rel(titer(test, p), titer(ref, p)) >= -0.02) {
+        out.push(`In this scenario the thinner culture costs neither time nor product: the batch is held back by product inhibition, not by the number of cells, so the air mostly bought cells it did not need.`);
+      }
       const dy = yieldOf(test, p) - yieldOf(ref, p);
       out.push(dy > 0.0005
         ? `The yield rose from ${fix(yieldOf(ref, p), 3)} to ${fix(yieldOf(test, p), 3)} g/g: with air, part of the sugar is respired to CO₂ and built into extra cells instead of product. The plant pays that price for a culture dense enough to finish the batch.`
@@ -198,14 +227,14 @@ export const EXPERIMENTS = [
   {
     id: 'ehrlich_on',
     title: 'Switch on the isobutanol pathway',
-    summary: 'Give the ethanol strain the five enzymes of the Ehrlich branch.',
-    question: 'Give this ethanol strain the five enzymes that turn pyruvate into isobutanol. Where does the sugar go now?',
+    summary: 'Give the ethanol strain the five enzymes that lead from pyruvate to isobutanol.',
+    question: 'Give this ethanol strain the five enzymes that turn pyruvate into isobutanol: three borrowed from valine biosynthesis (ALS, KARI, DHAD) and the two Ehrlich steps (KDC, ADH). Where does the sugar go now?',
     choices: [
       { id: 'split', text: 'It splits: part to isobutanol, part still to ethanol.' },
       { id: 'all_ibo', text: 'Nearly all of it to isobutanol.' },
       { id: 'none', text: 'Still nearly all to ethanol.' },
     ],
-    labels: { ref: 'Ethanol strain (plant)', test: 'With the Ehrlich pathway' },
+    labels: { ref: 'Ethanol strain (plant)', test: 'With the isobutanol pathway' },
     applies: ({ base, baseRun, plantData }) => !(base.parameters.k_13 > 0 && titer(baseRun, 'isobutanol') > 1) && !!donor(plantData),
     reference: () => ({}),
     test: ({ plantData }) => {
@@ -358,7 +387,7 @@ export const EXPERIMENTS = [
     summary: 'Ten times more yeast in the inoculum.',
     question: 'Start with ten times more yeast. How much shorter is the batch?',
     choices: [
-      { id: 'little', text: 'Somewhat shorter: only the start-up phase is faster.' },
+      { id: 'little', text: 'Hardly: only the start-up is quicker; the long tail stays.' },
       { id: 'half', text: 'About half the time.' },
       { id: 'tenth', text: 'About a tenth of the time.' },
     ],
@@ -375,10 +404,17 @@ export const EXPERIMENTS = [
       const a = R(ref), b = R(test);
       const mu = peak(ref, 'mu').value;
       const out = [
-        `The batch time went from ${fix(a.tau, 1)} to ${fix(b.tau, 1)} h (${fix(Math.abs(b.tau - a.tau), 1)} h ${longerShorter(b.tau - a.tau)}).`,
+        `Ten times the yeast, and the batch time went from ${fix(a.tau, 1)} to ${fix(b.tau, 1)} h: ${fix(Math.abs(b.tau - a.tau), 1)} h ${longerShorter(b.tau - a.tau)} (${pct(Math.abs(rel(b.tau, a.tau)), 0)}).`,
       ];
-      if (mu > 0) out.push(`Early on the cells multiply exponentially, at up to μ = ${fix(mu, 2)} 1/h in this run. Ten times more cells save the time the culture needs for one ten-fold increase: ln(10)/μ ≈ ${fix(Math.log(10) / mu, 1)} h at that rate, more where growth is slower.`);
-      out.push(`The long part of the batch is the product-inhibited tail, and the inoculum does not change it (${productText(ref)} → ${productText(test)}). Nobody sets the batch time: it is read off the simulation as the moment glucose bottoms out, and the plant sizes its fermentors from it (see “Plant”).`);
+      const airMoved = (a.aeration_end ?? 0) - (b.aeration_end ?? 0);
+      if (mu > 0) {
+        out.push(`Early on the cells multiply exponentially, at up to μ = ${fix(mu, 2)} 1/h in this run. Ten times more cells save the time the culture needs for one ten-fold increase: ln(10)/μ ≈ ${fix(Math.log(10) / mu, 1)} h at that rate, more where growth is slower.`
+          + (airMoved > 0.05 ? ` You can see it in the aeration: the air went off at ${fix(b.aeration_end, 1)} h instead of ${fix(a.aeration_end, 1)} h.` : ''));
+      }
+      out.push((b.tau > a.tau
+        ? `After that head start nothing is gained, and here the rest of the batch even ran ${fix(b.tau - a.tau + Math.max(0, airMoved), 1)} h longer: `
+        : 'The long part of the batch is the product-inhibited tail, and the inoculum does not change it: ')
+        + `the titer is the same (${productText(ref)} → ${productText(test)}). Nobody sets the batch time: it is read off the simulation as the moment glucose bottoms out, and the plant sizes its fermentors from it (see “Plant”).`);
       return out;
     },
   },
@@ -391,7 +427,8 @@ export const EXPERIMENTS = [
     choices: [
       { id: 'rate', text: 'Rate: a much shorter batch; titer and yield barely move.' },
       { id: 'titer', text: 'Titer: much more product per litre.' },
-      { id: 'worse', text: 'It backfires: product is lost.' },
+      { id: 'worse', text: 'It backfires: product or time is lost.' },
+      { id: 'little', text: 'Little: glycolysis capacity is not what limits this strain.' },
     ],
     labels: { ref: 'Strain as in the plant', test: 'Glycolysis × 2' },
     applies: () => true,
@@ -404,7 +441,8 @@ export const EXPERIMENTS = [
       const dY = rel(yieldOf(test, p), yieldOf(ref, p));
       if (dT < -0.1 || dY < -0.1) return 'worse';
       if (dT > 0.1) return 'titer';
-      return dTau < -0.15 ? 'rate' : 'other';
+      if (dTau < -0.15) return 'rate';
+      return dTau > 0.1 ? 'worse' : 'little';
     },
     explain(ref, test) {
       const p = mainProduct(ref);
@@ -436,7 +474,7 @@ export const EXPERIMENTS = [
   },
 ];
 
-/** A scenario of the data whose strain has the Ehrlich pathway on (the donor of the "switch on" experiment). */
+/** A scenario of the data whose strain has the isobutanol pathway (r13..r17) on: the donor of the "switch on" experiment. */
 function donor(plantData) {
   const all = plantData?.scenarios ?? {};
   const on = (s) => s?.kinetics?.parameters?.k_13 > 0 && s.kinetics.parameters.k_14 > 0;

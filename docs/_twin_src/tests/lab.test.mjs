@@ -368,7 +368,14 @@ test('frames: the fermentor:frame payload over a batch', () => {
     close(list[59].volumeFraction, 1, 1e-9);
     let last = 0;
     for (const f of list) {
-      assert.deepEqual(Object.keys(f).sort(), ['aerated', 'cells', 'ethanol', 'glucose', 'isobutanol', 'spike', 't', 'tau', 'volumeFraction']);
+      // the README fields, unchanged, plus the additive ones for the 3D view
+      for (const k of ['t', 'tau', 'volumeFraction', 'glucose', 'ethanol', 'isobutanol', 'cells', 'aerated', 'spike']) assert.ok(k in f, k);
+      assert.deepEqual(Object.keys(f).sort(), ['aerated', 'cells', 'cellsFraction', 'ethanol', 'ethanolFraction', 'glucose', 'glucoseFraction',
+        'isobutanol', 'isobutanolFraction', 'label', 'progress', 'spike', 't', 'tau', 'volumeFraction']);
+      close(f.progress, tau > 0 ? f.t / tau : 1, 1e-12);
+      for (const k of ['glucoseFraction', 'ethanolFraction', 'isobutanolFraction', 'cellsFraction', 'progress']) assert.ok(f[k] >= 0 && f[k] <= 1, `${id} ${k} ${f[k]}`);
+      assert.match(f.label, /^t \d+\.\d h · glucose \d+(\.\d)? g\/L · ethanol \d+(\.\d)? g\/L( · isobutanol \d+(\.\d)? g\/L)?$/);
+      assert.equal(/isobutanol/.test(f.label), run.results.isobutanol_titer > 0.05, `${id}: isobutanol in the label only for a batch that makes it`);
       assert.equal(f.tau, tau);
       assert.ok(f.volumeFraction > 0 && f.volumeFraction <= 1);
       assert.ok(f.volumeFraction >= last - 1e-9, 'the volume never shrinks');
@@ -377,6 +384,11 @@ test('frames: the fermentor:frame payload over a batch', () => {
       assert.equal(typeof f.aerated, 'boolean');
       assert.equal(typeof f.spike, 'boolean');
     }
+    // fractions are relative to the largest value of the batch: each pool reaches 1 once, glucose early, the main product at the end
+    for (const k of ['glucose', 'ethanol', 'cells']) if (Math.max(...list.map((f) => f[k])) > 1e-6) assert.ok(Math.max(...list.map((f) => f[`${k}Fraction`])) > 0.97, `${id} ${k}Fraction reaches 1`);
+    assert.ok(list[0].glucoseFraction > 0.8 && list[59].glucoseFraction < list[0].glucoseFraction);
+    assert.equal(list[0].progress, 0);
+    close(list[59].progress, 1, 1e-12);
     assert.equal(list[0].aerated, true, 'the batch starts aerated');
     assert.equal(list[59].aerated, false);
     // spike is true right after each spike time and false before the first one

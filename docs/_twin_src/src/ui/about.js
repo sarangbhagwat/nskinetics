@@ -67,6 +67,11 @@ export function mountAbout(el, ctx) {
   const ext = (href, text) => h('a', { href, target: '_blank', rel: 'noopener', text });
   const has = (x) => (Array.isArray(x) ? x.length > 0 : x != null && !(typeof x === 'object' && !Object.keys(x).length));
   const sensCount = data.scenarioIds.filter((id) => has(data.scenario(id).tea?.sensitivity)).length;
+  // "How the 3D model is drawn": scene.globalDrawingNotes() (optional), e.g. exaggerated pipe diameters
+  const drawList = h('ul', { class: 'tw-list' });
+  const drawSec = section('How the 3D model is drawn', h('div', {},
+    h('p', { class: 'tw-note', text: 'The 3D plant is a teaching drawing built from the simulated sizes; where it departs from them, it says so here and in each unit\'s "How this is drawn" notes.' }), drawList), { id: 'drawing' });
+  drawSec.hidden = true;
   const availability = [
     ['Scenarios', `${data.scenarioIds.length}: ${data.scenarioIds.map((id) => data.scenario(id).label).join(' · ')}`],
     ['TEA sensitivity', sensCount ? `exported for ${sensCount} of ${data.scenarioIds.length} scenarios` : 'not exported'],
@@ -99,7 +104,19 @@ export function mountAbout(el, ctx) {
         h('li', {}, ext(DOCS, 'NSKinetics documentation')),
         h('li', {}, ext(REPO, 'NSKinetics source code on GitHub')),
         h('li', {}, ext('https://biosteam.readthedocs.io/en/latest/', 'BioSTEAM documentation')))), { id: 'cite' }),
+    drawSec,
     section('Keyboard shortcuts', shortcutList(), { id: 'keys', open: false }),
     section('Licence', h('p', {}, 'NSKinetics and this digital twin are released under the MIT licence. ', ext(`${REPO}/blob/main/LICENSE`, 'Read the licence'), '. Three.js (MIT) renders the 3D view.'), { id: 'licence', open: false }));
   el.appendChild(body);
+  fillDrawing();
+  // the scene may be attached after this workspace mounts
+  ctx.bus?.on?.('ui:layout', () => { if (!drawList.childElementCount) fillDrawing(); });
+
+  function fillDrawing() {
+    let notes = [];
+    try { notes = ctx.scene?.globalDrawingNotes?.() ?? []; } catch (e) { console.error('[ui] scene.globalDrawingNotes failed', e); }
+    if (!Array.isArray(notes)) notes = [];
+    drawList.replaceChildren(...notes.map((t) => h('li', { text: String(t) })));
+    drawSec.hidden = !notes.length;
+  }
 }

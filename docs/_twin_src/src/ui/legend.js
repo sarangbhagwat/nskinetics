@@ -11,7 +11,7 @@ import { h, icon } from './dom.js';
 import { overlayScale } from '../core/overlays.js';
 import { store } from './dom.js';
 
-const TRANSFORM_NOTE = { log: 'log scale', 'signed-sqrt': 'signed √ scale', linear: 'linear scale' };
+const TRANSFORM_NOTE = { log: 'log scale', sqrt: 'square-root scale', 'signed-sqrt': 'signed √ scale', linear: 'linear scale' };
 
 export function createLegend(host, ctx, ui) {
   const { bus, state, data } = ctx;
@@ -33,7 +33,7 @@ export function createLegend(host, ctx, ui) {
 
   /** Line swatch; non-colour cue from the entry: dashed | dotted | double | thick (pattern), or dashed: true. */
   function lineSwatch(p) {
-    const pattern = p.pattern ?? (p.dashed ? 'dashed' : 'solid');
+    const pattern = p.cue ?? p.pattern ?? (p.dashed ? 'dashed' : 'solid');
     return h('span', { class: `tw-legend__swatch tw-legend__swatch--line is-${pattern}`, style: { '--sw': p.color }, 'aria-hidden': 'true' });
   }
 
@@ -94,9 +94,13 @@ export function createLegend(host, ctx, ui) {
     if (scale.target === 'streams') { for (const id of Object.keys(sc.streams)) { total++; if (scale.streamValue(id) != null) n++; } }
     else { for (const id of Object.keys(sc.units)) { total++; if (scale.unitValue(id) != null) n++; } }
     box.appendChild(h('p', { class: 'tw-legend__desc', text: scale.description }));
-    box.appendChild(h('p', { class: 'tw-legend__meta' },
-      h('span', { class: 'tw-legend__swatch tw-legend__swatch--none' }),
-      h('span', { text: `Uncoloured: no value (no flow or idle). ${n} of ${total} ${scale.target === 'streams' ? 'streams' : 'units'} carry a value.` })));
+    const what = scale.target === 'streams' ? 'streams' : 'units';
+    if (n < total) {
+      box.appendChild(h('p', { class: 'tw-legend__meta' },
+        h('span', { class: 'tw-legend__swatch tw-legend__swatch--none', 'aria-hidden': 'true' }),
+        h('span', {}, h('strong', { text: 'No value / not applicable' }),
+          h('span', { text: ` (drawn uncoloured): ${total - n} of ${total} ${what}${scale.target === 'streams' ? ', for example no flow' : ', for example idle units or utility facilities'}.` }))));
+    }
   }
   for (const k of ['overlay', 'scenario', 'theme']) bus.on(`state:${k}`, render);
   bus.on('ui:layout', ({ left = 0, right = 0 } = {}) => {
@@ -105,5 +109,5 @@ export function createLegend(host, ctx, ui) {
     if (want !== collapsed) { collapsed = want; render(); }
   });
   render();
-  return { render };
+  return { render, el: box, get collapsed() { return collapsed; } };
 }

@@ -57,6 +57,7 @@
 .lab-body { display: block; }
 .lab-right { container: labr / inline-size; min-width: 0; }
 .lab-right > * + * { margin-top: var(--lab-gap); }
+.lab-stage > * + * { margin-top: var(--lab-gap); }
 .lab-right > .lab-results { margin-top: 10px; }
 .lab--wide .lab-body { display: grid; grid-template-columns: minmax(280px, 34%) minmax(0, 1fr); gap: 0 16px; align-items: start; }
 .lab--wide .lab-left { position: sticky; top: calc(var(--lab-bar-h, 118px) + var(--lab-bar-top, 0px)); max-height: calc(var(--lab-view-h, 100vh) - var(--lab-bar-h, 118px) - 4px); overflow: auto; overscroll-behavior: contain; padding: 10px 10px 16px 0; border-right: 1px solid var(--border); }
@@ -99,26 +100,28 @@
 
 /* charts */
 .lab-chart { min-width: 0; }
+.lab-chart__plot { min-width: 0; }
 .lab-chart__svg { display: block; width: 100%; overflow: visible; touch-action: pan-y; font-family: var(--font-ui); border-radius: 4px; }
 .lab-chart__gridline { stroke: var(--border); stroke-width: 1; opacity: .7; }
 .lab-chart__zero, .lab-chart__axis { stroke: var(--muted); stroke-width: 1; }
-.lab-chart__tick { fill: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
-.lab-chart__label { fill: var(--muted); font-size: 11px; }
-.lab-chart__line { fill: none; stroke: var(--text); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-.lab-chart__line--plant { stroke-width: 1.5; opacity: .8; stroke-linecap: butt; }
-.lab-chart__line--pin { stroke-width: 1.5; opacity: .9; stroke-linecap: butt; }
+/* one text size per chart, set from JS (chart.js: 12 px in a side panel, 14 px in the large view, 16 px or more in Present) */
+.lab-chart__tick { fill: var(--muted); font-size: var(--lab-fs, 12px); font-variant-numeric: tabular-nums; }
+.lab-chart__label { fill: var(--muted); font-size: var(--lab-fs, 12px); }
+.lab-chart__line { fill: none; stroke: var(--text); stroke-width: var(--lab-lw, 2px); stroke-linejoin: round; stroke-linecap: round; }
+.lab-chart__line--plant { opacity: .8; stroke-linecap: butt; }
+.lab-chart__line--pin { opacity: .9; stroke-linecap: butt; }
 .lab-chart__after { fill: var(--surface-2); opacity: .75; }
 .lab-chart__spike { fill: var(--muted); }
 .lab-chart__mark { stroke: var(--text); stroke-width: 1; opacity: .55; }
 .lab-chart__mark--air { stroke-dasharray: 3 3; }
-.lab-chart__marktext { fill: var(--muted); font-size: 10.5px; }
+.lab-chart__marktext { fill: var(--muted); font-size: var(--lab-fs, 12px); }
 .lab-chart__ref { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 1 3; }
-.lab-chart__endtick { stroke-width: 2; }
-.lab-chart__endtext { fill: var(--text); font-size: 10.5px; }
-.lab-chart__play { stroke: var(--accent); stroke-width: 1.5; }
+.lab-chart__endtick { fill: none; stroke-width: 1.5; }
+.lab-chart__endtext { fill: var(--text); font-size: var(--lab-fs, 12px); }
+.lab-chart__play { stroke: var(--accent); stroke-width: 2; }
 .lab-chart__playknob { fill: var(--accent); }
 .lab-chart__cursor { stroke: var(--text); stroke-width: 1; stroke-dasharray: 2 2; opacity: .7; }
-.lab-chart__curtext { fill: var(--text); font-size: 10.5px; font-weight: 600; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; }
+.lab-chart__curtext { fill: var(--text); font-size: var(--lab-fs, 12px); font-weight: 600; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; }
 .lab-chart__dot { stroke: var(--surface); stroke-width: 2; }
 .lab-chart__hit { cursor: crosshair; }
 .lab-chart__msg { padding: 28px 12px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: var(--radius); }
@@ -128,7 +131,7 @@
 .lab-legend__row--head { color: var(--muted); font-size: 11px; min-height: 26px; }
 .lab-legend__time { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lab-legend__run { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.1; white-space: nowrap; }
-.lab-legend__dash .lab-chart__line { stroke: var(--text); }
+.lab-legend__dash .lab-chart__line { stroke: var(--text); stroke-width: 2px; }
 .lab-legend__toggle { display: flex; align-items: center; min-width: 0; min-height: 22px; padding: 0 2px; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
 button.lab-legend__toggle { cursor: pointer; }
 .lab-legend__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -147,6 +150,7 @@ button.lab-legend__toggle { cursor: pointer; }
 .lab-playback__row--sub { margin-top: 6px; justify-content: space-between; flex-wrap: wrap; }
 .lab-play { min-width: 82px; justify-content: center; }
 .lab-scrub { flex: 1; min-width: 60px; accent-color: var(--accent); }
+.lab-play__readout { margin-top: 6px !important; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; min-height: 18px; }
 .lab-play__time { flex: none; min-width: 92px; text-align: right; font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
 
 /* tabs */
@@ -259,7 +263,7 @@ button.lab-legend__toggle { cursor: pointer; }
 .lab-heat__cell--none { fill: var(--surface-2); stroke: var(--border); stroke-dasharray: 2 2; }
 .lab-heat__cell:focus-visible, .lab-heat__cell:hover { stroke: var(--text); stroke-width: 1.5; }
 .lab-heat__x { stroke: var(--muted); stroke-width: 1.2; fill: none; }
-.lab-heat__val { fill: var(--text); font-size: 9.5px; font-variant-numeric: tabular-nums; pointer-events: none; }
+.lab-heat__val { fill: var(--text); font-size: var(--lab-fs, 12px); font-variant-numeric: tabular-nums; pointer-events: none; }
 .lab-heat__val--on { fill: var(--accent-contrast); }
 .lab-heat__corner { fill: none; stroke: var(--text); stroke-width: 1.6; pointer-events: none; }
 .lab-heat__base { fill: var(--surface); stroke: var(--text); stroke-width: 1.2; pointer-events: none; }
@@ -303,3 +307,39 @@ button.lab-legend__toggle { cursor: pointer; }
 @media (prefers-reduced-motion: no-preference) {
   .lab-btn, .lab-seg__btn, .lab-tab, .lab-exp__open { transition: background-color .12s, border-color .12s; }
 }
+
+/* ------------------------------------------------------------ Present mode
+   Toggled by the "Present" button of the bar (aria-pressed, localStorage
+   tw.lab.present, shared with the distillation lab). The control column, the
+   results table, the tiles and the status box go away; the main chart takes
+   the height of the view and its text is 16 px or more (set in chart.js). */
+.lab-present-btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); font-weight: 600; }
+.lab--present .lab-left, .lab--present .lab-results, .lab--present .lab-status { display: none; }
+.lab--present .lab-right > .lab-stage { margin-top: var(--lab-gap); }
+.lab--present .lab-legend { font-size: 15px; }
+.lab--present .lab-legend__row { min-height: 28px; grid-template-columns: minmax(0, 1fr) repeat(var(--lab-runs, 1), 64px); }
+.lab--present .lab-legend--many .lab-legend__row { grid-template-columns: minmax(0, 1fr) repeat(var(--lab-runs, 1), 56px); }
+.lab--present .lab-legend__row--head { font-size: 13px; min-height: 32px; }
+.lab--present .lab-play__readout { font-size: 16px; }
+.lab--present .lab-play__time { font-size: 14px; }
+.lab--present .lab-note, .lab--present .lab-exp__q, .lab--present .lab-exp__why p, .lab--present .lab-exp__verdict, .lab--present .lab-exp__choice, .lab--present .lab-calc { font-size: 15px; }
+/* wide: readout, toolbar and playback beside the plot; the bar shrinks to one line */
+.lab--pwide .lab-stage { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 26%); grid-template-rows: repeat(4, auto) 1fr; gap: 10px 18px; align-items: start; }
+.lab--pwide .lab-main, .lab--pwide .lab-main > .lab-chart { display: contents; }
+.lab--pwide .lab-stage > *, .lab--pwide .lab-main > *, .lab--pwide .lab-main > .lab-chart > * { grid-column: 2; margin-top: 0; min-width: 0; }
+.lab--pwide .lab-main > .lab-chart > .lab-chart__plot { grid-column: 1; grid-row: 1 / -1; }
+.lab--pwide .lab-main__tools { margin-bottom: 0; }
+.lab--pwide .lab-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 6px 12px; }
+.lab--pwide .lab-bar__row { display: contents; }
+.lab--pwide .lab-bar__scenario { flex: 0 1 auto; max-width: 200px; order: 1; }
+.lab--pwide .lab-pill { order: 2; }
+.lab--pwide .lab-kpis { order: 3; flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0; }
+.lab--pwide .lab-present-btn { order: 4; }
+.lab--pwide .lab-expand { order: 5; }
+.lab--pwide .lab-bar__changed, .lab--pwide .lab-bar__row--state > .lab-btn { display: none; }
+.lab--pwide .lab-kpi { flex-direction: row; align-items: baseline; gap: 6px; padding: 0; background: none; }
+.lab--pwide .lab-kpi__label { font-size: 13px; overflow: visible; }
+.lab--pwide .lab-kpi__value { font-size: 18px; }
+.lab--pwide .lab-kpi__unit { font-size: 13px; }
+.lab--pwide .lab-kpi__delta { min-height: 0; font-size: 13px; }
+.lab--pwide .lab-kpi__delta:not(.is-moved) { display: none; }

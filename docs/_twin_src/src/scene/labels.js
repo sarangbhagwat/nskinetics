@@ -10,10 +10,16 @@
 // Decluttering, redone only when the camera or the scene changed:
 //   * a unit tag appears once the unit is large enough on screen, so big
 //     equipment is named from far away and pumps only when you get close;
-//   * labels are placed in priority order (pinned > areas > units by screen
-//     size > boundary streams) and a label that would overlap an already
-//     placed one is dropped;
-//   * pinned labels (selected, hovered, highlighted) are always shown.
+//     landmark equipment that runs (columns, fermentors, dryer, boiler) is
+//     named from any distance, and idle equipment yields to running equipment;
+//   * area names sit on the ground at the outer corner of their pad, where
+//     they cover no equipment;
+//   * a label whose anchor is hidden behind other equipment is not shown;
+//   * labels are placed in priority order (pinned > landmarks > areas > units
+//     by screen size > boundary streams) and a label that would overlap an
+//     already placed one is dropped;
+//   * pinned labels (selected, hovered, highlighted) are always shown, above
+//     their object at the end of a leader line, so they never cover it.
 // The layer never takes pointer events.
 import * as THREE from 'three';
 
@@ -29,6 +35,8 @@ const CSS = `
 .tws-label.tws-detail i{display:inline}
 .tws-label.tws-pin{border-color:var(--tws-accent);box-shadow:0 0 0 1px var(--tws-accent),0 2px 6px rgba(0,0,0,.25);z-index:2}
 .tws-label.tws-pin i{display:inline}
+.tws-label em{position:absolute;left:50%;top:100%;width:0;border-left:1.5px solid var(--tws-accent);transform-origin:0 0;display:none;pointer-events:none}
+.tws-label.tws-led em{display:block}
 .tws-area{background:var(--tws-area);color:var(--tws-area-fg);border:0;font-weight:600;font-size:11.5px;padding:2px 8px;border-radius:10px;letter-spacing:.02em;box-shadow:none}
 .tws-area b{font:700 12px/1.25 var(--font-ui,system-ui,sans-serif);margin-right:6px;opacity:.85}
 .tws-area i{color:inherit;margin:0;display:inline}
@@ -71,7 +79,7 @@ function releaseStyle() {
   if (styleUsers <= 0) { document.getElementById('tws-style')?.remove(); styleUsers = 0; }
 }
 
-const _v = new THREE.Vector3();
+const _v = new THREE.Vector3(), _hit = new THREE.Vector3(), _ray = new THREE.Ray();
 
 export class LabelLayer {
   constructor(container) {
@@ -157,7 +165,7 @@ export class LabelLayer {
       }
       if (l.text !== it.text || l.sub !== it.sub) {
         l.text = it.text; l.sub = it.sub;
-        l.progress = undefined;
+        l.progress = undefined; l.lead = null; l.leadKey = '';
         l.el.textContent = '';
         const b = document.createElement('b'); b.textContent = it.text; l.el.appendChild(b);
         if (it.sub) { const i = document.createElement('i'); i.textContent = it.sub; l.el.appendChild(i); }
@@ -166,6 +174,8 @@ export class LabelLayer {
       l.pos.copy(it.pos);
       l.size = it.size ?? 4;
       l.parentSize = it.parentSize ?? 0;       // an area that shares its pad with others: see update()
+      l.rank = it.rank ?? 0;                   // 1 landmark, 0 ordinary, -1 idle in this scenario
+      l.box = it.box ?? null;                  // world box of the labelled object (leader placement, occlusion)
       if (it.progress !== undefined && l.progress !== it.progress) {
         l.progress = it.progress;
         let bar = l.el.querySelector('u');
@@ -182,12 +192,19 @@ export class LabelLayer {
   }
 
   setPinned(keys) { this.pinned = keys; }
+  /** Boxes that can hide a label anchor: [{id, box: THREE.Box3}] (the equipment). */
+  setOccluders(list) { this.occluders = list; }
   setEnabled(on) { this.enabled = !!on; }
   setTheme(theme) { this.root.classList.toggle('tws-dark', theme === 'dark'); }
 
-  /** Small name tooltip at a position of the container (null hides it). */
-  showTip(html, x, y) {
-    if (!html) { this.tip.style.opacity = '0'; return; }
+  /**
+   * Small name tooltip next to the pointer (null hides it). `labelKeys` are
+   * the labels that say the same: while one of them is on screen the tooltip
+   * stays away, so the name is not shown twice.
+   */
+  showTip(html, x, y, labelKeys = []) {
+    this.tipKeys = html ? labelKeys : [];
+    if (!html) { this.tip.style.opacity = '0'; this.tipOn = false; return; }
     if (this.tipText !== html.key) {
       this.tip.textContent = '';
       const b = document.createElement('b'); b.textContent = html.tag; this.tip.appendChild(b);
@@ -195,10 +212,18 @@ export class LabelLayer {
       this.tipText = html.key;
       this.tipW = this.tip.offsetWidth;
     }
-    const w = this.root.clientWidth;
-    const tx = Math.min(Math.max(4, x + 14), Math.max(4, w - (this.tipW ?? 120) - 4));
-    this.tip.style.transform = `translate(${Math.round(tx)}px,${Math.round(Math.max(4, y - 30))}px)`;
-    this.tip.style.opacity = '1';
+    const w = this.root.clientWidth, h = this.root.clientHeight;
+    const tx = Math.min(Math.max(4, x + 16), Math.max(4, w - (this.tipW ?? 120) - 4));
+    const ty = y + 22 + 26 > h ? y - 34 : y + 22;                // below the pointer, off the object
+    this.tip.style.transform = `translate(${Math.round(tx)}px,${Math.round(Math.max(4, ty))}px)`;
+    this.tipOn = true;
+    this.syncTip();
+  }
+
+  syncTip() {
+    if (!this.tipOn) return;
+    const dup = (this.tipKeys ?? []).some((k) => this.labels.get(k)?.shown);
+    this.tip.style.opacity = dup ? '0' : '1';
   }
 
   /**
@@ -227,6 +252,17 @@ export class LabelLayer {
     const pxScale = height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));   // px per metre at 1 m
     const fx0 = this.insets.left, fx1 = width - this.insets.right, fy0 = this.insets.top, fy1 = height - this.insets.bottom;
     const SPLIT = 430;            // px size of a shared pad from which its areas are named one by one
+    const eye = camera.position;
+    const occluders = this.occluders ?? [];
+    const hidden = (l, dist) => {
+      _ray.origin.copy(eye);
+      _ray.direction.copy(l.pos).sub(eye).normalize();
+      for (const o of occluders) {
+        if (o.id === l.id && l.type === 'unit') continue;
+        if (_ray.intersectBox(o.box, _hit) && _hit.distanceTo(eye) < dist - 0.6 && !o.box.containsPoint(l.pos)) return true;
+      }
+      return false;
+    };
     const cand = [];
     for (const l of this.labels.values()) {
       const pin = this.pinned.has(l.key);
@@ -235,7 +271,7 @@ export class LabelLayer {
       const cx = (_v.x * 0.5 + 0.5) * width, cy = (-_v.y * 0.5 + 0.5) * height;
       const onScreen = _v.z > -1 && _v.z < 1 && cx > fx0 - 8 && cx < fx1 + 8 && cy > fy0 - 4 && cy < fy1 + 24;
       if (onScreen) {
-        const dist = Math.max(1, camera.position.distanceTo(l.pos));
+        const dist = Math.max(1, eye.distanceTo(l.pos));
         const px = (l.size * pxScale) / dist;
         if (l.type === 'area') {
           const shared = l.parentSize > 0;
@@ -244,13 +280,33 @@ export class LabelLayer {
         } else if (l.type === 'block') {
           show = px > 60 && px <= SPLIT;
           far = px < 150; prio = 1e6 + px; opacity = Math.min(1, 0.62 + px / 400);
-        } else if (l.type === 'unit') { show = pin || (this.enabled && px > 30); detail = px > 130; prio = px; }
-        else if (l.type === 'play') { show = true; prio = 2e9; }
+        } else if (l.type === 'unit') {
+          const landmark = l.rank > 0;
+          show = pin || (this.enabled && (px > 30 || (landmark && px > 8)));
+          detail = px > 130;
+          // running landmarks first, then areas, then the rest by size; idle equipment last
+          prio = landmark ? 3e6 + px : l.rank < 0 ? px * 0.2 : px;
+          if (l.rank < 0) opacity = 0.8;
+        } else if (l.type === 'play') { show = true; prio = 2e9; }
         else { show = pin || (this.enabled && dist < 75); prio = 10 - dist * 0.01; }
         if (pin) { prio = 1e9; detail = true; opacity = 1; }
+        else if (show && (l.type === 'unit' || l.type === 'stream') && hidden(l, dist)) show = false;
       }
       if (!show) { this.hide(l); continue; }
-      l.cx = cx; l.cy = cy;
+      l.cx = cx; l.cy = cy; l.ax = cx; l.ay = cy; l.led = false;
+      if ((pin || l.type === 'play') && l.type !== 'stream') {
+        // above the object, at the end of a leader line (the label must not cover what it names)
+        let top = cy;
+        if (l.box) {
+          for (let i = 0; i < 8; i++) {
+            _hit.set(i & 1 ? l.box.max.x : l.box.min.x, i & 2 ? l.box.max.y : l.box.min.y, i & 4 ? l.box.max.z : l.box.min.z).project(camera);
+            if (_hit.z < 1) top = Math.min(top, (-_hit.y * 0.5 + 0.5) * height);
+          }
+        }
+        l.ay = Math.min(cy, top + 2);
+        l.cy = l.ay - 16;
+        l.led = true;
+      }
       l.detail = detail || l.type !== 'unit';
       l.pin = pin || l.type === 'play'; l.prio = prio; l.far = far && !pin; l.opacity = opacity;
       cand.push(l);
@@ -258,22 +314,30 @@ export class LabelLayer {
     cand.sort((a, b) => b.prio - a.prio);
     const placed = [];
     const fw = fx1 - fx0;
+    const clash = (x0, x1, y0, y1, list) => list.some((p) => x0 < p.x1 && x1 > p.x0 && y0 < p.y1 && y1 > p.y0);
     for (const l of cand) {
       const w = l.detail || l.pin ? l.wFull : l.wTag;
       // a label near the edge of the free view slides inwards instead of being cut off
       const slide = (lw) => (fw > lw + 8 ? Math.min(Math.max(l.cx, fx0 + lw / 2 + 4), fx1 - lw / 2 - 4) : fx0 + fw / 2);
       l.cy = Math.min(Math.max(l.cy, fy0 + l.h + 8), fy1 - 2);
       l.sx = slide(w);
-      const x0 = l.sx - w / 2 - 2, x1 = l.sx + w / 2 + 2, y1 = l.cy - 3, y0 = y1 - l.h - 2;
+      let x0 = l.sx - w / 2 - 2, x1 = l.sx + w / 2 + 2, y1 = l.cy - 3, y0 = y1 - l.h - 2;
       let free = true;
-      if (!l.pin) {
-        for (const p of placed) { if (x0 < p.x1 && x1 > p.x0 && y0 < p.y1 && y1 > p.y0) { free = false; break; } }
+      if (l.pin) {
+        // pinned labels are always shown: stack upwards (then sideways) past the ones already placed
+        for (let k = 0; k < 9 && clash(x0, x1, y0, y1, placed); k++) {
+          l.cy -= l.h + 5;
+          if (l.cy < fy0 + l.h + 8) { l.cy = l.ay - 16; l.sx += (k % 2 ? -1 : 1) * (w * 0.5 + 10) * (k + 1) * 0.5; l.sx = Math.min(Math.max(l.sx, fx0 + w / 2 + 4), fx1 - w / 2 - 4); }
+          x0 = l.sx - w / 2 - 2; x1 = l.sx + w / 2 + 2; y1 = l.cy - 3; y0 = y1 - l.h - 2;
+        }
+      } else {
+        free = !clash(x0, x1, y0, y1, placed);
         // a unit tag that does not fit with its name may still fit alone
         if (!free && l.detail && l.type === 'unit') {
           l.sx = slide(l.wTag);
           const a0 = l.sx - l.wTag / 2 - 2, a1 = l.sx + l.wTag / 2 + 2;
-          free = true; l.detail = false;
-          for (const p of placed) { if (a0 < p.x1 && a1 > p.x0 && y0 < p.y1 && y1 > p.y0) { free = false; break; } }
+          l.detail = false;
+          free = !clash(a0, a1, y0, y1, placed);
           if (free) { placed.push({ x0: a0, x1: a1, y0, y1 }); this.show(l, l.wTag); continue; }
         }
       }
@@ -281,16 +345,29 @@ export class LabelLayer {
       placed.push({ x0, x1, y0, y1 });
       this.show(l, w);
     }
+    this.syncTip();
   }
 
   show(l, w) {
     const x = Math.round(l.sx - w / 2), y = Math.round(l.cy - l.h - 4);
-    const cls = `${l.detail ? ' tws-detail' : ''}${l.pin ? ' tws-pin' : ''}${l.far ? ' tws-far' : ''}`;
+    const cls = `${l.detail ? ' tws-detail' : ''}${l.pin ? ' tws-pin' : ''}${l.far ? ' tws-far' : ''}${l.led ? ' tws-led' : ''}`;
     if (cls !== l.cls) {
-      l.el.classList.toggle('tws-detail', !!l.detail); l.el.classList.toggle('tws-pin', !!l.pin && l.type !== 'play'); l.el.classList.toggle('tws-far', !!l.far);
+      l.el.classList.toggle('tws-detail', !!l.detail); l.el.classList.toggle('tws-pin', !!l.pin && l.type !== 'play');
+      l.el.classList.toggle('tws-far', !!l.far); l.el.classList.toggle('tws-led', !!l.led);
       l.cls = cls;
     }
     if (x !== l.x || y !== l.y) { l.el.style.transform = `translate(${x}px,${y}px)`; l.x = x; l.y = y; }
+    if (l.led) {
+      // leader from the bottom centre of the label to the object
+      const dx = Math.round(l.ax - (x + w / 2)), dy = Math.round(l.ay - (y + l.h));
+      const key = `${dx}|${dy}`;
+      if (key !== l.leadKey) {
+        if (!l.lead || !l.lead.isConnected) { l.lead = document.createElement('em'); l.el.appendChild(l.lead); }
+        l.lead.style.height = `${Math.max(0, Math.hypot(dx, dy) - 1).toFixed(1)}px`;
+        l.lead.style.transform = `rotate(${Math.atan2(-dx, Math.max(1, dy)).toFixed(4)}rad)`;
+        l.leadKey = key;
+      }
+    }
     const op = (l.opacity ?? 1).toFixed(2);
     if (!l.shown || l.op !== op) { l.el.style.opacity = op; l.shown = true; l.op = op; }
   }
