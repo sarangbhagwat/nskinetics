@@ -115,7 +115,14 @@ export function mountEconomics(el, ctx, ui) {
     const capitalPerYear = (t.annual_depreciation ?? 0);
     const items = [];
     if (top && aoc) items.push(['Feedstock dominates', `${top.item} costs ${num(M(top.cost_per_year), '1f')} M$/y: ${pct(top.cost_per_year / aoc, 0)} of the annual operating cost of ${num(M(aoc), '1f')} M$/y. A 10 % change in its price moves the operating cost by ${pct((0.1 * top.cost_per_year) / aoc, 1)}.`]);
-    if (aoc) items.push(['Operating cost split', `Materials ${pct(mat / aoc, 0)}, utilities ${pct(util / aoc, 0)} (bought natural gas and disposal; steam, power and cooling are made on site), fixed costs ${pct(fixed / aoc, 0)}.`]);
+    if (aoc) {
+      const bought = m.heat.liveSteam.filter((l) => l.cost > 0);
+      const boughtCost = bought.reduce((a, l) => a + l.cost * hours, 0);
+      const steamNote = bought.length
+        ? ` The jet cooker's high-pressure steam is the exception: it is bought (${num(M(boughtCost), '1f')} M$/y, under materials).`
+        : '';
+      items.push(['Operating cost split', `Materials ${pct(mat / aoc, 0)}, utilities ${pct(util / aoc, 0)} (bought natural gas and ash disposal), fixed costs ${pct(fixed / aoc, 0)}. Process steam comes from the on-site boiler, power from its turbogenerator and cooling from the cooling tower and chiller, so they cost only the natural gas they burn.${steamNote}`]);
+    }
     if (coRevenue && aoc) items.push(['Co-products pay part of the bill', `${coproducts.map((c) => c.item).join(' and ')} earn ${num(M(coRevenue), '1f')} M$/y, offsetting ${pct(coRevenue / aoc, 0)} of the operating cost.`]);
     if (kgAlcohol > 0 && aoc) items.push(['Cost per kg of alcohol', `Operating cost ÷ alcohol output = ${num(aoc / kgAlcohol, '0.3f')} $/kg before co-product credits, ${num((aoc - coRevenue) / kgAlcohol, '0.3f')} $/kg after them.`]);
     if (biggestArea && t.installed_equipment_cost) items.push(['Capital', `${num(M(t.TCI), '0f')} M$ of capital must earn 15 % per year. ${areaName} is the most expensive area (${pct(biggestArea.installed_cost / t.installed_equipment_cost, 0)} of installed equipment).${capitalPerYear ? ` Depreciation alone is ${num(M(capitalPerYear), '1f')} M$/y.` : ''}`]);

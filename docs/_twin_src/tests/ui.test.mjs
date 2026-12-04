@@ -17,7 +17,7 @@ import {
   num, qty, pct, signed, delta, toSI, toDelimited, compareValues, money, conv, sci, humanize, DASH,
 } from '../src/ui/format.js';
 import {
-  unitBalance, closureTone, unitEnergy, plantMetrics, areaSummary, KPIS, kpiValue, compareGroups,
+  unitBalance, closureTone, unitEnergy, plantMetrics, processHeating, areaSummary, KPIS, kpiValue, compareGroups,
   extraRows, streamTableRows, streamColumns,
 } from '../src/ui/metrics.js';
 import { niceTicks, logTicks, seriesColor, chemColor } from '../src/ui/charts.js';
@@ -277,4 +277,62 @@ test('firstSentence keeps abbreviations such as "S. cerevisiae"', () => {
   assert.equal(firstSentence('Wild-type S. cerevisiae strain. Second one.'), 'Wild-type S. cerevisiae strain.');
   assert.equal(firstSentence('No period'), 'No period');
   for (const id of ids) assert.ok(firstSentence(raw.scenarios[id].description).length > 10);
+});
+
+// ------------------------------------------------- heat, counted once (U1-U3)
+test('unitEnergy: double-booked units lead with the design or counted-once duty', () => {
+  for (const id of ['A', 'B', 'opt_PI_TRY_informed']) {
+    const sc = raw.scenarios[id];
+    const v = unitEnergy(raw, 'V406', id);
+    assert.equal(v.countedTwice, true);
+    assert.equal(v.headline.source, 'design');
+    close(v.headline.duty, sc.units.V406.extra.reactor_duty);
+    close(v.once.net, sc.units.V406.duty / 2);
+    const k = unitEnergy(raw, 'K330', id);
+    assert.equal(k.headline.source, 'once');
+    close(k.headline.duty, sc.units.K330.duty / 2);
+    // a column: heating (reboiler) and cooling (condenser) kept apart, nothing halved
+    const d = unitEnergy(raw, 'D201', id);
+    assert.equal(d.countedTwice, false);
+    assert.ok(d.once.heating > 0 && d.once.cooling < 0);
+    close(d.once.heating, d.heating);
+  }
+  // scenario A: the fermentors are cooled at 4.72 MW (not the booked 9.45 MW)
+  close(unitEnergy(raw, 'V406', 'A').headline.duty / 3.6e6, -4.7228, 1e-4);
+});
+
+test('process heating: jet-cooker steam included, double-booked duty counted once, basis gross', () => {
+  const MW = 3.6e6;
+  const expect = {};
+  for (const id of ['A', 'B', 'opt_PI_TRY_informed']) {
+    const sc = raw.scenarios[id];
+    // independent: every heating-agent duty of a non-facility unit, halving flagged units
+    const heating = new Set(raw.meta.utility_agents.filter((a) => a.kind === 'heating').map((a) => a.id));
+    let util = 0;
+    for (const u of raw.units.filter((x) => !x.facility)) {
+      const us = sc.units[u.id];
+      const d = (us.heat_utilities ?? []).filter((x) => heating.has(x.agent) && x.duty > 0).reduce((a, x) => a + x.duty, 0);
+      util += us.extra?.heat_utilities_counted_twice ? d / 2 : d;
+    }
+    // jet cooker: stream "steam" into E313, condensate leaves with s18
+    const steam = sc.streams.steam;
+    const live = steam.H - steam.F_mass * 4.18 * (sc.streams.s18.T - 298.15);
+    const alcohol = sc.tea.production.ethanol + sc.tea.production.isobutanol;
+    expect[id] = (util + live) / alcohol / 1000;
+    const h = processHeating(raw, id);
+    close(h.steam, live, 1e-9);
+    close(h.gross, util + live, 1e-9);
+    close(h.net, util + live - sc.units.HXN1001.extra.heating_saved, 1e-9);
+    const m = plantMetrics(raw, id);
+    close(m.heatingPerAlcohol, expect[id], 1e-9);
+    close(m.heatingNetPerAlcohol, (util + live - sc.units.HXN1001.extra.heating_saved) / alcohol / 1000, 1e-9);
+    assert.ok(h.steam / MW > 25 && h.steam / MW < 35, `jet-cooker steam ${h.steam / MW} MW`);
+  }
+  // pinned values (MJ/kg alcohol, gross): A 17.6, B 25.5, opt_PI_TRY_informed 21.7
+  close(Number(expect.A.toFixed(1)), 17.6); close(Number(expect.B.toFixed(1)), 25.5); close(Number(expect.opt_PI_TRY_informed.toFixed(1)), 21.7);
+  // the V406 heating artifact is flagged in B, counted once
+  const b = processHeating(raw, 'B').doubleBooked;
+  assert.deepEqual(b.map((d) => d.unit), ['V406']);
+  close(b[0].counted / MW, 3.0149, 1e-4);
+  assert.deepEqual(processHeating(raw, 'A').doubleBooked, []);
 });

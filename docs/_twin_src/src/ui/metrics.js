@@ -70,8 +70,16 @@ export function closureTone(closure) {
 // ----------------------------------------------------------------- energy
 /**
  * Heat utilities of one unit grouped by agent.
+ * BioSTEAM books the heat utility of some units twice (the exporter flags
+ * them with extra.heat_utilities_counted_twice: the fermentors V406 and the
+ * air compressor K330). heating/cooling/net are AS BOOKED; `once` holds the
+ * same totals counted once, and `headline` the duty the inspector leads with:
+ * the unit's own design duty (extra.reactor_duty) when it has one, else the
+ * counted-once net.
  * @returns {{agents: [{agent, kind, T, duty, flow, cost, n}], heating, cooling,
- *   net, power, utilityCost, countedTwice}}  duties kJ/h, flow kmol/h, cost $/h, power kW.
+ *   net, power, utilityCost, countedTwice, once: {heating, cooling, net},
+ *   headline: {duty, source: 'design'|'once'|'booked'} | null}}
+ *   duties kJ/h, flow kmol/h, cost $/h, power kW.
  */
 export function unitEnergy(raw, unitId, scId) {
   const st = raw.scenarios[scId]?.units?.[unitId];
@@ -88,15 +96,63 @@ export function unitEnergy(raw, unitId, scId) {
   }
   const agents = [...groups.values()];
   const hus = st.heat_utilities ?? [];
-  return {
-    agents,
-    heating: sum(hus.filter((h) => h.duty > 0).map((h) => h.duty)),
-    cooling: sum(hus.filter((h) => h.duty < 0).map((h) => h.duty)),
-    net: isNum(st.duty) ? st.duty : sum(hus.map((h) => h.duty)),
-    power: st.power ?? 0,
-    utilityCost: st.utility_cost ?? 0,
-    countedTwice: !!st.extra?.heat_utilities_counted_twice,
-  };
+  const countedTwice = !!st.extra?.heat_utilities_counted_twice;
+  const heating = sum(hus.filter((h) => h.duty > 0).map((h) => h.duty));
+  const cooling = sum(hus.filter((h) => h.duty < 0).map((h) => h.duty));
+  const net = isNum(st.duty) ? st.duty : sum(hus.map((h) => h.duty));
+  const f = countedTwice ? 0.5 : 1;
+  const once = { heating: heating * f, cooling: cooling * f, net: net * f };
+  let headline = null;
+  if (countedTwice && isNum(st.extra?.reactor_duty)) headline = { duty: st.extra.reactor_duty, source: 'design' };
+  else if (hus.length) headline = { duty: once.net, source: countedTwice ? 'once' : 'booked' };
+  return { agents, heating, cooling, net, power: st.power ?? 0, utilityCost: st.utility_cost ?? 0, countedTwice, once, headline };
+}
+
+/**
+ * Process heating of one scenario, gross of heat integration (kJ/h):
+ *  - heating-agent duties of the process units (facilities excluded), each
+ *    unit counted once (units flagged as double-booked are halved);
+ *  - live steam injected into a process unit (the jet cooker's purchased HP
+ *    steam, a boundary vapour stream of water): the heat it gives the mash,
+ *    its enthalpy minus that of its condensate at the unit's outlet
+ *    temperature (cp of liquid water, 4.18 kJ/kg/K; enthalpies are relative to
+ *    liquid at 25 °C).
+ * The heat exchanger network's saving (extra.heating_saved) is reported
+ * separately so the net (after integration) figure can be shown too.
+ */
+export const CP_WATER = 4.18; // kJ/kg/K
+export function processHeating(raw, scId) {
+  const sc = raw.scenarios[scId];
+  const kindOf = new Map((raw.meta.utility_agents ?? []).map((a) => [a.id, a.kind]));
+  let utility = 0;
+  const doubleBooked = [];
+  for (const u of raw.units) {
+    if (u.facility) continue;
+    const us = sc.units[u.id];
+    if (!us) continue;
+    const twice = !!us.extra?.heat_utilities_counted_twice;
+    let h = 0;
+    for (const hu of us.heat_utilities ?? []) if (kindOf.get(hu.agent) === 'heating' && hu.duty > 0) h += hu.duty;
+    if (twice && h > 0) doubleBooked.push({ unit: u.id, booked: h, counted: h / 2 });
+    utility += twice ? h / 2 : h;
+  }
+  const liveSteam = [];
+  for (const s of raw.streams) {
+    if (s.source || !s.sink) continue;
+    const x = sc.streams[s.id];
+    const unit = raw.units.find((u) => u.id === s.sink);
+    if (!x || !(x.F_mass > 0) || x.phase !== 'g' || !unit || unit.facility) continue;
+    if ((x.comp?.Water ?? 0) / x.F_mass < PURE_WATER || !isNum(x.H)) continue;
+    const outs = (unit.outs ?? []).map((id) => sc.streams[id]).filter((o) => o && o.F_mass > 0);
+    const mOut = sum(outs.map((o) => o.F_mass));
+    const Tout = mOut > 0 ? sum(outs.map((o) => o.F_mass * o.T)) / mOut : 298.15;
+    const duty = x.H - x.F_mass * CP_WATER * (Tout - 298.15);
+    liveSteam.push({ id: s.id, unit: unit.id, duty, enthalpy: x.H, F_mass: x.F_mass, Tout, cost: x.cost ?? 0 });
+  }
+  const steam = sum(liveSteam.map((l) => l.duty));
+  const hxnSaved = sum(raw.units.filter((u) => u.facility).map((u) => sc.units[u.id]?.extra?.heating_saved).filter(isNum));
+  const gross = utility + steam;
+  return { utility, steam, gross, net: gross - hxnSaved, hxnSaved, liveSteam, doubleBooked };
 }
 
 // ------------------------------------------------------------ plant level
@@ -139,15 +195,8 @@ export function plantMetrics(raw, scId) {
     .sort((a, b) => b.water - a.water);
   const water = sum(waterIn.map((w) => w.water));
 
-  let heating = 0;
-  for (const u of raw.units) {
-    if (u.facility) continue;
-    const us = sc.units[u.id];
-    for (const hu of us?.heat_utilities ?? []) {
-      const kind = (raw.meta.utility_agents ?? []).find((a) => a.id === hu.agent)?.kind;
-      if (kind === 'heating' && hu.duty > 0) heating += hu.duty;
-    }
-  }
+  const heat = processHeating(raw, scId);
+  const heating = heat.gross;
   const methaneIn = sum(boundary.map((s) => st(s.id)?.comp?.CH4 ?? 0));
   const elec = tea.electricity ?? {};
   const hours = raw.meta.operating_hours;
@@ -163,8 +212,10 @@ export function plantMetrics(raw, scId) {
     alcoholPerFeed: feedRate ? ((pureEtOH ?? etoh) + (pureIBO ?? ibo)) / feedRate : null,
     waterIntake: water,
     waterPerAlcohol: alcohol > 0 ? water / alcohol : null,
-    heatingDemand: heating, // kJ/h, process units only
-    heatingPerAlcohol: alcohol > 0 ? heating / alcohol / 1000 : null, // MJ/kg
+    heat, // processHeating(): gross, net, steam, hxnSaved, liveSteam, doubleBooked (kJ/h)
+    heatingDemand: heating, // kJ/h, gross of heat integration
+    heatingPerAlcohol: alcohol > 0 ? heating / alcohol / 1000 : null, // MJ/kg, gross
+    heatingNetPerAlcohol: alcohol > 0 ? heat.net / alcohol / 1000 : null, // MJ/kg, after the HXN
     methaneIn,
     methanePerAlcohol: alcohol > 0 ? methaneIn / alcohol : null,
     electricityConsumed: elec.consumed ?? null, // kW

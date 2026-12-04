@@ -206,7 +206,7 @@ export function createInspector(el, ctx, ui, { close }) {
         kv([
           ['Throughput', qty(Math.max(bal?.in ?? 0, st?.F_mass_in ?? 0), 'kg/h'), 'Total mass flow of the inlet streams.'],
           en && en.power ? ['Electricity', qty(en.power, 'kW'), en.power < 0 ? 'Negative: the unit produces electricity.' : 'Electric power drawn.'] : null,
-          en && en.net ? ['Net heat duty', qty(conv(en.net, 'MW'), 'MW'), 'Sum of the utility duties: + heating, − cooling.'] : null,
+          ...heatSummaryRows(en),
           st?.installed_cost ? ['Installed cost', money(st.installed_cost), 'Purchase cost times the bare-module factor.'] : null,
           ...keyRows.map(extraKv),
         ]),
@@ -381,8 +381,44 @@ export function createInspector(el, ctx, ui, { close }) {
     return out;
   }
 
+  /** Operating-summary heat lines: physically meaningful duties, counted once. */
+  function heatSummaryRows(en) {
+    if (!en || !en.agents.length) return [];
+    const MW = (x) => qty(conv(Math.abs(x), 'MW'), 'MW', 'sig3');
+    const booked = en.countedTwice ? ` BioSTEAM books this unit's utility twice (net ${num(conv(en.net, 'MW'), 'sig3')} MW as booked); the Energy section below shows both.` : '';
+    if (en.headline?.source === 'design') {
+      const d = en.headline.duty;
+      return [[`Reactor duty, ${d < 0 ? 'cooling' : 'heating'}`, MW(d), `Heat ${d < 0 ? 'removed from' : 'added to'} the broth, from the reactor's own design.${booked}`]];
+    }
+    const { heating, cooling } = en.once;
+    const rows = [];
+    const suffix = en.countedTwice ? ' (counted once)' : '';
+    if (heating > 0) rows.push([`Heating duty${suffix}`, MW(heating), `Heat supplied by heating utilities (steam, natural gas), for example a reboiler.${booked}`]);
+    if (cooling < 0) rows.push([`Cooling duty${suffix}`, MW(cooling), `Heat removed by cooling utilities (cooling water, chilled water), for example a condenser.${booked}`]);
+    return rows;
+  }
+
+  /** Tooltip for the plant's process-heating ratio: basis and components. */
+  function heatingTip(m) {
+    const H = m.heat;
+    const MW = (x) => `${num(conv(x, 'MW'), 'sig3')} MW`;
+    const parts = [`Gross, before heat integration: ${MW(H.gross)} in total = ${MW(H.utility)} of heating utilities on the process units (facilities excluded)`];
+    for (const l of H.liveSteam) parts.push(` + ${MW(l.duty)} of purchased live steam (${data.stream(l.id)?.name ?? l.id}) injected into ${l.unit}, counted as the heat it gives the mash (its enthalpy minus that of its condensate at ${num(l.Tout - 273.15, '0f')} °C)`);
+    let t = `${parts.join('')}, per kg of alcohol product.`;
+    for (const d of H.doubleBooked) {
+      const u = data.unit(d.unit);
+      t += ` ${d.unit} (${u?.name ?? ''}) books ${MW(d.booked)} of heating twice; it is counted once here (${MW(d.counted)}).`;
+      if (u?.kind === 'fermentor') t += ' A fermentor is normally cooled: treat this heating as an artifact of the model, not a real steam demand.';
+    }
+    return t;
+  }
+
   function energyView(en) {
     const wrap = h('div', { class: 'tw-energy' });
+    if (en.countedTwice) {
+      wrap.appendChild(h('p', { class: 'tw-note tw-note--warn tw-note--icon' }, icon('warning'),
+        h('span', { text: `Counted twice: BioSTEAM books this unit's heat utility twice (two identical entries below). The duties in this section are as booked; counted once, the net duty is ${num(conv(en.once.net, 'MW'), 'sig3')} MW${en.headline?.source === 'design' ? `, and the reactor's design duty is ${num(conv(en.headline.duty, 'MW'), 'sig3')} MW` : ''}. Plant totals in this twin count it once.` })));
+    }
     if (en.agents.length) {
       const maxDuty = Math.max(...en.agents.map((a) => Math.abs(a.duty)), 1);
       const t = h('table', { class: 'tw-table tw-table--dense' },
@@ -405,14 +441,14 @@ export function createInspector(el, ctx, ui, { close }) {
     wrap.appendChild(kv([
       hasHeat ? ['Heating', qty(conv(en.heating, 'MW'), 'MW', 'sig3'), 'Sum of positive utility duties.'] : null,
       hasHeat ? ['Cooling', qty(conv(en.cooling, 'MW'), 'MW', 'sig3'), 'Sum of negative utility duties.'] : null,
-      hasHeat ? ['Net duty', qty(conv(en.net, 'MW'), 'MW', 'sig3'), 'Booked net duty: + heating, − cooling.'] : null,
+      hasHeat ? [en.countedTwice ? 'Net duty, as booked' : 'Net duty', qty(conv(en.net, 'MW'), 'MW', 'sig3'), 'Booked net duty: + heating, − cooling.'] : null,
+      hasHeat && en.countedTwice ? ['Net duty, counted once', qty(conv(en.once.net, 'MW'), 'MW', 'sig3'), 'Half the booked value: the physically meaningful duty.'] : null,
       ['Electricity', qty(en.power, 'kW'), en.power < 0 ? 'Negative: produced.' : 'Consumed.'],
       ['Utility cost', h('span', {}, qty(en.utilityCost, '$/h'), h('span', { class: 'tw-units', text: ` · ${num(conv(en.utilityCost, 'M$/y', hours), 'sig3')} M$/y` })), 'Cost of purchased utilities booked to this unit.'],
     ]));
     if (en.agents.some((a) => (a.kind === 'heating' && a.duty < 0) || (a.kind === 'cooling' && a.duty > 0))) {
       wrap.appendChild(h('p', { class: 'tw-note', text: 'A negative duty on a heating agent (or a positive one on a cooling agent) means this unit produces that utility for the rest of the plant.' }));
     }
-    if (en.countedTwice) wrap.appendChild(h('p', { class: 'tw-note tw-note--warn', text: 'BioSTEAM books this unit\'s heat-utility duty twice (see About → notes); the duties above are as booked.' }));
     return wrap;
   }
 
@@ -628,7 +664,9 @@ export function createInspector(el, ctx, ui, { close }) {
         m.isobutanolPerFeed ? ['Isobutanol yield', qty(m.isobutanolPerFeed, `kg/kg ${fsName}`, '0.3f'), `kg of pure isobutanol in the product per kg of ${fsName} fed.`] : null,
         m.alcoholPerFeed ? ['Alcohols, total', qty(m.alcoholPerFeed, `kg/kg ${fsName}`, '0.3f')] : null,
         m.waterPerAlcohol != null ? ['Water intake', qty(m.waterPerAlcohol, 'kg/kg alcohol', 'sig3'), 'Pure-water inlets crossing the plant boundary (recycle the process water center supplies excluded), per kg of alcohol product.'] : null,
-        m.heatingPerAlcohol != null ? ['Process heating', qty(m.heatingPerAlcohol, 'MJ/kg alcohol', 'sig3'), 'Heating-utility duty of the process units (facilities excluded) per kg of alcohol product.'] : null,
+        m.heatingPerAlcohol != null ? ['Process heating, gross', qty(m.heatingPerAlcohol, 'MJ/kg alcohol', 'sig3'), heatingTip(m)] : null,
+        m.heatingNetPerAlcohol != null && m.heat.hxnSaved > 0 ? ['Process heating, after heat integration', qty(m.heatingNetPerAlcohol, 'MJ/kg alcohol', 'sig3'),
+          `Gross process heating minus the ${num(conv(m.heat.hxnSaved, 'MW'), 'sig3')} MW the heat exchanger network recovers from hot streams.`] : null,
         m.electricityPerAlcohol != null ? ['Electricity use', qty(m.electricityPerAlcohol, 'kWh/kg alcohol', 'sig3'), `Electricity consumed (${num(m.electricityConsumed)} kW) per kg of alcohol product.`] : null,
         m.methanePerAlcohol != null ? ['Natural gas', qty(m.methanePerAlcohol, 'kg/kg alcohol', 'sig3'), 'Methane bought (boiler, dryer, oxidizer) per kg of alcohol product.'] : null,
         m.feedstockCostShare != null ? ['Feedstock share of AOC', pct(m.feedstockCostShare, 1), `${fs.name} purchases as a share of the annual operating cost.`] : null,

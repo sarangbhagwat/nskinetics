@@ -83,6 +83,56 @@ function watchWidth(el, fn) {
   return () => ro.disconnect();
 }
 
+/**
+ * Display scale of a chart: the SVG is laid out in logical units (fonts and
+ * strokes as in distillation.css: text 12 px, data lines >= 2 px) and shown
+ * k times larger. k = 1 in the side panel, 1.2 when the chart is at least
+ * 600 px wide (large view: text >= 14 px) and 1.4 in present mode (text
+ * >= 16 px, lines >= 2.8 px).
+ */
+export function chartScale(el, physicalWidth) {
+  if (el?.closest?.('.dl-root--present')) return 1.4;
+  return physicalWidth >= 600 ? 1.2 : 1;
+}
+const isPresent = (el) => !!el?.closest?.('.dl-root--present');
+
+/** Annotation font (logical px) and a safe estimate of its character width. */
+export const ANNOT_FS = 12;
+const CHAR_W = ANNOT_FS * 0.6;
+
+/**
+ * Label placement without overlaps: each label tries its candidate positions
+ * in order and takes the first whose box stays inside the plot frame and hits
+ * neither an earlier label nor a registered marker. Returns false when none
+ * fits (the caller then lists it in a caption row under the chart).
+ */
+function labelPlacer(annot, frame) {
+  const boxes = [];
+  const hit = (a, b) => a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
+  const boxOf = (px, py, w, anchor) => {
+    const l = anchor === 'end' ? px - w : anchor === 'middle' ? px - w / 2 : px;
+    return { l, r: l + w, t: py - ANNOT_FS * 0.85, b: py + ANNOT_FS * 0.25 };
+  };
+  const inside = (b) => b.l >= frame.l && b.r <= frame.r && b.t >= frame.t && b.b <= frame.b;
+  return {
+    boxes,
+    block(px, py, r) { boxes.push({ l: px - r, r: px + r, t: py - r, b: py + r, marker: true }); },
+    place(text, cands, { cls = 'dl-svg__annot', leaderFrom = null } = {}) {
+      const w = text.length * CHAR_W;
+      for (const c of cands) {
+        const [px, py, anchor = 'start'] = c;
+        const b = boxOf(px, py, w, anchor);
+        if (!inside(b) || boxes.some((o) => hit(b, o))) continue;
+        boxes.push(b);
+        if (c[3] && leaderFrom) annot.appendChild(s('line', { x1: leaderFrom[0], y1: leaderFrom[1], x2: anchor === 'end' ? b.r + 1 : b.l - 1, y2: py - ANNOT_FS * 0.3, class: 'dl-svg__leader' }));
+        annot.appendChild(s('text', { x: px, y: py, 'text-anchor': anchor, class: cls, text }));
+        return true;
+      }
+      return false;
+    },
+  };
+}
+
 /** Draw axes, grid, tick labels and axis titles into g. */
 function drawAxes(g, { x, y, W, H, m, xLabel, yLabel, xTicks, yTicks, xFmt, yFmt }) {
   const grid = s('g', { class: 'dl-svg__grid' });
@@ -91,17 +141,17 @@ function drawAxes(g, { x, y, W, H, m, xLabel, yLabel, xTicks, yTicks, xFmt, yFmt
     const px = x(v);
     grid.appendChild(s('line', { x1: px, x2: px, y1: m.t, y2: m.t + H }));
     axis.appendChild(s('line', { x1: px, x2: px, y1: m.t + H, y2: m.t + H + 4, class: 'dl-svg__tickmark' }));
-    axis.appendChild(s('text', { x: px, y: m.t + H + 15, 'text-anchor': 'middle', class: 'dl-svg__tick', text: xFmt(v) }));
+    axis.appendChild(s('text', { x: px, y: m.t + H + 17, 'text-anchor': 'middle', class: 'dl-svg__tick', text: xFmt(v) }));
   }
   for (const v of yTicks) {
     const py = y(v);
     grid.appendChild(s('line', { x1: m.l, x2: m.l + W, y1: py, y2: py }));
     axis.appendChild(s('line', { x1: m.l - 4, x2: m.l, y1: py, y2: py, class: 'dl-svg__tickmark' }));
-    axis.appendChild(s('text', { x: m.l - 6, y: py + 3.5, 'text-anchor': 'end', class: 'dl-svg__tick', text: yFmt(v) }));
+    axis.appendChild(s('text', { x: m.l - 6, y: py + 4, 'text-anchor': 'end', class: 'dl-svg__tick', text: yFmt(v) }));
   }
   axis.appendChild(s('rect', { x: m.l, y: m.t, width: W, height: H, class: 'dl-svg__frame' }));
-  axis.appendChild(s('text', { x: m.l + W / 2, y: m.t + H + 32, 'text-anchor': 'middle', class: 'dl-svg__label', text: xLabel }));
-  axis.appendChild(s('text', { x: 0, y: 0, transform: `translate(${12} ${m.t + H / 2}) rotate(-90)`, 'text-anchor': 'middle', class: 'dl-svg__label', text: yLabel }));
+  axis.appendChild(s('text', { x: m.l + W / 2, y: m.t + H + 37, 'text-anchor': 'middle', class: 'dl-svg__label', text: xLabel }));
+  axis.appendChild(s('text', { x: 0, y: 0, transform: `translate(${13} ${m.t + H / 2}) rotate(-90)`, 'text-anchor': 'middle', class: 'dl-svg__label', text: yLabel }));
   g.append(grid, axis);
 }
 
@@ -134,7 +184,7 @@ function markerAt(kind, px, py, cls, r = 3.2) {
 }
 
 /** A text label with a halo, kept inside [x0, x1]. */
-function label(px, py, text, { cls = 'dl-svg__annot', anchor = 'start', x0 = -Infinity, x1 = Infinity, charW = 5.6 } = {}) {
+function label(px, py, text, { cls = 'dl-svg__annot', anchor = 'start', x0 = -Infinity, x1 = Infinity, charW = CHAR_W } = {}) {
   const w = text.length * charW;
   let a = anchor, x = px;
   if (a === 'start' && x + w > x1) { a = 'end'; x = Math.min(px, x1); }
@@ -161,7 +211,10 @@ export function mccabeChart(container, { onFocusStep } = {}) {
   const svg = s('svg', { class: 'dl-svg', role: 'img', tabindex: '0' });
   const tip = document.createElement('div');
   tip.className = 'dl-tip'; tip.hidden = true; tip.setAttribute('role', 'status');
-  wrap.append(svg, tip);
+  // labels that do not fit inside the plot without overlapping are listed here
+  const caption = document.createElement('p');
+  caption.className = 'dl-mt__caption'; caption.hidden = true;
+  wrap.append(svg, tip, caption);
   container.appendChild(wrap);
   let model = null, width = 0, geo = null, focus = -1;
 
@@ -191,13 +244,16 @@ export function mccabeChart(container, { onFocusStep } = {}) {
 
   function render() {
     if (!model) return;
-    const w = Math.max(280, width || wrap.clientWidth || 380);
-    const m = { l: 50, r: 12, t: 10, b: 42 };
+    const pw = Math.max(280, width || wrap.clientWidth || 380);
+    const k = chartScale(wrap, pw);
+    const w = pw / k;
+    const m = { l: 56, r: 12, t: 10, b: 46 };
     const W = w - m.l - m.r;
-    const H = Math.min(W, 520);
+    // present mode: the plot fills most of the viewport height (square when it fits)
+    const H = isPresent(wrap) ? Math.max(200, Math.min(W, 560, (window.innerHeight * 0.84) / k - m.t - m.b)) : Math.min(W, 520);
     const totalH = H + m.t + m.b;
     svg.setAttribute('viewBox', `0 0 ${w} ${totalH}`);
-    svg.setAttribute('width', w); svg.setAttribute('height', totalH);
+    svg.setAttribute('width', pw); svg.setAttribute('height', totalH * k);
     svg.replaceChildren();
     const dm = domain(model);
     const x = scale(dm.x[0], dm.x[1], m.l, m.l + W, !!dm.log);
@@ -214,31 +270,16 @@ export function mccabeChart(container, { onFocusStep } = {}) {
     const plot = s('g', { 'clip-path': `url(#${clipId})` });
     svg.appendChild(plot);
     const annot = s('g', { class: 'dl-mt__annots' });
-    const X0 = m.l + 3, X1 = m.l + W - 3;
-    // labels are placed in priority order; one that would overlap an earlier one is nudged up or down
-    const placed = [];
-    const put = (t) => {
-      const w = (t.textContent?.length ?? 0) * 5.6, a = t.getAttribute('text-anchor');
-      const lx = Number(t.getAttribute('x')), y0 = Number(t.getAttribute('y'));
-      const left = a === 'end' ? lx - w : a === 'middle' ? lx - w / 2 : lx;
-      const hits = (yy) => placed.some((b) => left < b.r && left + w > b.l && yy - 9 < b.b && yy + 2 > b.t);
-      let yy = y0;
-      for (const dy of [0, -12, 12, -24, 24]) {
-        const c = y0 + dy;
-        if (c - 9 < m.t || c + 2 > m.t + H) continue;
-        if (!hits(c)) { yy = c; break; }
-      }
-      t.setAttribute('y', String(yy));
-      placed.push({ l: left, r: left + w, t: yy - 9, b: yy + 2 });
-      annot.appendChild(t);
-    };
+    const P = labelPlacer(annot, { l: m.l + 3, r: m.l + W - 3, t: m.t + 3, b: m.t + H - 3 });
+    const captionItems = [];
+    let gapLabel = null;
     // two-liquid band
     if (model.gap) {
       const [a, b] = model.gap;
       const xa = x(Math.max(a, dm.x[0])), xb = x(Math.min(b, dm.x[1]));
       if (xb > xa) {
         plot.appendChild(s('rect', { x: xa, y: m.t, width: xb - xa, height: H, fill: `url(#${clipId}-hatch)`, class: 'dl-mt__gap' }));
-        put(label((xa + xb) / 2, m.t + 12, 'two liquids', { cls: 'dl-svg__annot dl-svg__annot--muted', anchor: 'middle', x0: X0, x1: X1 }));
+        gapLabel = (xa + xb) / 2;
       }
     }
     // sample points for curves
@@ -285,48 +326,55 @@ export function mccabeChart(container, { onFocusStep } = {}) {
             const px = x(st.x[j - 1]), py = y(st.y[j]);
             const isFeed = d.feed?.index === j;
             const cls = `dl-mt__pt${j > meaningful ? ' is-doubtful' : ''}${j === focus ? ' is-focus' : ''}`;
-            g.appendChild(markerAt(isFeed ? 'diamond' : 'circle', px, py, isFeed ? `${cls} dl-mt__pt--feed` : cls, isFeed ? 3.4 : 2.6));
+            g.appendChild(markerAt(isFeed ? 'diamond' : 'circle', px, py, isFeed ? `${cls} dl-mt__pt--feed` : cls, isFeed ? 3.6 : 2.8));
+            P.block(px, py, isFeed ? 5.5 : 3.5);
           }
           const inView = (a, b) => a >= dm.x[0] && a <= dm.x[1] && b >= dm.y[0] && b <= dm.y[1];
           if (d.feed?.index && d.feed.index <= lim && st.y[d.feed.index] != null && inView(st.x[d.feed.index - 1], st.y[d.feed.index])) {
             const j = d.feed.index;
-            put(label(x(st.x[j - 1]) - 7, y(st.y[j]) - 6, `feed, stage ${d.feed.fromTop}`, { anchor: 'end', x0: X0, x1: X1 }));
+            feedAt = [x(st.x[j - 1]), y(st.y[j]), d.feed.fromTop];
           }
         }
       }
       return g;
     };
+    let feedAt = null;
     if (model.ghost) plot.appendChild(drawConstruction(model.ghost, true));
     plot.appendChild(drawConstruction(model.design, false));
-    // composition marks on the diagonal
+    // markers first (they block labels), then the labels in priority order
     const sp = model.design.spec;
-    const marks = [['x_B', sp.x_bot], ['z_F', sp.zf], ['x_D', sp.y_top]];
+    const inV = (a, b) => a >= dm.x[0] && a <= dm.x[1] && b >= dm.y[0] && b <= dm.y[1];
+    const marks = [['x_D', sp.y_top], ['z_F', sp.zf], ['x_B', sp.x_bot]].filter(([, v]) => inV(v, v));
+    for (const [, v] of marks) { plot.appendChild(markerAt('square', x(v), y(v), 'dl-mt__spec', 3.2)); P.block(x(v), y(v), 5); }
+    const az = model.azeotrope && inV(model.azeotrope.x, model.azeotrope.x) ? model.azeotrope : null;
+    if (az) { plot.appendChild(markerAt('ring', x(az.x), y(az.x), 'dl-mt__az', 3.6)); P.block(x(az.x), y(az.x), 6.5); }
+    const pin = model.design.pinchMark && inV(model.design.pinchMark.x, model.design.pinchMark.y) ? model.design.pinchMark : null;
+    if (pin) { plot.appendChild(markerAt('cross', x(pin.x), y(pin.y), 'dl-mt__pinch', 5)); P.block(x(pin.x), y(pin.y), 6); }
+    const F = ANNOT_FS;
+    if (gapLabel != null) P.place('two liquids', [[gapLabel, m.t + F + 4, 'middle'], [gapLabel, m.t + 2 * F + 10, 'middle']], { cls: 'dl-svg__annot dl-svg__annot--muted' });
+    if (feedAt) {
+      const [fx, fy, n] = feedAt, t = `feed, stage ${n}`;
+      if (!P.place(t, [[fx - 9, fy - 7, 'end'], [fx - 9, fy + 5, 'end'], [fx + 9, fy - 8, 'start'], [fx, fy - 12, 'middle'], [fx - 9, fy - 7 - F - 4, 'end'], [fx + 9, fy + F + 4, 'start']])) captionItems.push(['diamond', t]);
+    }
     for (const [name, v] of marks) {
-      if (!(v >= dm.x[0] && v <= dm.x[1] && v >= dm.y[0] && v <= dm.y[1])) continue;
-      plot.appendChild(markerAt('square', x(v), y(v), 'dl-mt__spec', 3));
-      // near the origin the label goes above the point, clear of the axis ticks
-      const low = y(v) > m.t + H - 18;
-      const text = `${name} ${fmtc(v)}`, w = text.length * 5.6;
-      let lx = x(v) + 6, ly = low ? y(v) - 7 : y(v) + 13;
-      // near the right edge: slide the label left but keep it below y = x, clear of the staircase
-      if (!low && lx + w > X1) { lx = Math.max(X0, X1 - w); ly = Math.max(ly, y(Math.max(x.inv(lx), dm.y[0])) + 12); }
-      put(label(lx, ly, text, { x0: X0, x1: X1 }));
+      const px = x(v), py = y(v), t = `${name} ${fmtc(v)}`;
+      // below y = x first (the staircase lives above it), then further out with a leader line
+      const c = [[px + 8, py + F + 3, 'start'], [px - 8, py + F + 6, 'end'], [px + 8, py - 7, 'start'], [px - 8, py - 7, 'end'],
+        [px + 14, py + 2 * F + 12, 'start', true], [px + 24, py + 3 * F + 20, 'start', true], [px - 14, py - F - 10, 'end', true]];
+      if (!P.place(t, c, { leaderFrom: [px, py] })) captionItems.push(['square', t]);
     }
-    // azeotrope
-    const az = model.azeotrope;
-    if (az && az.x >= dm.x[0] && az.x <= dm.x[1] && az.x >= dm.y[0] && az.x <= dm.y[1]) {
-      plot.appendChild(markerAt('ring', x(az.x), y(az.x), 'dl-mt__az', 3.4));
-      put(label(x(az.x) - 7, y(az.x) - 8, az.label, { anchor: 'end', x0: X0, x1: X1, cls: 'dl-svg__annot dl-svg__annot--bad' }));
-    }
-    // pinch
-    const p = model.design.pinchMark;
-    if (p && p.x >= dm.x[0] && p.x <= dm.x[1] && p.y >= dm.y[0] && p.y <= dm.y[1]) {
-      plot.appendChild(markerAt('cross', x(p.x), y(p.y), 'dl-mt__pinch', 5));
-      put(label(x(p.x) + 8, y(p.y) + 14, 'pinch', { x0: X0, x1: X1, cls: 'dl-svg__annot dl-svg__annot--bad' }));
+    if (az && !P.place(az.label, [[x(az.x) - 9, y(az.x) - 8, 'end'], [x(az.x) + 9, y(az.x) + F + 3, 'start'], [x(az.x) - 9, y(az.x) + F + 4, 'end'], [x(az.x), y(az.x) - 12, 'middle']], { cls: 'dl-svg__annot dl-svg__annot--bad' })) captionItems.push(['ring', az.label]);
+    if (pin && !P.place('pinch', [[x(pin.x) + 9, y(pin.y) + F + 3, 'start'], [x(pin.x) + 9, y(pin.y) - 8, 'start'], [x(pin.x) - 9, y(pin.y) + F + 3, 'end']], { cls: 'dl-svg__annot dl-svg__annot--bad' })) captionItems.push(['cross', 'pinch']);
+    caption.replaceChildren();
+    caption.hidden = !captionItems.length;
+    for (const [mk, t] of captionItems) {
+      const sw = s('svg', { width: 12, height: 12, viewBox: '0 0 12 12', 'aria-hidden': 'true' });
+      sw.appendChild(markerAt(mk, 6, 6, mk === 'square' ? 'dl-mt__spec' : mk === 'diamond' ? 'dl-mt__pt dl-mt__pt--feed' : mk === 'ring' ? 'dl-mt__az' : 'dl-mt__pinch', 3));
+      const it = document.createElement('span'); it.append(sw, document.createTextNode(t)); caption.appendChild(it);
     }
     svg.appendChild(annot);
     svg.setAttribute('aria-label', model.title ?? 'McCabe-Thiele diagram');
-    geo = { x, y, m, W, H };
+    geo = { x, y, m, W, H, w };
   }
 
   function stepPoints() {
@@ -356,7 +404,8 @@ export function mccabeChart(container, { onFocusStep } = {}) {
       r.append(a, b); tip.appendChild(r);
     }
     tip.hidden = false;
-    const px = geo.x(p.x), py = geo.y(p.y);
+    const kd = (svg.getBoundingClientRect().width || geo.w) / geo.w;
+    const px = geo.x(p.x) * kd, py = geo.y(p.y) * kd;
     const wr = wrap.clientWidth;
     const tw = tip.offsetWidth || 180;
     let left = px + 12;
@@ -370,7 +419,8 @@ export function mccabeChart(container, { onFocusStep } = {}) {
   svg.addEventListener('pointermove', (e) => {
     if (!geo) return;
     const r = svg.getBoundingClientRect();
-    const px = e.clientX - r.left, py = e.clientY - r.top;
+    const kd = (r.width || geo.w) / geo.w;
+    const px = (e.clientX - r.left) / kd, py = (e.clientY - r.top) / kd;
     let best = null, bd = 18 * 18;
     for (const p of stepPoints()) {
       const dx = geo.x(p.x) - px, dy = geo.y(p.y) - py, d2 = dx * dx + dy * dy;
@@ -425,12 +475,14 @@ export function txyChart(container) {
   let model = null, width = 0;
   function render() {
     if (!model) return;
-    const w = Math.max(280, width || wrap.clientWidth || 380);
-    const m = { l: 50, r: 12, t: 10, b: 42 };
+    const pw = Math.max(280, width || wrap.clientWidth || 380);
+    const k = chartScale(wrap, pw);
+    const w = pw / k;
+    const m = { l: 56, r: 12, t: 10, b: 46 };
     const W = w - m.l - m.r;
-    const H = Math.min(Math.round(W * 0.78), 420);
+    const H = isPresent(wrap) ? Math.max(200, Math.min(Math.round(W * 0.78), (window.innerHeight * 0.84) / k - m.t - m.b)) : Math.min(Math.round(W * 0.78), 420);
     svg.setAttribute('viewBox', `0 0 ${w} ${H + m.t + m.b}`);
-    svg.setAttribute('width', w); svg.setAttribute('height', H + m.t + m.b);
+    svg.setAttribute('width', pw); svg.setAttribute('height', (H + m.t + m.b) * k);
     svg.replaceChildren();
     const C = (K) => K - 273.15;
     const Ts = [...model.bubble.map((p) => p[1]), ...model.dew.map((p) => p[1]), ...(model.binodal?.aq ?? []).map((p) => p[1])];

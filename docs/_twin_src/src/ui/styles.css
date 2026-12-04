@@ -284,6 +284,8 @@ html, body { height: 100%; margin: 0; overflow: hidden; background: var(--bg); }
 .tw-subhead { font-size: var(--fs-sm); font-weight: 650; color: var(--muted); margin-top: var(--s2); }
 .tw-note { font-size: var(--fs-sm); color: var(--muted); line-height: 1.4; }
 .tw-note--warn { color: var(--warn); }
+.tw-note--icon { display: flex; gap: 6px; align-items: flex-start; }
+.tw-note--icon .tw-icon { flex: none; margin-top: 2px; }
 .tw-empty { padding: var(--s5); color: var(--muted); text-align: center; }
 .tw-hint { display: flex; gap: 6px; align-items: flex-start; font-size: var(--fs-sm); color: var(--muted); }
 .tw-callout { display: flex; gap: var(--s3); align-items: flex-start; padding: var(--s3) var(--s4); border: 1px solid var(--border); border-left: 3px solid var(--muted); border-radius: var(--radius); background: var(--surface-2); font-size: var(--fs-sm); }
