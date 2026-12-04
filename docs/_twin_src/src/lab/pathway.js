@@ -51,7 +51,7 @@ export function createPathway({ onMode } = {}) {
     h('ul', { class: 'lab-path__key' },
       h('li', h('span', { class: 'lab-badge lab-badge--inh', text: '⊣ 88 %' }), ' capacity lost to product inhibition (ethanol, acetate, isobutanol)'),
       h('li', h('span', { class: 'lab-badge lab-badge--rep', text: 'G 40 %' }), ' capacity lost to glucose repression'),
-      h('li', h('span', { class: 'lab-badge lab-badge--o2', text: 'O₂' }), ' needs oxygen (growth r7 only in part); crossed out when the air is off'),
+      h('li', h('span', { class: 'lab-badge lab-badge--o2', text: 'O₂' }), ' needs oxygen (growth r7 only in part); “no O₂” when the air is off'),
       h('li', h('span', { class: 'lab-path__keyline' }), ' arrow width = carbon carried; a dashed line carries none')));
 
   const edgeEls = {}, nodeEls = {};
@@ -60,12 +60,10 @@ export function createPathway({ onMode } = {}) {
   for (const e of geo.edges) {
     const shape = s('path', { class: 'lab-path__arrow' });
     const off = s('line', { x1: e.x1, y1: e.y1, x2: e.x2, y2: e.y2, class: 'lab-path__idle' });
-    const horizontal = e.label.anchor === 'middle';
-    const arrowY = (e.y1 + e.y2) / 2;
     const name = s('text', { x: e.label.x, y: e.label.y, 'text-anchor': e.label.anchor, class: 'lab-path__rid' },
       s('tspan', { class: 'lab-path__ridn', text: e.id }), ` ${e.short}`);
-    const value = s('text', { x: e.label.x, y: horizontal ? arrowY + 19 : e.label.y + 11, 'text-anchor': e.label.anchor, class: 'lab-path__val' });
-    const marks = s('text', { x: e.label.x, y: horizontal ? arrowY + 30 : e.label.y + 22, 'text-anchor': e.label.anchor, class: 'lab-path__marks' });
+    const value = s('text', { x: e.label.x, y: e.label.y + 11.5, 'text-anchor': e.label.anchor, class: 'lab-path__val' });
+    const marks = s('text', { x: e.label.x, y: e.label.y + 22.5, 'text-anchor': e.label.anchor, class: 'lab-path__marks' });
     const hitbox = s('line', { x1: e.x1, y1: e.y1, x2: e.x2, y2: e.y2, class: 'lab-path__hit' });
     const g = s('g', { class: 'lab-path__edge', 'data-rid': e.id, tabindex: 0, role: 'button', 'aria-label': `${e.id}: ${e.name}` }, off, shape, name, value, marks, hitbox);
     edgeEls[e.id] = { g, shape, off, value, marks, e };
@@ -171,7 +169,7 @@ export function createPathway({ onMode } = {}) {
         const parts = [];
         if (r.inhibition) parts.push(`⊣ ${pct(r.inhibition.total, 0)}`);
         if (isNum(r.repression)) parts.push(`G ${pct(r.repression, 0)}`);
-        if (isNum(r.oxygen)) parts.push(r.oxygen > 0.99 && x.e.markers.oxygen === 'full' ? 'O̶₂̶' : 'O₂');
+        if (isNum(r.oxygen)) parts.push(r.oxygen > 0.99 ? 'no O₂' : 'O₂');
         x.marks.textContent = parts.join('  ');
       }
       for (const x of Object.values(nodeEls)) {

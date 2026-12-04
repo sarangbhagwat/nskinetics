@@ -334,7 +334,8 @@ export function createLab(el, ctx) {
     const rows = productRows(r, b).map((p) => h('tr',
       h('th', { scope: 'row' }, h('span', { class: 'lab-swatch', style: { background: `var(--c-${p.id})` } }), p.label),
       h('td', val(p.titer, p.titerBase, 1)),
-      h('td', val(p.yield, p.yieldBase, 3), h('span', { class: 'lab-theory', text: isNum(p.ofTheory) ? `${pct(p.ofTheory, 0)} of ${fix(p.theory, 3)}` : '' })),
+      h('td', h('span', { class: 'lab-num', text: fix(p.yield, 3) }),
+        h('span', { class: 'lab-theory', text: isNum(p.ofTheory) ? `${pct(p.ofTheory, 0)} of ${fix(p.theory, 3)}` : '' }), val(p.yield, p.yieldBase, 3)[1]),
       h('td', val(p.productivity, p.productivityBase, 2))));
     const cap = S.resolved.values['feeding.max_n_spikes'];
     const tile = (label, v, base, decimals, unit, extra) => h('div', { class: 'lab-tile' },

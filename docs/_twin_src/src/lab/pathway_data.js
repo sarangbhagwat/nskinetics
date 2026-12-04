@@ -22,43 +22,43 @@ import { REACTIONS, SPECIES } from '../kinetics/index.js';
 const SPEC = Object.fromEntries(SPECIES.map((sp) => [sp.id, sp]));
 const RX = Object.fromEntries(REACTIONS.map((r) => [r.id, r]));
 
-const W = 340, H = 396, NODE_H = 34;
+const W = 340, H = 428, NODE_H = 34;
 
 // [id, label, x, y, width, kind, species id (for concentrations) or null]
 const NODES = [
-  ['glu', 'Glucose', 150, 28, 66, 'substrate', 's_glu'],
-  ['pyr', 'Pyruvate', 150, 130, 66, 'intermediate', 's_pyr'],
-  ['ald', 'Acetaldehyde', 150, 236, 90, 'intermediate', 's_acetald'],
-  ['eth', 'Ethanol', 150, 368, 70, 'product', 's_EtOH'],
-  ['bm', 'Cells', 36, 28, 60, 'biomass', 'x'],
-  ['tca', 'CO₂ (TCA)', 52, 130, 68, 'sink', null],
-  ['ace', 'Acetate', 36, 236, 60, 'byproduct', 's_acetate'],
-  ['al', 'Acetolactate', 272, 28, 92, 'intermediate', 's_AL'],
-  ['dhi', 'DHIV', 272, 110, 56, 'intermediate', 's_DHI'],
-  ['kiv', 'KIV', 272, 192, 56, 'intermediate', 's_KIV'],
-  ['iald', 'Isobutyraldehyde', 272, 280, 106, 'intermediate', 's_isobutald'],
-  ['ibo', 'Isobutanol', 272, 368, 84, 'product', 's_IBO'],
+  ['glu', 'Glucose', 172, 30, 66, 'substrate', 's_glu'],
+  ['pyr', 'Pyruvate', 172, 150, 66, 'intermediate', 's_pyr'],
+  ['ald', 'Acetaldehyde', 172, 270, 90, 'intermediate', 's_acetald'],
+  ['eth', 'Ethanol', 172, 400, 70, 'product', 's_EtOH'],
+  ['bm', 'Cells', 36, 30, 60, 'biomass', 'x'],
+  ['tca', 'CO₂ (TCA)', 52, 150, 68, 'sink', null],
+  ['ace', 'Acetate', 36, 270, 60, 'byproduct', 's_acetate'],
+  ['al', 'Acetolactate', 278, 30, 92, 'intermediate', 's_AL'],
+  ['dhi', 'DHIV', 278, 122, 56, 'intermediate', 's_DHI'],
+  ['kiv', 'KIV', 278, 214, 56, 'intermediate', 's_KIV'],
+  ['iald', 'Isobutyraldehyde', 278, 306, 106, 'intermediate', 's_isobutald'],
+  ['ibo', 'Isobutanol', 278, 400, 84, 'product', 's_IBO'],
 ];
 
 // [reaction, from, to, start offset from the `from` centre, end offset from the `to` centre,
-//  label position [x, y, anchor], short enzyme name, markers]
+//  label position [x, y, anchor] of the first of up to three text lines
+//  (name, value, markers), short enzyme name, markers]
 // markers: inhibition (product inhibition term in the rate law), repression
-// (glucose repression), oxygen: 'full' | 'partial'. A 'middle' label sits
-// above a horizontal arrow and its value lines below it.
+// (glucose repression), oxygen: 'full' | 'partial'.
 const EDGES = [
-  ['r1', 'glu', 'pyr', [0, 17], [0, -17], [139, 68, 'end'], 'glycolysis', { inhibition: true }],
-  ['r3', 'pyr', 'ald', [0, 17], [0, -17], [162, 176, 'start'], 'Pdc', {}],
-  ['r6', 'ald', 'eth', [0, 17], [0, -17], [162, 296, 'start'], 'Adh1', { inhibition: true }],
-  ['r7', 'glu', 'bm', [-33, 0], [30, 0], [92, 15, 'middle'], 'growth', { inhibition: true, oxygen: 'partial' }],
-  ['r2', 'pyr', 'tca', [-33, 0], [34, 0], [102, 117, 'middle'], 'TCA', { repression: true, oxygen: 'full' }],
-  ['r4', 'ald', 'ace', [-45, 0], [30, 0], [86, 223, 'middle'], 'AcDH', { inhibition: true }],
-  ['r5', 'ace', 'tca', [12, -17], [0, 17], [62, 186, 'start'], 'Acs', { repression: true, oxygen: 'full' }],
-  ['r8', 'ace', 'bm', [-22, -17], [-22, 17], [22, 74, 'start'], 'growth', { repression: true, oxygen: 'full' }],
-  ['r13', 'pyr', 'al', [33, -8], [-38, 17], [160, 62, 'start'], 'ALS', {}],
-  ['r14', 'al', 'dhi', [0, 17], [0, -17], [283, 66, 'start'], 'KARI', {}],
-  ['r15', 'dhi', 'kiv', [0, 17], [0, -17], [283, 148, 'start'], 'DHAD', {}],
-  ['r16', 'kiv', 'iald', [0, 17], [0, -17], [283, 233, 'start'], 'KDC', {}],
-  ['r17', 'iald', 'ibo', [0, 17], [0, -17], [283, 318, 'start'], 'Adh6', { inhibition: true }],
+  ['r1', 'glu', 'pyr', [0, 17], [0, -17], [160, 86, 'end'], 'glycolysis', { inhibition: true }],
+  ['r3', 'pyr', 'ald', [0, 17], [0, -17], [184, 206, 'start'], 'Pdc', {}],
+  ['r6', 'ald', 'eth', [0, 17], [0, -17], [184, 328, 'start'], 'Adh1', { inhibition: true }],
+  ['r7', 'glu', 'bm', [-33, 0], [30, 0], [102, 50, 'middle'], 'growth', { inhibition: true, oxygen: 'partial' }],
+  ['r2', 'pyr', 'tca', [-33, 0], [34, 0], [114, 170, 'middle'], 'TCA', { repression: true, oxygen: 'full' }],
+  ['r4', 'ald', 'ace', [-45, 0], [30, 0], [98, 290, 'middle'], 'AcDH', { inhibition: true }],
+  ['r5', 'ace', 'tca', [10, -17], [0, 17], [56, 216, 'start'], 'Acs', { repression: true, oxygen: 'full' }],
+  ['r8', 'ace', 'bm', [-22, -17], [-22, 17], [20, 96, 'start'], 'growth', { repression: true, oxygen: 'full' }],
+  ['r13', 'pyr', 'al', [33, -8], [-26, 17], [183, 70, 'start'], 'ALS', {}],
+  ['r14', 'al', 'dhi', [0, 17], [0, -17], [288, 72, 'start'], 'KARI', {}],
+  ['r15', 'dhi', 'kiv', [0, 17], [0, -17], [288, 164, 'start'], 'DHAD', {}],
+  ['r16', 'kiv', 'iald', [0, 17], [0, -17], [288, 256, 'start'], 'KDC', {}],
+  ['r17', 'iald', 'ibo', [0, 17], [0, -17], [288, 346, 'start'], 'Adh6', { inhibition: true }],
 ];
 
 const substrateOf = (rid) => Object.keys(RX[rid]?.reactants ?? {}).find((id) => SPEC[id]) ?? null;

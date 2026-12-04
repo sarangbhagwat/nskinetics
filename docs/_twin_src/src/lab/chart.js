@@ -86,7 +86,7 @@ const DASHES = { main: null, plant: '5 4', pin0: '1.5 3.5', pin1: '9 3 2 3', pin
  * }
  */
 export function createLineChart({ height = 210, label, onSeek, onHover, onToggle } = {}) {
-  const M = { l: 40, r: 50, t: 24, b: 30 };
+  const M = { l: 40, r: 50, t: 36, b: 30 };
   const svg = s('svg', { class: 'lab-chart__svg', role: 'img', 'aria-label': label, tabindex: 0, height });
   const gGrid = s('g', { class: 'lab-chart__grid' });
   const gShade = s('g');
