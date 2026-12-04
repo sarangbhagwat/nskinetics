@@ -219,7 +219,7 @@ export function createInspector(el, ctx, ui, { close }) {
     loadLearn().then((m) => {
       if (!m || !learnHost.isConnected) return;
       try {
-        learnHost.replaceChildren(m.createLearnCard(id, ctx));
+        learnHost.replaceChildren(m.createLearnCard(id, ctx, { role: false }));  // the inspector header already states the role
         wrap.querySelector('[data-fallback-notes]')?.remove(); // the card shows the scenario notes itself
       } catch (e) { console.error('[ui] createLearnCard failed', e); }
     });

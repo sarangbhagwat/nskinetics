@@ -1,0 +1,310 @@
+// NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+// Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+//
+// This module is under the MIT open-source license. See
+// https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+// for license details.
+//
+// Tests of the distillation lab's numerical core (src/lab/dl_eq.js,
+// dl_mt.js, dl_plant.js, dl_analysis.js; no DOM) against what BioSTEAM
+// exported for every distillation column in every scenario.
+//
+//   cd docs/_twin_src && node --test tests/dl.test.mjs
+//
+// Tolerances (and why):
+//   equilibrium y at the exported stage liquids   <= 0.1 % relative  (alpha interpolated on the
+//                                                  exported grid vs. BioSTEAM's bubble-point solver)
+//   equilibrium T                                  <= 0.1 K
+//   q-line intersection Rmin vs exported Rmin      pinch slope m = Rmin/(Rmin+1) within 0.1 % where
+//                                                  BioSTEAM did not floor it (Rmin itself: 0.1 % x (Rmin+1))
+//   operating lines, x_m, y_m from exported R      <= 1e-5 relative (same formulas)
+//   independent stepping: N theoretical, feed stage, actual trays, height   exact
+//   independent stepping: stage x                  |ln(x_lab / x_BioSTEAM)| <= 0.07 (errors of 1e-4 in y
+//                                                  compound over up to 45 steps near a pinch)
+//   duty/diameter estimate at the plant's own specs: 1e-5 (calibrated there; 6-digit export rounding)
+//   decanter lever rule (binodal tie line) vs simulated organic share: <= 1e-3 relative
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import raw from '../data/plant_data.json' with { type: 'json' };
+import { makeEquilibrium, makeBinodal, interp, yFromAlpha } from '../src/lab/dl_eq.js';
+import {
+  designColumn, rminIntersection, rminPinch, operatingLines, stepStages, feedStage, totalReflux,
+  actualStages, towerHeight, STATUS, stageTable, nudgeQ, validity,
+} from '../src/lab/dl_mt.js';
+import {
+  listColumns, plantColumn, estimatePerformance, redesign, decanterAnalysis, sieveAnalysis,
+  isobutanolScenarios, ethanolRectifier,
+} from '../src/lab/dl_plant.js';
+import { refluxTradeoff, azeotropeStudy, stagesCSV } from '../src/lab/dl_analysis.js';
+
+const scenarioIds = Object.keys(raw.scenarios);
+const columnIds = raw.units.filter((u) => u.kind === 'distillation_column').map((u) => u.id);
+const designed = [];
+for (const sid of scenarioIds) {
+  for (const id of columnIds) {
+    const us = raw.scenarios[sid].units[id];
+    if (us?.active && us.extra?.mccabe_thiele && us.extra.stages) designed.push([sid, id]);
+  }
+}
+const rel = (a, b) => Math.abs(a - b) / Math.max(Math.abs(b), 1e-300);
+
+test('there are designed columns to check, found by kind and active flag', () => {
+  assert.ok(designed.length >= 10, `only ${designed.length} designed columns`);
+  for (const sid of scenarioIds) {
+    const list = listColumns(raw, sid);
+    assert.equal(list.length, columnIds.length);
+    // designed ones come first
+    const firstIdle = list.findIndex((c) => !c.designed);
+    if (firstIdle >= 0) assert.ok(list.slice(firstIdle).every((c) => !c.designed), sid);
+    for (const c of list) if (!c.designed) assert.ok(c.why, `${sid} ${c.id} has no explanation`);
+  }
+});
+
+test('equilibrium: alpha interpolation reproduces the exported grid and the exported stages', () => {
+  for (const [system, curve] of [['ethanol_water', 'vle'], ['isobutanol_water', 'homogeneous'], ['isobutanol_water', 'vle']]) {
+    const eq = makeEquilibrium(raw.thermo, { system, curve, x_is_first_species: true });
+    const rec = curve === 'homogeneous' ? raw.thermo[system].homogeneous : raw.thermo[system];
+    for (let i = 0; i < rec.x.length; i++) {
+      const x = rec.x[i];
+      if (x <= 0 || x >= 1) continue;
+      assert.ok(rel(eq.y(x), rec.y[i]) < 1e-4, `${system}/${curve} grid y at x=${x}: ${eq.y(x)} vs ${rec.y[i]}`);
+    }
+  }
+  // the water-light-key view is the mirror image
+  const ibo = makeEquilibrium(raw.thermo, { system: 'isobutanol_water', curve: 'homogeneous', x_is_first_species: true });
+  const wat = makeEquilibrium(raw.thermo, { system: 'isobutanol_water', curve: 'homogeneous', x_is_first_species: false });
+  for (const x of [0.001, 0.1, 0.37, 0.8, 0.999]) assert.ok(Math.abs(wat.y(x) - (1 - ibo.y(1 - x))) < 1e-12);
+  let worstY = 0, worstT = 0;
+  for (const [sid, id] of designed) {
+    const pc = plantColumn(raw, sid, id);
+    const st = pc.exported.stages;
+    for (let i = 0; i < st.T.length; i++) {
+      // the exported step i+1 rises from x[i] to y[i+1] = y_eq(x[i]) at T[i]
+      worstY = Math.max(worstY, rel(pc.eq.y(st.x[i]), st.y[i + 1]));
+      worstT = Math.max(worstT, Math.abs(pc.eq.T(st.x[i]) - st.T[i]));
+      assert.ok(rel(pc.eq.y(st.x[i]), st.y[i + 1]) < 1e-3, `${sid} ${id} step ${i + 1}: y ${pc.eq.y(st.x[i])} vs ${st.y[i + 1]}`);
+      assert.ok(Math.abs(pc.eq.T(st.x[i]) - st.T[i]) < 0.1, `${sid} ${id} step ${i + 1}: T ${pc.eq.T(st.x[i])} vs ${st.T[i]}`);
+    }
+  }
+  console.log(`  equilibrium at exported stages: max |dy|/y = ${worstY.toExponential(2)}, max |dT| = ${worstT.toFixed(3)} K`);
+  // interpolating y directly would be worse at the dilute end (why alpha is interpolated)
+  const ew = raw.thermo.ethanol_water;
+  const x = 1e-4;
+  const yAlpha = yFromAlpha(interp(ew.x, ew.relative_volatility, x), x);
+  const yLin = interp(ew.x, ew.y, x);
+  assert.ok(Math.abs(yLin - yAlpha) / yAlpha > 0.01, 'linear y interpolation should be visibly off at x = 1e-4');
+});
+
+test('exported construction: lines, intersection and staircase conventions', () => {
+  for (const [sid, id] of designed) {
+    const mt = raw.scenarios[sid].units[id].extra.mccabe_thiele;
+    const L = operatingLines({ q: mt.q, zf: mt.zf, y_top: mt.y_top, x_bot: mt.x_bot, R: mt.R });
+    assert.ok(rel(L.rectifying.slope, mt.rectifying_line.slope) < 1e-5, `${sid} ${id} rect slope`);
+    assert.ok(Math.abs(L.rectifying.intercept - mt.rectifying_line.intercept) < 1e-5 * Math.max(1, Math.abs(mt.rectifying_line.intercept)), `${sid} ${id} rect b`);
+    assert.ok(rel(L.x_m, mt.x_m) < 1e-4, `${sid} ${id} x_m ${L.x_m} vs ${mt.x_m}`);
+    assert.ok(rel(L.y_m, mt.y_m) < 1e-4, `${sid} ${id} y_m`);
+    assert.ok(rel(L.stripping.slope, mt.stripping_line.slope) < 1e-4, `${sid} ${id} strip slope`);
+    // q is exported to 6 digits; q/(q-1) amplifies that rounding when q is near 1
+    assert.ok(rel(L.qline.slope, mt.q_line.slope) < 1e-5 / Math.abs(mt.q * (mt.q - 1)) + 1e-5, `${sid} ${id} q slope`);
+    const st = raw.scenarios[sid].units[id].extra.stages;
+    // stages are exported to 5 digits, the specs to 6
+    assert.ok(rel(st.x[0], mt.x_bot) < 1e-4 && rel(st.y[0], mt.x_bot) < 1e-4, `${sid} ${id} staircase start`);
+    assert.equal(st.T.length, st.x.length - 1);
+  }
+});
+
+test('Rmin: q-line/equilibrium intersection matches BioSTEAM; the floor explains every other case', () => {
+  const rows = [];
+  let worstRmin = 0;
+  for (const [sid, id] of designed) {
+    const pc = plantColumn(raw, sid, id);
+    const mt = pc.mt;
+    const inter = rminIntersection(pc.eq, mt);
+    assert.ok(inter.ok, `${sid} ${id}: no intersection`);
+    if (!pc.floorActive) {
+      // compare the pinch slope m = Rmin/(Rmin+1): Rmin = m/(1-m) amplifies
+      // a slope error by 1/(1-m) = Rmin + 1 (25x for the dilute rectifier feeds)
+      const mE = mt.Rmin / (mt.Rmin + 1);
+      assert.ok(rel(inter.m, mE) < 1e-3, `${sid} ${id}: slope ${inter.m} vs ${mE}`);
+      assert.ok(rel(inter.Rmin, mt.Rmin) < 1e-3 * (mt.Rmin + 1), `${sid} ${id}: Rmin ${inter.Rmin} vs ${mt.Rmin}`);
+      worstRmin = Math.max(worstRmin, rel(inter.Rmin, mt.Rmin));
+    } else {
+      // BioSTEAM raised it to the enforced floor
+      assert.ok(inter.Rmin < mt.Rmin, `${sid} ${id}: floor active but intersection ${inter.Rmin} >= ${mt.Rmin}`);
+      assert.equal(pc.design.Rmin, mt.Rmin);
+    }
+    // the geometric (pinch) minimum is never below the intersection value, and
+    // the plant's R lies above it, otherwise BioSTEAM could not have stepped
+    const p = rminPinch(pc.eq, { q: mt.q, zf: mt.zf, y_top: mt.y_top, x_bot: mt.x_bot });
+    assert.ok(p.Rmin >= Math.max(0, inter.Rmin) * (1 - 1e-3), `${sid} ${id}: pinch ${p.Rmin} < intersection ${inter.Rmin}`);
+    assert.ok(mt.R > p.Rmin, `${sid} ${id}: plant R ${mt.R} <= pinch Rmin ${p.Rmin}`);
+    rows.push(`${sid}/${id}: exported ${mt.Rmin}, intersection ${inter.Rmin.toPrecision(6)}, pinch ${p.Rmin.toPrecision(5)}${pc.floorActive ? ' (floor)' : ''}`);
+  }
+  // The ethanol rectifier: tangent pinch above the q-line value, below the enforced 1.2
+  const A = plantColumn(raw, raw.defaultScenario, ethanolRectifier(raw, raw.defaultScenario).id);
+  const pA = rminPinch(A.eq, A.mt);
+  assert.ok(pA.Rmin > A.intersection.Rmin * 1.05, 'ethanol-water tangent pinch should exceed the q-line value');
+  assert.match(pA.pinch.kind, /tangent/);
+  console.log(`  Rmin (q-line intersection, floor inactive): max relative deviation ${worstRmin.toExponential(2)}`);
+  console.log('  ' + rows.join('\n  '));
+});
+
+test('independent stepping reproduces N, feed stage, trays and height of every column', () => {
+  let worst = 0;
+  for (const [sid, id] of designed) {
+    const pc = plantColumn(raw, sid, id);
+    const e = pc.extra, d = pc.design;
+    assert.equal(d.N, e.theoretical_stages, `${sid} ${id} N`);
+    assert.equal(d.feed.fromTop, e.theoretical_feed_stage, `${sid} ${id} feed stage`);
+    assert.equal(d.stages.x.length, e.stages.x.length);
+    for (let i = 0; i < e.stages.x.length; i++) {
+      const dl = Math.abs(Math.log(d.stages.x[i] / e.stages.x[i]));
+      worst = Math.max(worst, dl);
+      assert.ok(dl < 0.07, `${sid} ${id} x[${i}] ${d.stages.x[i]} vs ${e.stages.x[i]}`);
+    }
+    assert.equal(d.valid, e.mccabe_thiele_valid, `${sid} ${id} validity`);
+    if (!d.valid) assert.equal(d.reason.split(' ')[0], e.mccabe_thiele_reason.split(' ')[0]);
+    assert.equal(actualStages(d.N, d.feed.fromTop, pc.calibration.E), e.actual_stages, `${sid} ${id} actual trays`);
+    assert.ok(Math.abs(towerHeight(e.actual_stages, pc.calibration.TS) - e.height) < 1e-3, `${sid} ${id} height`);
+    const t = stageTable(d);
+    assert.equal(t.length, d.N - 1);
+    assert.equal(t.find((r) => r.feed)?.fromTop, e.theoretical_feed_stage);
+  }
+  console.log(`  stage x: max |ln(x_lab/x_BioSTEAM)| = ${worst.toExponential(2)}`);
+});
+
+test('duty and size estimate: exact at the plant point, monotonic in R', () => {
+  for (const [sid, id] of designed) {
+    const pc = plantColumn(raw, sid, id);
+    const est = estimatePerformance(pc, pc.design);
+    const e = pc.extra;
+    // exact up to the 6-digit rounding of the exported flows
+    assert.ok(rel(est.Qc, e.condenser_duty) < 1e-5, `${sid} ${id} Qc ${est.Qc} vs ${e.condenser_duty}`);
+    assert.ok(rel(est.Qr, e.reboiler_duty) < 1e-5, `${sid} ${id} Qr ${est.Qr} vs ${e.reboiler_duty}`);
+    assert.ok(rel(est.D, e.distillate_kmol_per_h) < 1e-3, `${sid} ${id} D ${est.D} vs ${e.distillate_kmol_per_h}`);
+    assert.ok(rel(est.diameter, e.diameter) < 1e-5);
+    assert.equal(est.Nactual, e.actual_stages);
+    // more reflux, more duty
+    const hi = estimatePerformance(pc, redesign(pc, { R: pc.mt.R * 1.5 }));
+    assert.ok(hi.Qr > est.Qr && Math.abs(hi.Qc) > Math.abs(est.Qc), `${sid} ${id} duty must grow with R`);
+    // condenser duty is linear in (R+1) (or R for a partial condenser)
+    const f = pc.partial ? (1.5 * pc.mt.R) / pc.mt.R : (1.5 * pc.mt.R + 1) / (pc.mt.R + 1);
+    assert.ok(rel(hi.Qc / est.Qc, f) < 1e-9);
+    // a colder feed (larger q) needs more reboiler duty
+    const cold = estimatePerformance(pc, redesign(pc, { q: pc.mt.q + 0.1 }));
+    assert.ok(cold.Qr > est.Qr);
+  }
+});
+
+test('the reflux trade-off: fewer stages and more duty as R/Rmin grows; Nmin below N', () => {
+  for (const [sid, id] of designed) {
+    const pc = plantColumn(raw, sid, id);
+    const tr = refluxTradeoff(pc, pc.spec);
+    const ok = tr.points.filter((p) => p.N != null);
+    assert.ok(ok.length > 5, `${sid} ${id}`);
+    for (let i = 1; i < ok.length; i++) {
+      assert.ok(ok[i].N <= ok[i - 1].N, `${sid} ${id} N not monotonic`);
+      assert.ok(ok[i].Qr_MW >= ok[i - 1].Qr_MW - 1e-9, `${sid} ${id} Qr not monotonic`);
+    }
+    assert.ok(tr.Nmin <= pc.design.N, `${sid} ${id} Nmin ${tr.Nmin} > N ${pc.design.N}`);
+    assert.ok(Number.isFinite(tr.fenske.Nmin) && tr.fenske.Nmin > 0);
+  }
+});
+
+test('infeasible and odd inputs return a status quickly instead of hanging or throwing', () => {
+  const pc = plantColumn(raw, raw.defaultScenario, ethanolRectifier(raw, raw.defaultScenario).id);
+  const t0 = Date.now();
+  const cases = [
+    [{ y_top: 0.95 }, STATUS.AZEOTROPE],
+    [{ y_top: pc.eq.crossing }, STATUS.AZEOTROPE],
+    [{ x_bot: 0.6 }, STATUS.BAD_SPEC],
+    [{ zf: 0.9, y_top: 0.85 }, STATUS.BAD_SPEC],
+    [{ x_bot: 0 }, STATUS.BAD_SPEC],
+    [{ y_top: 1.2 }, STATUS.BAD_SPEC],
+    [{ zf: NaN }, STATUS.BAD_SPEC],
+    [{ R: 0 }, STATUS.BELOW_MIN_REFLUX],
+    [{ R: -1 }, STATUS.BELOW_MIN_REFLUX],
+    [{ R: 0.5 }, STATUS.BELOW_MIN_REFLUX],
+    [{ R: 1.0 }, STATUS.BELOW_MIN_REFLUX],     // above the q-line value 0.96, below the tangent pinch 1.07
+    [{ x_bot: 1e-12, R: 1.07 }, null],
+  ];
+  for (const [ch, want] of cases) {
+    const d = designColumn(pc.eq, { ...pc.spec, ...ch });
+    if (want) assert.equal(d.status, want, `${JSON.stringify(ch)} -> ${d.status}`);
+    assert.ok(Object.values(STATUS).includes(d.status));
+    if (d.status !== STATUS.OK && d.status !== STATUS.NOT_TEXTBOOK) assert.ok(d.messages.length > 0, JSON.stringify(ch));
+    const est = estimatePerformance(pc, d);   // never throws
+    void est;
+  }
+  // q exactly 1 is nudged like BioSTEAM; saturated vapour and superheated feeds work
+  assert.equal(nudgeQ(1), 0.9999);
+  for (const q of [1, 0, -0.3, 1.5]) {
+    const d = designColumn(pc.eq, { ...pc.spec, q, R: undefined, k: 1.3 });
+    assert.ok([STATUS.OK, STATUS.NOT_TEXTBOOK].includes(d.status), `q=${q}: ${d.status} ${d.messages}`);
+  }
+  // runaway stage counts are capped
+  const near = designColumn(pc.eq, { ...pc.spec, R: undefined, k: 1, RminFloor: 0, y_top: pc.eq.crossing - 1e-6 }, { pinch: false });
+  assert.ok([STATUS.TOO_MANY, STATUS.BELOW_MIN_REFLUX].includes(near.status), near.status);
+  const st = stepStages(pc.eq, operatingLines({ ...pc.spec, R: 0.2 }), pc.spec);
+  assert.ok(st.error === 'stall' || st.error === 'too_many');
+  assert.ok(Date.now() - t0 < 3000, 'infeasible cases took too long');
+});
+
+test('azeotrope study: minimum stages grow without bound toward the azeotrope', () => {
+  const pc = ethanolRectifier(raw, raw.defaultScenario);
+  const az = azeotropeStudy(pc.eq, pc.spec);
+  assert.ok(Math.abs(az.x_az - raw.thermo.ethanol_water.azeotrope.x) < 2e-3, `crossing ${az.x_az}`);
+  const N = az.points.map((p) => p.Nmin);
+  for (let i = 1; i < N.length; i++) assert.ok(N[i] >= N[i - 1]);
+  assert.ok(N[N.length - 1] > 3 * N[0]);
+  const tr = totalReflux(pc.eq, { x_bot: pc.spec.x_bot, y_top: pc.spec.y_top });
+  assert.equal(tr.status, 'ok');
+});
+
+test('decanter: lever rule on the binodal tie line reproduces the simulated split', () => {
+  const ibo = isobutanolScenarios(raw);
+  assert.ok(ibo.length >= 1);
+  for (const sid of ibo) {
+    const dec = decanterAnalysis(raw, sid);
+    assert.ok(dec, sid);
+    // the layers' compositions are the binodal at the decanter temperature
+    assert.ok(Math.abs(dec.organic.bin.x - dec.tie.x_organic) < 1e-3, `${sid} organic ${dec.organic.bin.x} vs ${dec.tie.x_organic}`);
+    assert.ok(Math.abs(dec.aqueous.bin.x - dec.tie.x_aqueous) < 1e-3, `${sid} aqueous`);
+    assert.ok(rel(dec.lever.fracOrgLever, dec.lever.fracOrgSim) < 1e-3, `${sid} lever ${dec.lever.fracOrgLever} vs ${dec.lever.fracOrgSim}`);
+    assert.ok(rel(dec.lever.orgFlowLever, dec.lever.orgFlowSim) < 1e-3);
+    // mass balance of the decanter
+    assert.ok(rel(dec.organic.bin.F + dec.aqueous.bin.F, dec.feed.bin.F) < 1e-4);
+    // the organic layer feeds a column whose product is nearly dry isobutanol
+    assert.equal(dec.organic.dest?.kind, 'distillation_column');
+    assert.ok(dec.product && dec.product.purity_w > 0.99, `${sid} product purity`);
+    // what-if: warmer decanter, less isobutanol in the organic layer, wider... (binodal narrows)
+    const cold = decanterAnalysis(raw, sid, { T: 300 }), hot = decanterAnalysis(raw, sid, { T: 350 });
+    assert.ok(hot.whatIf.x_organic < cold.whatIf.x_organic);
+  }
+  const b = makeBinodal(raw.thermo);
+  assert.ok(b.outliers.length <= 3, 'binodal outliers');
+  for (const o of b.outliers) assert.ok(o.T > b.Tmin && o.T < b.Tmax);
+  // no decanter analysis where the isobutanol train is idle
+  for (const sid of scenarioIds.filter((s) => !ibo.includes(s))) assert.equal(decanterAnalysis(raw, sid), null);
+});
+
+test('molecular sieve: dries the rectifier distillate past the azeotrope', () => {
+  const xaz = raw.thermo.ethanol_water.azeotrope.x;
+  for (const sid of scenarioIds) {
+    const sv = sieveAnalysis(raw, sid);
+    if (!sv) continue;
+    assert.equal(sv.column?.kind, 'distillation_column');
+    assert.ok(sv.inlet.bin.x < xaz, `${sid}: sieve feed beyond azeotrope?`);
+    assert.ok(sv.product.bin.x > xaz, `${sid}: sieve product not past the azeotrope`);
+  }
+});
+
+test('CSV export of a construction', () => {
+  const [sid, id] = designed[0];
+  const pc = plantColumn(raw, sid, id);
+  const csv = stagesCSV(pc.design, pc, { scenario: sid });
+  const lines = csv.trim().split('\n').filter((l) => !l.startsWith('#'));
+  assert.equal(lines.length, pc.design.N);    // header + N - 1 steps
+  assert.match(lines[0], /^stage_from_top,/);
+  assert.equal(validity(pc.design.stages, pc.spec).valid, pc.extra.mccabe_thiele_valid);
+});

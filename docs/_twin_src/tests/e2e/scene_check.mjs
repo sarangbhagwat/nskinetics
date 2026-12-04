@@ -67,6 +67,15 @@ const browser = await chromium.launch({
   args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-webgl'],
 });
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+// In the full app the first-run welcome dialog and the side panels cover the
+// canvas: dismiss the welcome and start with both panels collapsed.
+await page.addInitScript(() => {
+  try {
+    localStorage.setItem('tw.welcome.dismissed', 'true');
+    localStorage.setItem('tw.panel.side', '{"open":false}');
+    localStorage.setItem('tw.panel.inspector', '{"open":false}');
+  } catch { /* storage unavailable: the harness has no welcome */ }
+});
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
 page.on('pageerror', (e) => errors.push(`page: ${e.message}`));

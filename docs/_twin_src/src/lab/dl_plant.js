@@ -123,7 +123,7 @@ export function plantColumn(raw, sid, id) {
     intersection: inter, design,
     exported: { stages: e.stages, N: e.theoretical_stages, feed: e.theoretical_feed_stage, Rmin: mt.Rmin, R: mt.R,
       valid: e.mccabe_thiele_valid, reason: e.mccabe_thiele_reason ?? null },
-    feed, D, D_LHK, D_nonkey: Math.max(0, D - D_LHK), partial,
+    feed, D, D_LHK, D_nonkey: D - D_LHK, partial,
     calibration: { lambda, Qc, Qr, Vtop, Vboil, q: mt.q, R: mt.R, D, H_in: feed.H_in, H_out,
       diameter: e.diameter, height: e.height, E, TS: e.tray_spacing ?? 0.45, Nactual: e.actual_stages },
     T: { distillate: e.T_distillate, bottoms: e.T_bottoms },
@@ -149,7 +149,8 @@ export function estimatePerformance(pc, d) {
   const zf = d.spec.zf, xB = d.spec.x_bot, xD = d.spec.y_top;
   const F = pc.feed.F_LHK;
   const D_LHK = F * (zf - xB) / (xD - xB);
-  const D = D_LHK + pc.D_nonkey;
+  // shift the plant's distillate by the change of its keys: exact at the plant point
+  const D = Math.max(1e-9, pc.D + (D_LHK - pc.D_LHK));
   const B_LHK = F - D_LHK;
   const condensed = pc.partial ? d.R * D : (d.R + 1) * D;
   const Qc = cal.lambda != null ? -cal.lambda * condensed : null;

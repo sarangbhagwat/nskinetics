@@ -431,7 +431,10 @@ export function createUI(root, ctx) {
     legend.render();
     layout();
     root.dataset.ready = 'true';
-    if (!store.get(LS.welcome, false)) showWelcome();
+    // A deep link (#tour-…, #exercise-…, #glossary-…) opens its target
+    // directly; the welcome would only cover it.
+    const deepLinked = /^#(tour|exercise|glossary)-/.test(location.hash);
+    if (!deepLinked && !store.get(LS.welcome, false)) showWelcome();
   }
 
   function findWs(re) { return ordered().find((w) => re.test(w.id) || re.test(w.title)); }
