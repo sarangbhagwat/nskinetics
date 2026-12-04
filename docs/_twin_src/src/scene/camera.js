@@ -275,7 +275,7 @@ export class CameraRig {
    * along the ground so that the box sits in the middle of the uncovered
    * rectangle (in perspective the near half of a box looks larger than the
    * far half, so looking at its centre leaves it off-centre and smaller).
-   * `margin` is a fraction of the viewport kept free on every side.
+   * `margin` is the share of the free rectangle kept clear on every side.
    * @returns {{target: THREE.Vector3, distance: number}}
    */
   fit(box, dir, margin = 0.06, content = null) {
@@ -339,8 +339,9 @@ export class CameraRig {
 
   fitIn(box, dir, rect, margin, clear = null, content = null) {
     const cam = this.camera.clone();
-    const m = margin * 2;
-    const free = { x0: rect.x0 + m, x1: rect.x1 - m, y0: rect.y0 + m, y1: rect.y1 - m };
+    // the margin is a share of the rectangle that is free, so a view between two open panels is not framed from afar
+    const mx = margin * (rect.x1 - rect.x0), my = margin * (rect.y1 - rect.y0);
+    const free = { x0: rect.x0 + mx, x1: rect.x1 - mx, y0: rect.y0 + my, y1: rect.y1 - my };
     const target = box.getCenter(new THREE.Vector3());
     if (clear) {
       // centre as without the obstacle, then back away until nothing shows behind it

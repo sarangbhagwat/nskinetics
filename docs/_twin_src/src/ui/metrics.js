@@ -418,8 +418,10 @@ export const mespOf = (sc) => (isTrace(sc, 'ethanol') || !isNum(tea(sc).MESP_per
 /** Why a product's price is not shown, as a sentence, or null when it is shown. */
 export function priceNA(sc, product) {
   const P = product[0].toUpperCase() + product.slice(1);
+  if (!((tea(sc).production?.[product] ?? 0) > 0) || (!isTrace(sc, product) && !isNum(tea(sc).MPSP?.[product]))) {
+    return `No ${product} is made in this scenario, so it has no selling price.`;
+  }
   if (isTrace(sc, product)) return `${P} is a ${TRACE_NOTE}.`;
-  if (!isNum(tea(sc).MPSP?.[product])) return `No ${product} is made in this scenario, so it has no selling price.`;
   return null;
 }
 export const NO_IRR = 'no positive rate of return exists at market prices';

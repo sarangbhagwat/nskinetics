@@ -161,3 +161,69 @@ export const store = {
     try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; }
   },
 };
+
+// ----------------------------------------------------------- clipboard
+// The one clipboard helper of the twin (labs and learning UI import it too).
+let manualCopy = null;
+/** Registered by the shell (index.js): opens the "copy it yourself" dialog. */
+export function setManualCopy(fn) { manualCopy = typeof fn === 'function' ? fn : null; }
+
+/** Whether the page's permissions policy lets it write to the clipboard (true when unknown). */
+export function clipboardAllowed() {
+  try {
+    const p = document.permissionsPolicy ?? document.featurePolicy;
+    return typeof p?.allowsFeature === 'function' ? !!p.allowsFeature('clipboard-write') : true;
+  } catch { return true; }
+}
+
+function execCopy(text) {
+  let ta = null;
+  try {
+    ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.setAttribute('aria-hidden', 'true');
+    ta.tabIndex = -1;
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+    const prev = document.activeElement;
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    prev?.focus?.({ preventScroll: true });
+    return !!ok;
+  } catch { return false; } finally { ta?.remove(); }
+}
+
+/**
+ * Copy text to the clipboard from a user gesture.
+ *   copyText(text, { manual = true, title = 'Copy the text' }) -> Promise<boolean>
+ * Resolves true when the text is on the clipboard. Tries the Clipboard API
+ * only when the permissions policy allows it (no console violation inside
+ * sandboxed frames), then execCommand('copy'); when both fail and `manual` is
+ * true, opens a dialog with the text selected for Ctrl+C / Cmd+C and resolves
+ * false. Never throws.
+ */
+export async function copyText(text, { manual = true, title = 'Copy the text' } = {}) {
+  const s = String(text ?? '');
+  if (clipboardAllowed() && navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(s); return true; } catch { /* fall through */ }
+  }
+  if (execCopy(s)) return true;
+  if (manual && manualCopy) { try { manualCopy(s, title); } catch (e) { console.error('[ui] manual copy dialog failed', e); } }
+  return false;
+}
+
+/**
+ * Whether a download link (<a download href="blob:...">) can work here: not in
+ * a page with an opaque origin (a sandboxed frame without allow-same-origin;
+ * file:// pages are fine) nor in a sandboxed frame without allow-downloads.
+ */
+export function canDownload() {
+  try {
+    // opaque origin: a sandboxed frame (a file:// page opened directly is fine)
+    if (self.origin === 'null' && (location.protocol !== 'file:' || window.top !== window)) return false;
+    const fe = window.frameElement; // null at top level or across origins
+    if (fe?.hasAttribute?.('sandbox') && !fe.sandbox.contains('allow-downloads')) return false;
+    return typeof URL.createObjectURL === 'function';
+  } catch { return false; }
+}

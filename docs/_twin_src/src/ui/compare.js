@@ -10,7 +10,7 @@
 import { h, icon, nextId, store } from './dom.js';
 import { sortableTable, pill } from './widgets.js';
 import { num, jargonLine, JARGON } from './format.js';
-import { compareGroups, priceNA } from './metrics.js';
+import { compareGroups, priceNA, NO_IRR } from './metrics.js';
 import { firstSentence } from './topbar.js';
 
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
@@ -69,7 +69,7 @@ export function openCompareDialog(ctx, ui) {
         render: (sc) => {
           const v = c.get(sc);
           if (!isNum(v)) {
-            const why = c.product ? priceNA(sc, c.product) : null;
+            const why = c.product ? priceNA(sc, c.product) : c.id === 'irr' ? `None: ${NO_IRR}.` : null;
             return h('span', { class: `tw-muted${why ? ' has-tip' : ''}`, tabindex: why ? '0' : null, 'data-tip': why, text: 'n/a' });
           }
           const s = stats.get(c.id);

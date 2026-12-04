@@ -366,16 +366,19 @@ export function stopCamera(stop, sizeOf = null) {
  *   onProgress?(tourId, index, count),
  *   outletsOf?(unitId) -> [streamId],
  *   unitSize?(unitId) -> {w, d, h}|null   drawn size in metres (see `stopCamera`),
- *   isolate?(unitId|null)                 end (null) the scene's isolation of a unit
+ *   isolate?(unitId|null)                 end (null) the scene's isolation of a unit,
+ *   getPose?() -> {position, target}|null the camera pose, read when a tour starts
  * }
  *
  * start() remembers the student's scenario, overlay, selection, cutaway,
- * comparison scenario and scene highlight. Every stop then sets ALL of them
+ * comparison scenario, scene highlight and camera pose. Every stop then sets ALL of them
  * from its own plan (see `tourPlan`): nothing carries over from the stop
  * before, whether the tour or the student set it. exit() puts back what was
  * remembered. A change the student makes during the tour (noted through
  * `noteUserChange`) replaces the remembered value, so exit never undoes the
- * student's own choice.
+ * student's own choice. The camera is the exception: a tour moves it at
+ * every stop, so exit flies back to where it stood before the tour
+ * (`camera:focus {type: 'pose', pose}`), wherever the student turned it since.
  */
 export function createTourSession(host) {
   let tour = null;
@@ -390,6 +393,18 @@ export function createTourSession(host) {
   function apply(fn) {
     applying = true;
     try { fn(); } finally { applying = false; }
+  }
+
+  /** The camera pose as the scene reports it, or null (no scene, no pose API). */
+  function readPose() {
+    if (typeof host.getPose !== 'function') return null;
+    try {
+      const p = host.getPose();
+      const ok = (v) => Array.isArray(v) && v.length === 3 && v.every((x) => Number.isFinite(x));
+      return p && ok(p.position) && ok(p.target) ? { position: [...p.position], target: [...p.target] } : null;
+    } catch (err) {
+      return null;
+    }
   }
 
   function endIsolation() {
@@ -455,11 +470,15 @@ export function createTourSession(host) {
 
     start(nextTour, at = 0) {
       if (!nextTour || !nextTour.stops?.length) return false;
-      if (tour) api.exit({ silent: true });
+      // One tour replacing another: the camera goes straight on to the new
+      // tour, which gives back the pose from before the first one.
+      const pose = tour ? saved.pose : readPose();
+      if (tour) api.exit({ silent: true, camera: false });
       const st = host.getState();
       saved = {
         scenario: st.scenario, overlay: st.overlay ?? 'none', selection: st.selection ?? null,
         highlight: { units: [...lastHighlight.units], streams: [...lastHighlight.streams] },
+        pose,
       };
       if ('cutaway' in st) saved.cutaway = !!st.cutaway;
       if ('compareScenario' in st) saved.compareScenario = st.compareScenario ?? null;
@@ -496,7 +515,7 @@ export function createTourSession(host) {
       return true;
     },
 
-    exit({ silent = false } = {}) {
+    exit({ silent = false, camera = true } = {}) {
       if (!tour) return false;
       const ended = tour;
       const st = host.getState();
@@ -508,6 +527,11 @@ export function createTourSession(host) {
         host.setState(patch);
         host.emit('scene:highlight', saved.highlight);
         endIsolation();
+        if (camera && saved.pose) {
+          const back = { type: 'pose', pose: saved.pose };
+          if (st.reducedMotion) back.duration = 0;
+          host.emit('camera:focus', back);
+        }
       });
       lastHighlight = saved.highlight;
       tour = null; plan = []; index = -1;

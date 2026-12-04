@@ -1,9 +1,7 @@
 /* NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
    Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
-
    This module is under the MIT open-source license. See
-   https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
-   for license details.
+   https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE for license details.
 
    Learning UI (src/ui/learn.js): Learn card, Tours, Exercises, Glossary.
    Class prefix `lrn-`. Colours come from the design tokens of tokens.css only;
@@ -37,11 +35,10 @@
 .lrn [hidden] { display: none !important; }
 .lrn-muted { color: var(--muted); }
 .lrn-empty { color: var(--muted); padding: 18px 0; text-align: center; }
-.lrn-visually-hidden, .lrn-offscreen {
+.lrn-visually-hidden {
   position: absolute !important; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
   overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
 }
-.lrn-offscreen { position: fixed !important; left: -100px; top: 0; }
 .lrn kbd {
   font: 0.78em/1 var(--font-mono); padding: 2px 5px; border: 1px solid var(--border); border-bottom-width: 2px;
   border-radius: 4px; background: var(--surface-2);
@@ -63,6 +60,9 @@
 .lrn-btn:hover:not(:disabled) { background: var(--surface-2); border-color: var(--muted); }
 .lrn-btn:active:not(:disabled) { transform: translateY(1px); }
 .lrn-btn:disabled { opacity: 0.45; cursor: default; }
+/* switched off but still focusable, so that its tooltip can say why (runtime.needs3D) */
+.lrn [aria-disabled="true"].is-off { opacity: 0.5; cursor: not-allowed; }
+.lrn-player__no3d { margin: 2px 0 8px !important; font-size: 0.8125rem; }
 .lrn-btn--primary { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); }
 .lrn-btn--primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 86%, var(--text)); border-color: transparent; }
 .lrn-btn--ghost { border-color: transparent; background: transparent; color: var(--muted); }

@@ -7,28 +7,13 @@
 //
 // Streams workspace: the full stream table of the active scenario with
 // filters, column choice, sorting, and copy/download as CSV or TSV.
-import { h, icon, nextId, store } from './dom.js';
+import { h, icon, nextId, store, copyText, canDownload } from './dom.js';
 import { sortableTable, openPopover } from './widgets.js';
 import { num, toDelimited, PHASE_LABEL, ROLE_LABEL } from './format.js';
 import { streamTableRows, streamColumns } from './metrics.js';
 
-/** Copy text to the clipboard; resolves true on success. Never throws. */
-export async function copyText(text) {
-  try {
-    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
-  } catch { /* fall through to execCommand */ }
-  try {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed'; ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    return ok;
-  } catch { return false; }
-}
+// copyText lives in dom.js (the one clipboard helper); re-exported for old imports
+export { copyText };
 
 export function mountStreams(el, ctx, ui) {
   const { bus, state, data } = ctx;
@@ -48,7 +33,12 @@ export function mountStreams(el, ctx, ui) {
   const colsBtn = h('button', { type: 'button', class: 'tw-btn tw-btn--sm', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }, icon('table'), h('span', { text: 'Columns' }));
   const copyCsv = h('button', { type: 'button', class: 'tw-btn tw-btn--primary tw-btn--sm', 'data-tip': 'Copy the filtered table as comma-separated values' }, icon('copy'), h('span', { text: 'Copy CSV' }));
   const copyTsv = h('button', { type: 'button', class: 'tw-btn tw-btn--sm', 'data-tip': 'Copy as tab-separated values: pastes straight into a spreadsheet' }, icon('copy'), h('span', { text: 'Copy TSV' }));
-  const dl = h('a', { class: 'tw-btn tw-btn--ghost tw-btn--sm', href: '#', 'data-tip': 'Download as a .csv file (may be blocked inside some viewers; Copy always works)' }, icon('download'), h('span', { text: 'Download' }));
+  // offered only where a download can work; the file is built when the link is
+  // about to be used (pointerdown, focus, Enter), not on every render
+  const dl = h('a', { class: 'tw-btn tw-btn--ghost tw-btn--sm', href: '#', 'data-tip': 'Download the filtered table as a .csv file' }, icon('download'), h('span', { text: 'Download' }));
+  const downloads = canDownload();
+  dl.hidden = !downloads;
+  const dlNote = downloads ? null : h('span', { class: 'tw-units', text: 'Downloads are blocked in this viewer: use Copy CSV.' });
   const count = h('p', { class: 'tw-count', 'aria-live': 'polite' });
   const tableHost = h('div', { class: 'tw-streamtable' });
 
@@ -64,7 +54,7 @@ export function mountStreams(el, ctx, ui) {
       h('div', { class: 'tw-filters__row' },
         h('label', { class: 'tw-check', for: flowing.id }, flowing, h('span', { text: 'With flow only' })),
         h('span', { class: 'tw-grow' }), colsBtn)),
-    h('div', { class: 'tw-actions' }, copyCsv, copyTsv, dl),
+    h('div', { class: 'tw-actions' }, copyCsv, copyTsv, dl, dlNote),
     count), tableHost);
 
   let rows = [];
@@ -111,7 +101,6 @@ export function mountStreams(el, ctx, ui) {
       caption: `Streams of scenario ${data.scenario().label}` });
     tableHost.replaceChildren(table.el);
     count.textContent = `${shown.length} of ${rows.length} streams · ${data.scenario().label}`;
-    refreshDownload();
   }
 
   function exportText(sep) {
@@ -122,28 +111,28 @@ export function mountStreams(el, ctx, ui) {
     const uniq = exportCols.filter((c) => (seen.has(c.label) ? false : seen.add(c.label)));
     return toDelimited(table ? table.sorted : shown, uniq, sep);
   }
-  function refreshDownload() {
+  function prepareDownload() {
     try {
       if (lastUrl) URL.revokeObjectURL(lastUrl);
-      const blob = new Blob([exportText(',')], { type: 'text/csv' });
-      lastUrl = URL.createObjectURL(blob);
+      lastUrl = URL.createObjectURL(new Blob([exportText(',')], { type: 'text/csv' }));
       dl.href = lastUrl;
       dl.download = `streams_${state.scenario}.csv`;
-      dl.hidden = false;
+      return true;
     } catch {
       dl.hidden = true;
+      return false;
     }
+  }
+  if (downloads) {
+    dl.addEventListener('pointerdown', prepareDownload);
+    dl.addEventListener('focus', prepareDownload);
+    dl.addEventListener('keydown', (e) => { if (e.key === 'Enter') prepareDownload(); });
+    dl.addEventListener('click', (e) => { if (!lastUrl && !prepareDownload()) e.preventDefault(); });
   }
   async function doCopy(sep) {
     const text = exportText(sep);
-    const ok = await copyText(text);
+    const ok = await copyText(text, { title: 'Copy the table' });
     if (ok) ui.toast(`Copied ${shown.length} streams as ${sep === ',' ? 'CSV' : 'TSV'}.`, 'good');
-    else {
-      const ta = h('textarea', { class: 'tw-copyarea', readonly: true, rows: '12', 'aria-label': 'Table text' });
-      ta.value = text;
-      ui.openDialog({ title: 'Copy the table', body: h('div', {}, h('p', { text: 'This window does not allow clipboard access. Select the text below and copy it with Ctrl+C (Cmd+C on a Mac).' }), ta) });
-      requestAnimationFrame(() => ta.select());
-    }
   }
   copyCsv.addEventListener('click', () => doCopy(','));
   copyTsv.addEventListener('click', () => doCopy('\t'));

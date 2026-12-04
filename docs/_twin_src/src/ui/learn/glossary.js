@@ -9,7 +9,7 @@
 // "where it shows up" for every term.
 import { KIND_INFO } from '../../content/units.js';
 import { foldText } from './text.js';
-import { h, icon, button, clear, roving, copyText, scrollWithin, symbolNodes } from './dom.js';
+import { h, icon, button, clear, roving, copyText, shownForCopy, scrollWithin, symbolNodes } from './dom.js';
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 
@@ -24,30 +24,61 @@ export function letterOf(entry) {
 
 /** Search key of a term: term, aliases, id words and definition, folded. */
 function haystack(entry) {
+  const names = [entry.term, ...(entry.aka || []), entry.id.replace(/-/g, ' ')].map(foldText);
   return {
-    term: foldText([entry.term, ...(entry.aka || []), entry.id.replace(/-/g, ' ')].join(' | ')),
+    names,                                   // each name on its own
+    words: new Set(names.join(' ').split(/[^a-z0-9]+/).filter(Boolean)),
+    term: names.join(' | '),
     def: foldText(entry.definition),
   };
 }
 
 /**
+ * The words of a search query, folded exactly like the texts they are
+ * compared with (`foldText`: NFD, combining marks stripped, lower case).
+ * null means "no query": the box is empty or holds only spaces. A query that
+ * has characters but folds to nothing (a lone accent) gives [], and a search
+ * for it finds nothing, never everything.
+ */
+export function queryWords(query) {
+  const raw = String(query ?? '');
+  if (!raw.trim()) return null;
+  return foldText(raw).split(/\s+/).filter(Boolean);
+}
+
+/** Words shorter than this are too common inside other words to be searched as fragments. */
+const FRAGMENT_MIN = 3;
+const escapeRe = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
  * Terms matching a query, best first: the term starts with it, a word of the
- * term starts with it, the term contains it, the definition contains it.
- * Every word of the query must match somewhere.
+ * term (or of an alias) starts with it, the term contains it, the definition
+ * contains it. Every word of the query must match somewhere.
+ *
+ * A word of one or two characters only matches where a word of a term or
+ * alias begins: "e" and "é" find Enzyme burden and Economy of scale, not every
+ * term with an e somewhere in its definition. A name or a word of a name
+ * that equals the query word ranks first ("pi" finds PI before Pinch point).
+ * No query (see `queryWords`) returns every term.
  */
 export function searchGlossary(glossary, query) {
-  const words = foldText(query).split(/\s+/).filter(Boolean);
-  if (!words.length) return glossary.map((g) => g);
+  const words = queryWords(query);
+  if (words === null) return glossary.map((g) => g);
+  if (!words.length) return [];
   const scored = [];
   for (const g of glossary) {
     const hs = haystack(g);
     let score = 0;
     let ok = true;
     for (const w of words) {
-      if (hs.term.startsWith(w)) score += 8;
-      else if (new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(hs.term)) score += 5;
-      else if (hs.term.includes(w)) score += 3;
-      else if (hs.def.includes(w)) score += 1;
+      const fragment = w.length >= FRAGMENT_MIN;
+      const e = escapeRe(w);
+      if (hs.names.includes(w)) score += 12;
+      else if (hs.words.has(w)) score += 9;
+      else if (hs.term.startsWith(w)) score += 8;
+      else if (new RegExp(`(^|[^a-z0-9])${e}`).test(hs.term)) score += 5;
+      else if (fragment && hs.term.includes(w)) score += 3;
+      else if (fragment && hs.def.includes(w)) score += 1;
       else { ok = false; break; }
     }
     if (ok) scored.push({ g, score });
@@ -73,8 +104,12 @@ function markMatches(el, words) {
     }
     const ranges = [];
     for (const w of words) {
+      const anywhere = w.length >= FRAGMENT_MIN;   // short words are only searched where a word begins
       let at = folded.indexOf(w);
-      while (at >= 0) { ranges.push([map[at], map[at + w.length - 1] + 1]); at = folded.indexOf(w, at + w.length); }
+      while (at >= 0) {
+        if (anywhere || at === 0 || !/[a-z0-9]/.test(folded[at - 1])) ranges.push([map[at], map[at + w.length - 1] + 1]);
+        at = folded.indexOf(w, at + w.length);
+      }
     }
     if (!ranges.length) continue;
     ranges.sort((a, b) => a[0] - b[0]);
@@ -135,7 +170,7 @@ export function mountGlossary(el, rt) {
     const out = [];
     const data = rt.ctx.data;
     const unitBtn = (id) => h('li', null, h('button', {
-      type: 'button', class: 'lrn-chip lrn-chip--btn', title: `Show ${rt.unitTitle(id)} in the 3D view`,
+      type: 'button', class: 'lrn-chip lrn-chip--btn', title: rt.showTitle(rt.unitTitle(id)),
       onclick: () => rt.show({ type: 'unit', id }),
     }, icon('locate'), data.unit(id)?.label || id));
     const unitIds = new Set(w.units);
@@ -200,8 +235,11 @@ export function mountGlossary(el, rt) {
     return h('article', { class: 'lrn-gterm', id: `lrn-g-${entry.id}`, dataset: { term: entry.id }, tabindex: '-1' },
       h('div', { class: 'lrn-gterm__head' }, title,
         button({ icon: 'link', 'aria-label': `Copy a link to ${entry.term}`, title: 'Copy a link to this term', kind: 'ghost', small: true, class: 'lrn-gterm__link' }, async () => {
-          const ok = await copyText(rt.linkTo(`glossary-${entry.id}`));
-          rt.toast(ok ? 'Link copied.' : `Copying is blocked here. The link ends in #glossary-${entry.id}`, ok ? 'info' : 'warn');
+          const link = rt.linkTo(`glossary-${entry.id}`);
+          const ok = await copyText(link, { title: `Copy the link to ${entry.term}` });
+          if (ok) rt.toast('Link copied.', 'info');
+          // blocked: the shell has opened its dialog with the link selected; say so only when nothing did
+          else if (!shownForCopy(link)) rt.toast(`Copying is blocked here. The link ends in #glossary-${entry.id}`, 'warn');
         })),
       aka, def,
       entry.see?.length ? h('div', { class: 'lrn-gterm__see' },
@@ -212,9 +250,10 @@ export function mountGlossary(el, rt) {
   }
 
   function renderList() {
-    const words = foldText(query).split(/\s+/).filter(Boolean);
+    const asked = queryWords(query);   // null: no query, the whole glossary by letter
+    const words = asked || [];
     clear(listEl);
-    if (!words.length) {
+    if (asked === null) {
       count.textContent = '';
       az.hidden = false;
       for (const L of LETTERS) {

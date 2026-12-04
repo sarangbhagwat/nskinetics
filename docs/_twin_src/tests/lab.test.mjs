@@ -15,7 +15,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { data } from '../src/core/app.js';
 import fs from 'node:fs';
-import { simulateBatch, inputsFromScenario, PARAMETERS, SERIES, MIN_SPIKE_THRESHOLD } from '../src/kinetics/index.js';
+import { simulateBatch, inputsFromScenario, PARAMETERS, SERIES, MIN_SPIKE_THRESHOLD, DEFAULT_PARAMETERS } from '../src/kinetics/index.js';
+import { loadReference } from './reference_io.mjs';
 import { rangeCases, auditCases, presetCases, outsideRanges } from './make_range_audit_cases.mjs';
 import {
   baselineInputs, baseValue, buildControls, controlByKey, setEdit, applyPatch, carryEdits, resolveInputs,
@@ -231,7 +232,8 @@ test('input ranges: values stay inside them; every range end and every preset be
       assert.ok(covered || outsideRanges(sc(id), edits).length === 0, `${id} ${ex.id} ${run}: outside a range and not in the audit`);
     }
   }
-  const audit = JSON.parse(fs.readFileSync(new URL('../data/kinetics_range_audit.json', import.meta.url), 'utf8'));
+  const audit = loadReference('kinetics_range_audit.json');
+  assert.ok(audit, 'data/kinetics_range_audit.json is missing');
   const byId = new Map(audit.cases.map((c) => [c.id, c]));
   assert.ok(rangeCases(raw).length >= 150, `${rangeCases(raw).length} range ends`);
   for (const w of auditCases(raw)) {
@@ -239,8 +241,10 @@ test('input ranges: values stay inside them; every range end and every preset be
     assert.ok(c, `no RoadRunner run for ${w.id} (${JSON.stringify(w.patch)}): re-run tests/make_range_audit_cases.mjs and make_kinetics_reference.py --audit, or narrow the range`);
     assert.deepEqual(c.patch, w.patch, `${w.id}: the audited value is today's range end`);
     // the batch RoadRunner ran is the batch the lab runs at that end
-    assert.deepEqual(Object.keys(c.inputs.parameters).sort(), Object.keys(w.parameters).sort(), `${w.id} parameters`);
-    for (const group of ['parameters', 'feeding', 'aeration', 'initial']) for (const [k, v] of Object.entries(w[group])) {
+    for (const k of new Set([...Object.keys(c.inputs.parameters), ...Object.keys(w.parameters)])) {
+      close(c.inputs.parameters[k] ?? DEFAULT_PARAMETERS[k], w.parameters[k] ?? DEFAULT_PARAMETERS[k], 1e-9, `${w.id} parameter ${k}`);
+    }
+    for (const group of ['feeding', 'aeration', 'initial']) for (const [k, v] of Object.entries(w[group])) {
       if (typeof v === 'number') close(c.inputs[group][k], v, 1e-9, `${w.id} ${group}.${k}`);
       else assert.equal(c.inputs[group][k] ?? null, v ?? null, `${w.id} ${group}.${k}`);
     }

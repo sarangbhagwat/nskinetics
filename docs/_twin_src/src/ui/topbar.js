@@ -9,7 +9,7 @@
 import { h, icon, iconButton, nextId } from './dom.js';
 import { openPopover, deltaEl } from './widgets.js';
 import { jargonLine, num, delta } from './format.js';
-import { KPIS, kpiValue, priceNA } from './metrics.js';
+import { KPIS, kpiValue, priceNA, NO_IRR } from './metrics.js';
 import { OVERLAYS } from '../core/overlays.js';
 
 export const THEME_ORDER = ['auto', 'light', 'dark'];
@@ -94,8 +94,9 @@ export function createTopbar(el, ctx, ui) {
     for (const k of KPIS) {
       const v = kpiValue(k, sc, hours);
       const raw = k.get(sc);
-      const note = k.product && v == null ? priceNA(sc, k.product) ?? '' : '';
-      const valTxt = v == null ? (k.product ? 'n/a' : '—') : num(v, k.spec);
+      const noIrr = k.id === 'irr' && v == null;
+      const note = k.product && v == null ? priceNA(sc, k.product) ?? '' : noIrr ? `None: ${NO_IRR}.` : '';
+      const valTxt = v == null ? (k.product ? 'n/a' : noIrr ? 'none' : '—') : num(v, k.spec);
       let tipExtra = '';
       if (k.filters?.includes('kt/y') && Number.isFinite(raw)) tipExtra = ` ${num(raw, '0f')} kg/h at ${num(hours, '0f')} h/y.`;
       const li = h('li', { class: `tw-kpi${v == null ? ' is-empty' : ''}`, tabindex: strip.children.length === kpiFocus ? '0' : '-1', 'data-i': String(strip.children.length),
@@ -120,12 +121,13 @@ export function createTopbar(el, ctx, ui) {
     sel.value = state.overlay;
     sel.addEventListener('change', () => setState({ overlay: sel.value }));
     bus.on('state:overlay', ({ value }) => { sel.value = value; });
-    return h('div', { class: `tw-overlaypick ${cls ?? ''}`.trim() }, h('label', { class: 'tw-fieldlabel', for: id }, icon('layers'), h('span', { text: 'Colour by' })), sel);
+    return h('div', { class: `tw-overlaypick ${cls ?? ''}`.trim(), 'data-only3d': '' }, h('label', { class: 'tw-fieldlabel', for: id }, icon('layers'), h('span', { text: 'Colour by' })), sel);
   }
   const toggles = [];
   function toggle(key, ic, label, shortcut) {
     const b = iconButton(ic, label, { tip: `${label} (${shortcut})`, 'aria-pressed': String(!!state[key]) });
     b.classList.add('tw-toggle');
+    b.dataset.only3d = '';
     b.addEventListener('click', () => setState({ [key]: !state[key] }));
     toggles.push([b, key]);
     return b;
@@ -158,7 +160,7 @@ export function createTopbar(el, ctx, ui) {
     });
     return b;
   }
-  const home = () => iconButton('home', 'Home view', { tip: 'Home view: the whole plant (H)', on: { click: () => bus.emit('camera:focus', { type: 'home', duration: state.reducedMotion ? 0 : undefined }) } });
+  const home = () => { const b = iconButton('home', 'Home view', { tip: 'Home view: the whole plant (H)', on: { click: () => bus.emit('camera:focus', { type: 'home', duration: state.reducedMotion ? 0 : undefined }) } }); b.dataset.only3d = ''; return b; };
   const help = () => iconButton('help', 'Help and keyboard shortcuts', { tip: 'Help and keyboard shortcuts (?)', on: { click: () => ui.openHelp() } });
 
   const controls = h('div', { class: 'tw-controls', role: 'toolbar', 'aria-label': 'View controls' },
@@ -176,9 +178,14 @@ export function createTopbar(el, ctx, ui) {
   // narrow screens: one "View" button opening the same controls
   const viewBtn = h('button', { type: 'button', class: 'tw-btn tw-btn--ghost tw-viewmenu', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }, icon('layers'), h('span', { text: 'View' }));
   viewBtn.addEventListener('click', () => {
+    const has3D = ui.has3D !== false;
+    // phone: the legend lives here, not over the 3D strip
+    const legendSlot = has3D && ui.mode === 'phone' ? h('div', { class: 'tw-viewpop__legend' }) : null;
     const body = h('div', { class: 'tw-viewpop' },
-      overlaySelect('tw-overlaypick--stack'),
-      h('div', { class: 'tw-viewpop__grid' },
+      has3D ? null : h('p', { class: 'tw-note', text: '3D view unavailable (WebGL is disabled or not supported): only the theme and help apply.' }),
+      has3D ? overlaySelect('tw-overlaypick--stack') : null,
+      legendSlot,
+      !has3D ? null : h('div', { class: 'tw-viewpop__grid' },
         ...[['labels', 'labels', 'Labels'], ['flowAnimation', 'flow', 'Flow animation'], ['cutaway', 'cutaway', 'Cutaway']].map(([k, ic, label]) => {
           const b = h('button', { type: 'button', class: 'tw-btn tw-btn--toggle', 'aria-pressed': String(!!state[k]) }, icon(ic), h('span', { text: label }));
           b.addEventListener('click', () => { setState({ [k]: !state[k] }); b.setAttribute('aria-pressed', String(!!state[k])); });
@@ -195,7 +202,8 @@ export function createTopbar(el, ctx, ui) {
       h('div', { class: 'tw-viewpop__grid' },
         fsOK ? h('button', { type: 'button', class: 'tw-btn', on: { click: async () => { try { if (document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen(); } catch { ui.toast('Full screen is not allowed in this window.', 'warn'); } } } }, icon('fullscreen'), h('span', { text: 'Full screen' })) : null,
         h('button', { type: 'button', class: 'tw-btn', on: { click: () => { pop.close(false); ui.openHelp(); } } }, icon('help'), h('span', { text: 'Help' }))));
-    const pop = openPopover(viewBtn, body, { label: 'View controls' });
+    const restoreLegend = legendSlot && ui.legendInto ? ui.legendInto(legendSlot) : null;
+    const pop = openPopover(viewBtn, body, { label: 'View controls', onClose: () => restoreLegend?.() });
   });
 
   el.append(brand, scenarioBox, controls, viewBtn, strip);

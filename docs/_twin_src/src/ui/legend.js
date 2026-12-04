@@ -48,8 +48,9 @@ export function createLegend(host, ctx, ui) {
     icon(collapsed ? 'chevronUp' : 'chevronDown', 'tw-legend__chev'));
     head.addEventListener('click', () => { collapsed = !collapsed; userSet = true; store.set('tw.legend.collapsed', collapsed); render(); box.querySelector('.tw-legend__head')?.focus(); });
     box.appendChild(head);
-    box.classList.toggle('is-collapsed', collapsed);
-    if (collapsed) return;
+    box.classList.toggle('is-collapsed', collapsed && !inPop);
+    if (inPop) head.hidden = true; // the popover is the container: nothing to fold
+    if (collapsed && !inPop) return;
     if (scale?.transform && scale.transform !== 'linear') box.appendChild(h('span', { class: 'tw-legend__badge', text: TRANSFORM_NOTE[scale.transform] ?? `${scale.transform} scale` }));
 
     if (!scale) {
@@ -117,6 +118,23 @@ export function createLegend(host, ctx, ui) {
     const want = window.innerWidth < 900 || window.innerWidth - left - right < 560;
     if (want !== collapsed) { collapsed = want; render(); }
   });
+  // phone layout: the floating chip would cover the 3D strip, so the legend is
+  // hidden there while a panel is open and is shown inside the View popover
+  let inPop = null; // {parent, next} while the legend lives in a popover
+  function moveTo(slot) {
+    if (inPop) return () => {};
+    inPop = { parent: box.parentNode, next: box.nextSibling };
+    box.classList.add('is-inpop');
+    slot.appendChild(box);
+    render();
+    return () => {
+      if (!inPop) return;
+      box.classList.remove('is-inpop');
+      inPop.parent?.insertBefore(box, inPop.next);
+      inPop = null;
+      render();
+    };
+  }
   render();
-  return { render, el: box, get collapsed() { return collapsed; } };
+  return { render, moveTo, el: box, get collapsed() { return collapsed; } };
 }

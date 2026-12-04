@@ -493,7 +493,7 @@ test('W1: no trace-product price is a number anywhere; narratives name the main 
     for (const p of trace) {
       traceSeen++;
       assert.equal(M.mpspOf(sc, p), null, `${id} ${p}`);
-      assert.match(M.priceNA(sc, p), /trace product here; its selling price is not meaningful/);
+      assert.match(M.priceNA(sc, p), sc.tea.production[p] > 0 ? /trace product here; its selling price is not meaningful/ : /No \w+ is made/);
       for (const c of [...priceCols, ...priceKpis].filter((x) => x.product === p)) {
         assert.equal(c.get(sc), null, `${id} ${c.id}`);
         if (c.filters || c.scale) assert.equal(kpiValue(c, sc, hours), null);

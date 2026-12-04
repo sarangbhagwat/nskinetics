@@ -252,13 +252,15 @@ export function mountEconomics(el, ctx, ui) {
     const base = mpspOf(sc, prod);
     const box = h('div', { class: 'tw-sens' });
     const tornadoHost = h('div');
-    const bars = sens.map((s) => {
+    const flat = sens.filter((s) => !s[key].some(isNum));
+    const bars = sens.filter((s) => s[key].some(isNum)).map((s) => {
       const ys = s[key].filter(isNum);
       return { id: s.parameter, label: s.label ?? s.parameter, low: Math.min(...ys), high: Math.max(...ys), note: ` ${num(Math.min(...s.values))}–${num(Math.max(...s.values))} ${s.units ?? ''}` };
     }).sort((a, b) => (b.high - b.low) - (a.high - a.low));
     barChart(tornadoHost, { bars, signed: true, baseline: base, units: '$/kg', format: (v) => num(v, '0.3f'),
       ariaLabel: `Tornado chart of ${prod} MPSP: ${bars.map((b) => `${b.label} ${num(b.low, '0.3f')} to ${num(b.high, '0.3f')} $/kg`).join('; ')}.` });
-    box.append(h('h4', { class: 'tw-subhead', text: `${Prod} MPSP over each parameter's range` }), tornadoHost);
+    box.append(h('h4', { class: 'tw-subhead', text: `${Prod} MPSP over each parameter's range` }), tornadoHost,
+      flat.length ? h('p', { class: 'tw-note', text: `Not shown, no ${prod} MPSP was solved over ${flat.length === 1 ? 'its range' : 'their ranges'}: ${flat.map((s) => s.label ?? s.parameter).join(', ')}. The MPSP is itself a ${prod} price, so it does not depend on the ${prod} market price, nor on the price of a product the plant does not make.` }) : null);
 
     // one-parameter explorer
     const selId = nextId('tw-sp');

@@ -14,19 +14,10 @@ import { unitBalance, unitEnergy, energySummaryRows, plantMetrics, areaSummary, 
 import { lineChart, barChart, compositionBar, chemColor } from './charts.js';
 import { getUnitInfo, unitNoteTexts, noteApplies } from '../content/units.js';
 import { renderText } from '../content/placeholders.js';
+import { createLearnCard } from './learn.js';
 
-// The learning card (src/ui/learn.js) is built by another module; it is
-// loaded through a glob import so the shell also builds without it.
-let learnPromise = null;
-function loadLearn() {
-  if (!learnPromise) {
-    const suffix = '';
-    // a missing file makes the bundled glob throw synchronously: start inside then()
-    learnPromise = Promise.resolve().then(() => import(`./learn${suffix}.js`))
-      .then((m) => (typeof m.createLearnCard === 'function' ? m : null)).catch(() => null);
-  }
-  return learnPromise;
-}
+// The learning card (src/ui/learn.js, owned by the learning UI) is imported
+// statically, so it is part of the inspector's first render.
 
 const KEY_EXTRAS = {
   fermentor: ['tau', 'number_of_reactors', 'reactor_volume', 'ethanol_titer', 'isobutanol_titer', 'n_spikes', 'tau_stop_aeration'],
@@ -68,7 +59,10 @@ export function createInspector(el, ctx, ui, { close }) {
     setState({ selection: prev ?? null });
     navigatingBack = false;
   });
-  focusBtn.addEventListener('click', () => { const s = state.selection; if (s) bus.emit('camera:focus', { type: s.type, id: s.id }); });
+  focusBtn.addEventListener('click', () => {
+    if (ui.has3D === false) { ui.refuse3D?.(); return; }
+    const s = state.selection; if (s) bus.emit('camera:focus', { type: s.type, id: s.id });
+  });
   clearBtn.addEventListener('click', () => setState({ selection: null }));
   collapseBtn.addEventListener('click', () => close());
   bus.on('ui:layout', ({ mode }) => collapseBtn.replaceChildren(icon(mode === 'phone' ? 'chevronDown' : 'chevronRight')));
@@ -103,6 +97,10 @@ export function createInspector(el, ctx, ui, { close }) {
     lastKey = key;
     backBtn.hidden = !history.length;
     focusBtn.hidden = !sel;
+    if (ui.has3D === false) {
+      focusBtn.setAttribute('aria-disabled', 'true');
+      focusBtn.dataset.tip = 'The 3D view is unavailable (WebGL is disabled or not supported)';
+    }
     clearBtn.hidden = !sel;
     let content;
     try {
@@ -228,15 +226,15 @@ export function createInspector(el, ctx, ui, { close }) {
     }
 
     // how it works
-    const learnHost = h('div', { class: 'tw-learnhost' }, fallbackLearn(kind));
+    const learnHost = h('div', { class: 'tw-learnhost' });
+    try {
+      learnHost.appendChild(createLearnCard(id, ctx, { role: false })); // the inspector header already states the role
+      wrap.querySelector('[data-fallback-notes]')?.remove(); // the card shows the scenario notes itself
+    } catch (e) {
+      console.error('[ui] createLearnCard failed', e);
+      learnHost.replaceChildren(fallbackLearn(kind));
+    }
     wrap.appendChild(section('How it works', learnHost, { id: 'learn', open: true }));
-    loadLearn().then((m) => {
-      if (!m || !learnHost.isConnected) return;
-      try {
-        learnHost.replaceChildren(m.createLearnCard(id, ctx, { role: false }));  // the inspector header already states the role
-        wrap.querySelector('[data-fallback-notes]')?.remove(); // the card shows the scenario notes itself
-      } catch (e) { console.error('[ui] createLearnCard failed', e); }
-    });
 
     // fermentor: the batch behind the unit
     if (u.kind === 'fermentor' && active && data.scenario().fermentation?.t?.length) {

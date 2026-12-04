@@ -22,9 +22,10 @@
 //            camera:focus, scene:highlight, ui:toast (README section 2);
 //            a tour stop on a low unit sends camera:focus {type: 'unit', id,
 //            closeUp: true, isolate: true} (scene options, see model.stopCamera)
-// Scene API used directly (all optional): listUnits() for the drawn size of a
-// unit, isolate(null) to end an isolation when a tour stop has no camera
-// request of its own and when the tour ends.
+// Scene API used directly, through ./scene.js only (every call is optional and
+// null-safe; `ctx.scene === null` means the application runs without its 3D
+// view): listUnits() for the drawn size of a unit, getPose() for the camera
+// pose a tour gives back when it ends, isolate(null) to end an isolation.
 import { GLOSSARY } from '../../content/glossary.js';
 import { TOURS } from '../../content/tours.js';
 import { EXERCISES } from '../../content/exercises.js';
@@ -32,8 +33,11 @@ import { KIND_INFO, UNIT_INFO } from '../../content/units.js';
 import { renderLive, createGlossaryMatcher, buildWhereIndex } from './text.js';
 import { createProgressStore, createTourSession, parseLearnHash } from './model.js';
 import { h, button, symbolNodes } from './dom.js';
+import { sceneAccess } from './scene.js';
 
 export const WORKSPACES = { tours: 'tours', exercises: 'exercises', glossary: 'glossary' };
+/** Tooltip of a control that is switched off because the application runs without its 3D view. */
+export const NEEDS_3D = 'Needs the 3D view, which is not available here';
 
 let runtime = null;
 
@@ -67,6 +71,8 @@ function createRuntime(ctx) {
   const progress = createProgressStore(safeStorage());
   let where = null;
   let shortNames = null;   // scenario id → short label, built on first use
+  // read at every call: main.js sets ctx.scene (a scene, or null) after the shell exists
+  const scene = sceneAccess(() => rt.ctx.scene);
 
   const rt = {
     ctx,
@@ -166,14 +172,36 @@ function createRuntime(ctx) {
       else bus.emit('ui:toast', { message, kind });
     },
 
-    /** Select a unit, stream or area and bring it into view. */
+    /**
+     * Select a unit, stream or area and bring it into view. Without the 3D
+     * view it is only selected (the shell's inspector then shows it).
+     */
     show(ref, { select = true } = {}) {
       if (!rt.refExists(ref)) return false;
       if (select) rt.setState({ selection: { type: ref.type, id: ref.id } });
+      if (!rt.has3D()) return true;
       const cam = { type: ref.type, id: ref.id };
       if (rt.state.reducedMotion) cam.duration = 0;
       bus.emit('camera:focus', cam);
       return true;
+    },
+
+    /** False when the application runs without its 3D view (ctx.scene === null). */
+    has3D: () => scene.available(),
+    /** Tooltip of "show X" controls: in the 3D view, or in the inspector when there is none. */
+    showTitle: (what) => (scene.available() ? `Show ${what} in the 3D view` : `Show ${what} in the inspector (the 3D view is not available)`),
+    /**
+     * Mark a control that only does something in the 3D view. Without the 3D
+     * view it is switched off (still focusable, so that its tooltip and
+     * accessible name say why) and its handler must return early on
+     * `!rt.has3D()`.
+     */
+    needs3D(el) {
+      if (scene.available()) return el;
+      el.setAttribute('aria-disabled', 'true');
+      el.classList.add('is-off');
+      el.title = NEEDS_3D;
+      return el;
     },
 
     openWorkspace(id) {
@@ -221,12 +249,9 @@ function createRuntime(ctx) {
     scenarioLabel: (id) => rt.scenarioLabel(id),
     onProgress: (id, index, count) => progress.recordStop(id, index, count),
     outletsOf: (unitId) => rt.ctx.data.unit(unitId)?.outs || [],
-    unitSize: (unitId) => {
-      const scene = rt.ctx.scene;
-      const u = scene && typeof scene.listUnits === 'function' ? scene.listUnits().find((x) => x.id === unitId) : null;
-      return u ? { w: u.w, d: u.d, h: u.h } : null;
-    },
-    isolate: (unitId) => { const scene = rt.ctx.scene; if (scene && typeof scene.isolate === 'function') scene.isolate(unitId); },
+    unitSize: (unitId) => scene.unitSize(unitId),
+    isolate: (unitId) => scene.isolate(unitId),
+    getPose: () => scene.getPose(),
   });
   for (const key of ['scenario', 'overlay', 'selection', 'cutaway', 'compareScenario']) {
     bus.on(`state:${key}`, (ev) => rt.session.noteUserChange(key, ev?.value));

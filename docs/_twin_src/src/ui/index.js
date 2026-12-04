@@ -10,6 +10,9 @@
 //   const ui = createUI(root, ctx);
 //   ui.viewport                      element the scene renders into (fills the window below the top bar)
 //   ui.attachScene(scene)            after createScene; uses scene.setInsets / scene.pipeLegend when present
+//   ui.attachScene(null, {reason})   the scene could not start (no WebGL): the viewport shows a
+//                                    "3D view unavailable" panel, 3D-only controls are hidden or
+//                                    inert, every workspace keeps working; ui.has3D -> false
 //   ui.registerWorkspace({id, title, icon?, order?, mount(el, ctx), onShow?(), onHide?(), short?, wide?})
 //        icon: a name of the shell icon set (dom.js ICON_NAMES), an SVG string, or a Node
 //        short: label under the rail icon (default title); wide: widen the panel while shown
@@ -35,7 +38,7 @@
 // workspace, labels, flowAnimation, cutaway), ui:toast; emits camera:focus,
 // scene:highlight, ui:layout {left, right, top, bottom, legend, mode}.
 import './styles.css';
-import { h, icon, iconButton, workspaceIcon, store, nextId } from './dom.js';
+import { h, icon, iconButton, workspaceIcon, store, nextId, setManualCopy } from './dom.js';
 import { createDialogs, createToasts, createTooltips, focusables } from './widgets.js';
 import { createTopbar, THEME_ORDER } from './topbar.js';
 import { createLegend } from './legend.js';
@@ -46,6 +49,10 @@ import { mountStreams } from './streams.js';
 import { mountAbout, shortcutList } from './about.js';
 import { openCompareDialog } from './compare.js';
 import { OVERLAYS } from '../core/overlays.js';
+import { parseLearnHash } from './learn/model.js';
+import { TOURS } from '../content/tours.js';
+import { EXERCISES } from '../content/exercises.js';
+import { GLOSSARY } from '../content/glossary.js';
 
 const LS = { theme: 'tw.theme', welcome: 'tw.welcome.dismissed', side: 'tw.panel.side', insp: 'tw.panel.inspector', inspUser: 'tw.panel.inspector.user' };
 const BREAK = { phone: 600, compact: 1000 };
@@ -88,6 +95,13 @@ export function createUI(root, ctx) {
   root.append(shell, toastRegion, dialogLayer, tipEl);
 
   const dialogs = createDialogs(dialogLayer, shell);
+  // copyText()'s last resort: the text, selected, for Ctrl+C / Cmd+C
+  setManualCopy((text, title) => {
+    const ta = h('textarea', { class: 'tw-copyarea', readonly: true, rows: '12', 'aria-label': 'Text to copy' });
+    ta.value = text;
+    dialogs.open({ title, body: h('div', {}, h('p', { text: 'This window does not allow clipboard access. The text below is selected: copy it with Ctrl+C (Cmd+C on a Mac).' }), ta) });
+    requestAnimationFrame(() => { ta.focus(); ta.select(); });
+  });
   const toast = createToasts(toastRegion);
   createTooltips(root, tipEl);
   bus.on('ui:toast', (p) => p?.message && toast(p.message, p.kind));
@@ -123,6 +137,7 @@ export function createUI(root, ctx) {
   panels.insp.open = inspUser ?? !!state.selection;
   let mode = 'wide';
   let scene = null;
+  let no3d = null; // reason the 3D view is unavailable (attachScene(null, {reason})), or null
   let isReady = false;
   let lastInsets = null;
   let legend = null; // createLegend() below; read by reportInsets
@@ -163,6 +178,12 @@ export function createUI(root, ctx) {
     }
     main.style.setProperty('--side-w', `${mode === 'compact' ? Math.min(sideW, w - 68) : sideW}px`);
     main.style.setProperty('--insp-w', `${mode === 'compact' ? Math.min(widths.insp, w - 68) : widths.insp}px`);
+    // a closed inspector is parked (display: none) once its slide-out ends, so it
+    // adds no scroll width to .tw-main and nothing can scroll or focus into it;
+    // un-parked (and reflowed) before it slides back in
+    clearTimeout(inspEl._parkT);
+    if (panels.insp.open && inspEl.classList.contains('is-parked')) { inspEl.classList.remove('is-parked'); void inspEl.offsetWidth; }
+    else if (!panels.insp.open) inspEl._parkT = setTimeout(() => { if (!panels.insp.open) inspEl.classList.add('is-parked'); }, 400);
     root.classList.toggle('is-side-open', panels.side.open);
     root.classList.toggle('is-insp-open', panels.insp.open);
     side.hidden = false;
@@ -199,7 +220,7 @@ export function createUI(root, ctx) {
     // panel edges): publish its final rectangle, in CSS px relative to the
     // viewport's top-left corner, so the scene can keep the plant clear of it.
     const lg = legend?.el;
-    if (lg && lg.isConnected && lg.offsetWidth) {
+    if (lg && lg.isConnected && lg.offsetWidth && !lg.classList.contains('is-inpop')) {
       const vh = viewport.clientHeight || main.clientHeight;
       insets.legend = { x: insets.left + 12, y: Math.round(vh - insets.bottom - 12 - lg.offsetHeight),
         width: lg.offsetWidth, height: lg.offsetHeight, collapsed: !!legend.collapsed };
@@ -391,6 +412,10 @@ export function createUI(root, ctx) {
     layout: () => (lastInsets ? JSON.parse(lastInsets) : null),
     setPanel,
     get mode() { return mode; },
+    get has3D() { return !no3d; },
+    refuse3D: () => refuse3D(),
+    /** Move the legend into a popover's slot; returns the function that puts it back. */
+    legendInto: (slot) => legend.moveTo(slot),
   };
 
   const topbar = createTopbar(topbarEl, ctx, ui);
@@ -406,11 +431,38 @@ export function createUI(root, ctx) {
   registerWorkspace({ id: 'streams', title: 'Streams', icon: 'table', order: 70, wide: true, mount: (el) => mountStreams(el, ctx, ui) });
   registerWorkspace({ id: 'about', title: 'About', icon: 'about', order: 100, mount: (el) => mountAbout(el, ctx, ui) });
 
-  function attachScene(s) {
-    scene = s;
+  function attachScene(s, { reason } = {}) {
+    scene = s ?? null;
+    no3d = scene ? null : String(reason ?? 'the 3D scene did not start');
+    root.classList.toggle('tw-no3d', !!no3d);
+    root.dataset.scene = scene ? 'ready' : 'unavailable';
+    viewport.querySelector('.tw-no3d-panel')?.remove();
+    if (no3d) {
+      viewport.removeAttribute('role');
+      viewport.setAttribute('aria-label', '3D view unavailable');
+      const open = (re) => { const w = findWs(re); if (w) openWorkspace(w.id); };
+      viewport.appendChild(h('div', { class: 'tw-no3d-panel', role: 'note' },
+        icon('warning', 'tw-no3d-panel__icon'),
+        h('h2', { class: 'tw-no3d-panel__title', text: '3D view unavailable' }),
+        h('p', { text: 'WebGL is disabled or not supported in this browser, so the 3D plant cannot be drawn. Everything else works: the tours, labs, exercises, glossary, economics and stream tables, and the inspector for every unit, stream and area.' }),
+        h('div', { class: 'tw-no3d-panel__actions' },
+          h('button', { type: 'button', class: 'tw-btn tw-btn--primary tw-btn--sm', on: { click: () => open(/^explore$/) } }, icon('explore'), h('span', { text: 'Browse units and areas' })),
+          h('button', { type: 'button', class: 'tw-btn tw-btn--sm', on: { click: () => open(/^economics$/) } }, icon('economics'), h('span', { text: 'Economics' }))),
+        h('details', { class: 'tw-no3d-panel__why' }, h('summary', { text: 'Technical detail' }), h('p', { class: 'tw-units', text: no3d }),
+          h('p', { class: 'tw-units', text: 'To see the 3D view, enable hardware acceleration (WebGL) in the browser settings or open the page in another browser.' }))));
+    } else {
+      viewport.setAttribute('role', 'application');
+      viewport.setAttribute('aria-label', '3D view of the plant. Drag to orbit, scroll to zoom, click equipment to inspect it.');
+    }
     lastInsets = null;
     legend.render();
     layout();
+  }
+  /** Tell the user a 3D-only action cannot run; true when it was refused. */
+  function refuse3D() {
+    if (!no3d) return false;
+    toast('The 3D view is unavailable in this browser (WebGL is disabled or not supported).', 'warn');
+    return true;
   }
 
   // ------------------------------------------------------------- keyboard
@@ -432,6 +484,7 @@ export function createUI(root, ctx) {
     if (dialogs.count || typing(e.target)) return;
     const k = e.key;
     const toggles = { l: 'labels', f: 'flowAnimation', x: 'cutaway' };
+    if ((toggles[k] || k === 'h' || k === 'o' || k === 'O') && refuse3D()) { e.preventDefault(); return; }
     if (toggles[k]) { setState({ [toggles[k]]: !state[toggles[k]] }); toast(`${{ labels: 'Labels', flowAnimation: 'Flow animation', cutaway: 'Cutaway view' }[toggles[k]]} ${state[toggles[k]] ? 'on' : 'off'}`); }
     else if (k === '?') openHelp();
     else if (k === 'h') bus.emit('camera:focus', { type: 'home', duration: state.reducedMotion ? 0 : undefined });
@@ -469,12 +522,19 @@ export function createUI(root, ctx) {
     root.dataset.ready = 'true';
     // A deep link (#tour-…, #exercise-…, #glossary-…) opens its target
     // directly; the welcome would only cover it.
-    const deepLinked = /^#(tour|exercise|glossary)-/.test(location.hash);
-    if (!deepLinked && !store.get(LS.welcome, false)) showWelcome();
+    // An unknown target (#tour-nope) is not a deep link: the welcome shows as
+    // usual and a toast says the link is broken.
+    const kind = /^#(tour|exercise|glossary)-/.exec(location.hash)?.[1];
+    const deepLinked = !!kind && !!parseLearnHash(location.hash, {
+      tours: TOURS.map((t) => t.id), exercises: EXERCISES.map((e) => e.id), glossary: GLOSSARY.map((g) => g.id) });
+    const broken = kind && !deepLinked
+      ? `That link points to ${kind === 'exercise' ? 'an exercise' : kind === 'tour' ? 'a tour' : 'a glossary entry'} that does not exist.` : null;
+    if (!deepLinked && !store.get(LS.welcome, false)) showWelcome({ notice: broken }); // the notice shows inside the welcome
+    else if (broken) toast(broken, 'warn');
   }
 
   function findWs(re) { return ordered().find((w) => re.test(w.id) || re.test(w.title)); }
-  function showWelcome() {
+  function showWelcome({ notice = null } = {}) {
     const tours = findWs(/tour/i);
     const lab = findWs(/ferment/i);
     const dont = h('input', { type: 'checkbox', id: nextId('tw-cb'), checked: true });
@@ -484,6 +544,7 @@ export function createUI(root, ctx) {
       icon(ic, 'tw-welcome__icon'), h('span', { class: 'tw-welcome__cardtitle', text: title }), h('span', { class: 'tw-welcome__cardtext', text: enabled ? text : note }));
     const sc = ctx.data.scenario();
     const body = h('div', { class: 'tw-welcome' },
+      notice ? h('p', { class: 'tw-note tw-note--warn tw-note--icon', role: 'status' }, icon('warning'), h('span', { text: notice })) : null,
       h('p', { class: 'tw-welcome__lead', text: 'A walk-through model of a corn dry-grind biorefinery that turns corn into fuel ethanol, isobutanol, distillers grains (DDGS) and corn oil. The plant\'s flows, temperatures, sizes and costs are read from converged BioSTEAM simulations; the labs say when a number is a live model run or an estimate.' }),
       h('p', { text: `You are looking at scenario ${sc.label}. Switch scenarios in the top bar to see how the strain and the feeding strategy change the whole plant.` }),
       h('div', { class: 'tw-welcome__cards' },
@@ -492,7 +553,18 @@ export function createUI(root, ctx) {
         card('flask', 'Try the fermentation lab', 'Run the fed-batch model yourself and watch titer, yield and time change.', () => openWorkspace(lab.id), !!lab, 'The fermentation lab is not part of this build.')),
       h('p', { class: 'tw-welcome__hint' }, 'Press ', h('kbd', { text: '?' }), ' at any time for keyboard shortcuts.'),
       h('label', { class: 'tw-check', for: dont.id }, dont, h('span', { text: 'Do not show this again' })));
-    dlg = dialogs.open({ title: 'Isobutanol plant digital twin', body, className: 'tw-dialog--welcome', onClose: () => { if (dont.checked) store.set(LS.welcome, true); } });
+    dlg = dialogs.open({ title: 'Isobutanol plant digital twin', body, className: 'tw-dialog--welcome', onClose: () => {
+      if (dont.checked) store.set(LS.welcome, true);
+      // opened at load, the welcome had no opener to give focus back to
+      const a = document.activeElement;
+      if (!a || a === document.body || !root.contains(a)) {
+        const tab = railTabs.get(state.workspace) ?? [...railTabs.values()][0];
+        for (const el of [tab, bottomNav.querySelector('button'), topbarEl.querySelector('button, select')]) {
+          el?.focus?.({ preventScroll: true });
+          if (el && document.activeElement === el) break;
+        }
+      }
+    } });
   }
   ui.showWelcome = showWelcome;
 

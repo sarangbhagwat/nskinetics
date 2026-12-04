@@ -32,6 +32,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as K from '../src/kinetics/index.js';
+import { loadReference } from './reference_io.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.join(HERE, '..', 'data');
@@ -41,11 +42,11 @@ const readJSON = (name) => {
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
 };
 
-const REF = readJSON('kinetics_reference.json');
+const REF = loadReference('kinetics_reference.json');
 // One RoadRunner run for every end of every input range of the fermentation lab, plus the
 // spike-threshold minimum and hard combinations (tests/make_range_audit_cases.mjs lists them,
 // tests/make_kinetics_reference.py --audit runs them).
-const AUDIT = readJSON('kinetics_range_audit.json');
+const AUDIT = loadReference('kinetics_range_audit.json');
 const PLANT = readJSON('plant_data.json');
 const FERM_REF = readJSON('fermentation_reference.json');
 
@@ -88,10 +89,10 @@ function rangeOf(values) {
  * pool that stays under 1e-9 g/L is numerically empty (round-off around 0).
  */
 function worstDeviation(jsAt, refValues, rows, skip, floor, fullRange) {
-  // fullRange: [min, max] of the reference series over the whole run, stored with the cases
-  // that keep only a few rows (a pool's peak falls between them)
+  // fullRange: [min, max - min] of the reference series over the whole run (the stored rows
+  // are a sample: a pool's peak can fall between them)
   const { range, big } = fullRange
-    ? { range: fullRange[1] - fullRange[0], big: Math.max(Math.abs(fullRange[0]), Math.abs(fullRange[1])) }
+    ? { range: fullRange[1], big: Math.max(Math.abs(fullRange[0]), Math.abs(fullRange[0] + fullRange[1])) }
     : rangeOf(refValues);
   const scale = Math.max(range, floor * big, EMPTY);
   let worst = 0, at = -1;
@@ -122,7 +123,8 @@ function expectedStatus(c) {
   // The plant refuses a batch whose volume grows more than 20x (max_fed_batch_volume_ratio, a
   // guard of the fermentor unit that the reference driver, which calls its kinetics directly,
   // does not apply). The port applies it: such a run is reported, not passed off as a result.
-  const grown = c.expected.column_range?.curr_env?.[1] ?? Math.max(...c.columns.curr_env);
+  const env = c.expected.column_range?.curr_env;
+  const grown = env ? env[0] + env[1] : Math.max(...c.columns.curr_env);
   if (grown > 20) return 'volume_ratio_exceeded';
   return c.expected.tau_update_success ? 'ok' : 'stalled';
 }
@@ -247,14 +249,15 @@ function checkReferenceCase(c, t, repeats = 5, tight = TIGHT) {
       assert.ok(guard.worst <= tight, `accuracy regression in ${name}: ${(100 * guard.worst).toFixed(5)} % at t = ${c.t[guard.at]} h`);
       guardWorst = Math.max(guardWorst, guard.worst);
     }
-    assert.ok(compared >= 24, 'too few series compared');
+    // (the range audit stores the state, the bookkeeping and the oxygen uptake: 19 series)
+    assert.ok(compared >= (c.group ? 19 : 24), `too few series compared (${compared})`);
     if (cut) {
       // the spikes fired before the run was abandoned are RoadRunner's
       const refSpikes = e.spike_times.flatMap((ts, i) => Array(e.spike_counts?.[i] ?? 1).fill(ts));
       assert.ok(out.events.spikes.length >= 1 && out.events.spikes.length <= refSpikes.length);
       out.events.spikes.forEach((ts, i) => assert.ok(Math.abs(ts - refSpikes[i]) <= dt * 1.000001, `spike ${i + 1} at ${ts} vs ${refSpikes[i]}`));
       t.diagnostic(`worst ${(100 * worst).toExponential(2)} % of range (${where}) over the ${out.t.length} rows before the volume guard stopped the run `
-        + `(RoadRunner goes on to ${e.column_range?.curr_env?.[1]}x the charge); ${out.events.spikes.length} spikes; ${ms.toFixed(1)} ms`);
+        + `(RoadRunner goes on to ${e.column_range ? e.column_range.curr_env[0] + e.column_range.curr_env[1] : '?'}x the charge); ${out.events.spikes.length} spikes; ${ms.toFixed(1)} ms`);
       return { id: c.id, ms, worst, guardWorst, steps: out.stats.steps, runs: out.stats.kinetic_runs, exact: true, status: out.status, cut };
     }
 

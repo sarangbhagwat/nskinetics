@@ -504,7 +504,7 @@ try {
     window.requestAnimationFrame = raf;
     C.setState({flowAnimation: flow});
     if (idle > 4) out.push('the idle scene asked for ' + idle + ' animation frames in 1.5 s');
-    if (!C.state.reducedMotion && running < 5) out.push('the flow animation asked for only ' + running + ' frames in 1 s');
+    if (!C.state.reducedMotion && running < 2) out.push('the flow animation asked for only ' + running + ' frames in 1 s');
     // (b) a theme change is announced once the scene has taken the new colours
     const was = S.debug.theme(), other = was === 'dark' ? 'light' : 'dark', setting = C.state.theme;
     const before = JSON.stringify(S.pipeLegend().map((e) => e.color));

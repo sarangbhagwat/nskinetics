@@ -103,16 +103,17 @@ export function createLearnCard(unitId, ctx, opts = {}) {
     }
 
     if (kind?.lookFor?.length || hasInternals) {
-      cutBtn = hasInternals ? button({
+      cutBtn = hasInternals ? rt.needs3D(button({
         icon: 'cutaway', label: rt.state.cutaway ? 'Close the cutaway' : 'Open the cutaway', small: true,
         'aria-pressed': String(!!rt.state.cutaway), class: 'lrn-cut',
         title: 'Show or hide the internals of the selected unit in the 3D view',
       }, () => {
+        if (!rt.has3D()) return;
         if (rt.state.selection?.type !== 'unit' || rt.state.selection.id !== unit.id) {
           rt.setState({ selection: { type: 'unit', id: unit.id } });
         }
         rt.setState({ cutaway: !rt.state.cutaway });
-      }) : null;
+      })) : null;
       frag.append(section(rt.progress, 'card.lookFor', 'Look for',
         [list((kind?.lookFor || []).map((t) => h('li', null, rt.rich(t))), 'lrn-list lrn-list--look'),
           cutBtn && h('div', { class: 'lrn-actions' }, cutBtn)],

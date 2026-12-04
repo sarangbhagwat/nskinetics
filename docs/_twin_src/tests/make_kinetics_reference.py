@@ -47,15 +47,33 @@ Output schema (one entry of ``cases``)::
      "t": [...],                                # h, at "rows"
      "columns": {"[s_glu]": [...], ...},        # RoadRunner selections, at "rows"
      "expected": {"tau", "tau_index", "tau_update_success", "at_tau": {...},
-                  "n_spikes", "spike_rows": [...], "spike_times": [...],
-                  "aeration_off_row", "tau_stop_aeration", "cumulative_O2",
-                  "n_spikes_end", "model_spike_cap_left", "n_kinetic_runs",
-                  "end_state": {...}, "error"}}
+                  "n_spikes", "spike_rows": [...], "spike_counts": [...],
+                  "spike_times": [...], "aeration_off_row", "tau_stop_aeration",
+                  "cumulative_O2", "n_spikes_end", "model_spike_cap_left",
+                  "n_kinetic_runs", "column_range": {...}, "end_state": {...},
+                  "error"}}
+
+Stored rows. A run has ``n_points`` output rows (1000 as a rule); the file keeps
+the rows a comparison needs, not all of them: the first rows, every 25th row,
+the rows around every event (a window around the first and the last glucose
+spikes and around the end of aeration, the rows next to the tau row) and the
+last row. The comparison is made on those rows; ``expected.column_range`` is
+[min, max - min] of each stored column over ALL rows of the run and is the
+scale of that comparison (the samples need not show a pool's peak).
 
 ``n_spikes`` is the count at the tau row, ``n_spikes_end`` the count of the
 accepted run (its last row); ``spike_rows`` are the first output rows showing
-each new count; ``error`` is the validator exception of the package, if any
-(the run is complete either way).
+a new count and ``spike_counts`` how many spikes each of them shows (two can
+fall into one output row); ``error`` is the validator exception of the
+package, if any (the run is complete either way).
+
+Numbers: trajectories are rounded to 7 significant digits (9 in the cases
+that also store reaction rates, which the rate-law test feeds back into the
+port), the span of a range to 4, expected values to 10. A trajectory value below 1e-14 in
+magnitude (integration noise around an empty pool) is stored as 0.
+
+The range audit (``--audit``) stores the same information more compactly;
+see :func:`run_audit`. ``tests/reference_io.mjs`` reads both.
 
 JSON has no Infinity: ``null`` stands for "no limit" in ``aeration``.
 """
@@ -88,6 +106,13 @@ REACTIONS = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9', 'r10', 'r11',
              'r13', 'r14', 'r15', 'r16', 'r17']
 DIAGNOSTIC_COLUMNS = REACTIONS + ['qCO2', 'OUR_demand', 'OUR_gated',
                                   'OUR_committed', 'qO2_TCA_growth_only']
+# The range audit keeps the state, the bookkeeping and the oxygen uptake; the
+# yields and the productivity it checks at tau (they follow from the state).
+AUDIT_COLUMNS = STATE_COLUMNS + BOOKKEEPING_COLUMNS + ['qO2', 'f_O2']
+# Values at the tau row stored for every case (what the results are read from).
+AT_TAU_KEYS = ['time', '[s_glu]', '[s_EtOH]', '[s_IBO]', '[s_acetate]', '[x]', 'curr_a',
+               'curr_env', 'y_EtOH_glu_added', 'y_IBO_glu_added', 'y_EtOH_IBO_glu_added',
+               'y_EtOH_glu_consumed', 'y_IBO_glu_consumed', 'prod_EtOH']
 
 # Model quantities that are state or bookkeeping, not constants.
 NOT_CONSTANTS = {'X_a', 'X_AcDH', 'is_aerobic', 'n_glu_spikes',
@@ -133,7 +158,7 @@ def build_cases(defaults):
                      max_n_spikes=16, tau_max=120.0)
     v406_aeration = dict(stage_1_max_time=25.0, stage_1_max_x=5.0)
     cases = [
-        dict(id='A_fed_batch', full=True, diagnostics=True,
+        dict(id='A_fed_batch', diagnostics=True,
              description='Scenario A (wild-type ethanol): workbook kinetics, '
                          'baseline feeding strategy 217.125 -> 221.25 g/L, 16 spikes '
                          'allowed, aeration to 5 g/L cells or 25 h.',
@@ -147,7 +172,7 @@ def build_cases(defaults):
              aeration=v406_aeration),
         dict(id='B_batch', diagnostics=True,
              description='Scenario B (isobutanol co-production): workbook kinetics '
-                         '(Ehrlich branch on), baseline strategy = batch at 140 g/L.',
+                         '(isobutanol pathway on), baseline strategy = batch at 140 g/L.',
              parameters=B, initial=dict(s_glu=139.8, x=0.0035),
              feeding=dict(target_conc=140.0, threshold_conc=34.25, spike_conc=600.0,
                           max_n_spikes=0, tau_max=120.0),
@@ -158,7 +183,7 @@ def build_cases(defaults):
              feeding=dict(target_conc=140.0, threshold_conc=34.25, spike_conc=600.0,
                           max_n_spikes=3, tau_max=120.0),
              aeration=v406_aeration),
-        dict(id='opt_PI_TRY_informed', coarse=True,
+        dict(id='opt_PI_TRY_informed',
              description='Strain-design scenario opt_PI_TRY_informed (co-production), '
                          'its own strategy: 1 spike, 189.19 -> 194.19 g/L.',
              parameters=TRY, initial=dict(s_glu=193.9, x=0.0035),
@@ -166,7 +191,7 @@ def build_cases(defaults):
                           threshold_conc=189.19244688495075, spike_conc=600.0,
                           max_n_spikes=1, tau_max=120.0),
              aeration=v406_aeration),
-        dict(id='opt_PI_TRY_informed_no_ALS', coarse=True,
+        dict(id='opt_PI_TRY_informed_no_ALS',
              description='opt_PI_TRY_informed with the isobutanol branch entry switched off '
                          '(k_13 = 0) and its weak Pdc: pyruvate piles up to ~59 g/L, then '
                          'drains through r3 after the glucose is gone and must stop AT zero. '
@@ -177,7 +202,7 @@ def build_cases(defaults):
                           threshold_conc=189.19244688495075, spike_conc=600.0,
                           max_n_spikes=1, tau_max=120.0),
              aeration=v406_aeration),
-        dict(id='opt_IBO_titer_retry', coarse=True,
+        dict(id='opt_IBO_titer_retry',
              description='Strain-design scenario opt_IBO_titer at 295 -> 300 g/L with 46 '
                          'spikes allowed: the culture stalls with sugar left, so the '
                          'reduce-then-retry loop cuts the spike count.',
@@ -185,7 +210,7 @@ def build_cases(defaults):
              feeding=dict(target_conc=300.0, threshold_conc=295.0, spike_conc=600.0,
                           max_n_spikes=46, tau_max=120.0),
              aeration=v406_aeration),
-        dict(id='opt_EtOH_yield', coarse=True,
+        dict(id='opt_EtOH_yield',
              description='Strain-design scenario opt_EtOH_yield: wide glucose band '
                          '85.18 -> 107.54 g/L, 8 spikes.',
              parameters=ETOH_Y, initial=dict(s_glu=107.4, x=0.0035),
@@ -202,7 +227,7 @@ def build_cases(defaults):
                           max_n_spikes=5, tau_max=96.0),
              aeration=dict(stage_1_max_time=6.0, stage_1_max_x=None),
              options=dict(n_points=500)),
-        dict(id='perturbed_fast_glycolysis', coarse=True,
+        dict(id='perturbed_fast_glycolysis',
              description='Perturbed kinetics: faster glycolysis and ADH, weaker ethanol '
                          'inhibition of growth, stronger acetate inhibition; band '
                          '100 -> 140 g/L, 8 spikes, aeration to 3 g/L cells.',
@@ -212,7 +237,7 @@ def build_cases(defaults):
              feeding=dict(target_conc=140.0, threshold_conc=100.0, spike_conc=600.0,
                           max_n_spikes=8, tau_max=120.0),
              aeration=dict(stage_1_max_time=None, stage_1_max_x=3.0)),
-        dict(id='perturbed_slow_sensitive', coarse=True,
+        dict(id='perturbed_slow_sensitive',
              description='Perturbed kinetics: slower glycolysis, stronger ethanol '
                          'toxicity and earlier ethanol death onset; the culture dies '
                          'with sugar left and the retry loop reduces the spikes.',
@@ -222,8 +247,8 @@ def build_cases(defaults):
              feeding=dict(target_conc=200.0, threshold_conc=150.0, spike_conc=600.0,
                           max_n_spikes=12, tau_max=120.0),
              aeration=v406_aeration),
-        dict(id='B_perturbed_ehrlich', coarse=True,
-             description='Scenario B kinetics with a retuned Ehrlich branch (slower ALS, '
+        dict(id='B_perturbed_ibo_pathway',
+             description='Scenario B kinetics with a retuned isobutanol pathway (slower ALS, '
                          'faster KDC, stronger isobutanol toxicity), 2 spikes '
                          '20 -> 120 g/L, long aeration.',
              parameters=scaled(B, dict(k_13=0.6, k_16=1.5, k_17=0.5, k_7ii=1.4,
@@ -248,7 +273,7 @@ def build_cases(defaults):
                           max_n_spikes=4, tau_max=90.0),
              aeration=dict(stage_1_max_time=30.0, stage_1_max_x=None),
              options=dict(tau_update_policy=['max', '[s_EtOH]'], n_decimals=0)),
-        dict(id='edge_trigger_true_at_start', coarse=True,
+        dict(id='edge_trigger_true_at_start',
              description='Edge: glucose starts AT the threshold, so the spike trigger is '
                          'already true at t = 0 and never fires (SBML events fire on a '
                          'false -> true transition); cells start above stage_1_max_x, so '
@@ -258,7 +283,7 @@ def build_cases(defaults):
              feeding=dict(target_conc=140.0, threshold_conc=100.0, spike_conc=600.0,
                           max_n_spikes=5, tau_max=48.0),
              aeration=dict(stage_1_max_time=4.0, stage_1_max_x=5.0)),
-        dict(id='edge_large_volume_growth', coarse=True,
+        dict(id='edge_large_volume_growth',
              description='Edge: dilute spike feed (320 g/L against a 300 g/L target), '
                          'each spike multiplies the volume by 1.25; 9 spikes allowed. '
                          'Near the package guard max_fed_batch_volume_ratio = 20.',
@@ -266,14 +291,14 @@ def build_cases(defaults):
              feeding=dict(target_conc=300.0, threshold_conc=295.0, spike_conc=320.0,
                           max_n_spikes=9, tau_max=150.0),
              aeration=v406_aeration),
-        dict(id='edge_stalled_no_tau', coarse=True,
+        dict(id='edge_stalled_no_tau',
              description='Edge: a run too short for a tiny inoculum (6 h): glucose stays '
                          'within 0.5 g/L, the tau rule finds no minimum and reports '
                          'tau = end of run with tau_update_success False.',
              parameters=A, initial=dict(s_glu=221.0, x=1e-5),
              feeding=dict(base_feed, tau_max=6.0),
              aeration=v406_aeration),
-        dict(id='edge_unfinished_retry_to_one_spike', coarse=True,
+        dict(id='edge_unfinished_retry_to_one_spike',
              description='Edge: a 30 h run that ends with sugar left at every spike '
                          'count, so the reduce-then-retry loop walks the cap all the way '
                          'down and keeps the 1-spike run (it never tries 0).',
@@ -291,7 +316,7 @@ def build_cases(defaults):
                           max_n_spikes=1, tau_max=60.0),
              aeration=dict(stage_1_max_time=5.0, stage_1_max_x=4.0),
              options=dict(tau_update_policy=None, tau=36.0, n_points=601)),
-        dict(id='edge_validator_yield_over_theoretical', coarse=True,
+        dict(id='edge_validator_yield_over_theoretical',
              description='Edge: ethanol already in the initial charge (40 g/L against '
                          '50 g/L glucose) pushes the package yield y_EtOH_glu_added '
                          'above 0.511 g/g, so _yield_over_theoretical_validator raises '
@@ -301,7 +326,7 @@ def build_cases(defaults):
              feeding=dict(target_conc=50.0, threshold_conc=10.0, spike_conc=600.0,
                           max_n_spikes=0, tau_max=36.0),
              aeration=v406_aeration),
-        dict(id='continuous_dilution', coarse=True, diagnostics=True,
+        dict(id='continuous_dilution', diagnostics=True,
              description='The dilution terms of the model (never used by the fermentor): '
                          'D = 0.04 /h with 150 g/L glucose in the continuous feed, on top '
                          'of threshold spikes. Glucose climbs back above the threshold '
@@ -371,6 +396,52 @@ def _num(x, digits=10):
     if not math.isfinite(x):
         return None
     return float(f'{x:.{digits}g}')
+
+
+NOISE = 1e-14
+
+
+def _traj(x, digits):
+    """A trajectory value: ``digits`` significant digits, integration noise as 0."""
+    x = float(x)
+    if not math.isfinite(x):
+        return None
+    if abs(x) < NOISE:
+        return 0.0
+    return float(f'{x:.{digits}g}')
+
+
+def _ints(values):
+    """Whole-valued floats as ints (shorter in JSON), anything else unchanged."""
+    return [int(v) if isinstance(v, float) and v.is_integer() and abs(v) < 1e15 else v
+            for v in values]
+
+
+def sample_rows(n_rows, tau_index, spike_rows, aeration_off_row, every=None,
+                tau_fractions=(), window=(-2, -1, 0, 1, 2, 3), spikes=(4, 2),
+                tau_neighbours=True):
+    """Row indices stored for a run of ``n_rows`` output rows.
+
+    Always the first and the last row and the tau row (with its two
+    neighbours unless ``tau_neighbours`` is off); with ``every``, rows 1-3
+    and every ``every``-th row; ``tau_fractions`` of the way to the tau row;
+    and the offsets ``window`` around the first ``spikes[0]`` and the last
+    ``spikes[1]`` spike rows and around the row where aeration stops."""
+    rows = {0, n_rows - 1, tau_index}
+    if tau_neighbours:
+        rows.update((tau_index - 1, tau_index + 1))
+    if every:
+        rows.update(range(0, n_rows, every))
+        rows.update((1, 2, 3))
+    rows.update(int(round(f*tau_index)) for f in tau_fractions)
+    events = list(spike_rows[:spikes[0]])
+    if spikes[1]:
+        events += list(spike_rows[-spikes[1]:])
+    if aeration_off_row is not None:
+        events.append(aeration_off_row)
+    for r in events:
+        rows.update(r + o for o in window)
+    return sorted(r for r in rows if 0 <= r < n_rows)
 
 
 def run_case(V406, te_r, case, defaults):
@@ -464,27 +535,38 @@ def run_case(V406, te_r, case, defaults):
     d = V406.nsk_results_dict
     n_rows = res.shape[0]
     assert n_rows == opts['n_points'], (n_rows, opts['n_points'])
-    # Stored samples: every row ('full'), every 9th ('coarse') or every 3rd,
-    # falling back to a stride that divides n_rows - 1 so the last row is kept.
-    prefer = (1,) if case.get('full') else (9, 3, 2, 4, 5, 1) if case.get('coarse') else (3, 2, 4, 5, 1)
-    if case.get('stride'):
-        prefer = (case['stride'],) + prefer
-    stride = next(s for s in prefer if (n_rows - 1) % s == 0)
-    rows = list(range(0, n_rows, stride))
-    wanted = STATE_COLUMNS + BOOKKEEPING_COLUMNS + DERIVED_COLUMNS
-    if case.get('diagnostics'):
-        wanted = wanted + DIAGNOSTIC_COLUMNS
-    columns = {c: [_num(v, 9) for v in d[c][rows]] for c in wanted}
+    counts = d['curr_n_glu_spikes']
+    spike_rows = [int(i) + 1 for i in np.where(np.diff(counts) > 0)[0]]
+    aer_off = np.where(d['is_aerobic'] == 0.0)[0]
+    aeration_off_row = int(aer_off[0]) if len(aer_off) else None
+    compact = bool(case.get('compact'))
+    if compact:
+        # range audit: a few rows where the batch is busy
+        rows = sample_rows(n_rows, int(V406.tau_index), spike_rows, aeration_off_row,
+                           tau_fractions=(0.25, 0.5, 0.75), window=(2,), spikes=(1, 1),
+                           tau_neighbours=False)
+        wanted = AUDIT_COLUMNS
+    else:
+        rows = sample_rows(n_rows, int(V406.tau_index), spike_rows, aeration_off_row, every=25)
+        wanted = STATE_COLUMNS + BOOKKEEPING_COLUMNS + DERIVED_COLUMNS
+        if case.get('diagnostics'):
+            wanted = wanted + DIAGNOSTIC_COLUMNS
+    digits = 9 if case.get('diagnostics') else 6 if compact else 7
+    columns = {c: _ints([_traj(v, digits) for v in d[c][rows]]) for c in wanted}
 
     row0 = {c: float(d[c][0]) for c in STATE_COLUMNS}
     initial_out = {c.strip('[]'): row0[c] for c in STATE_COLUMNS}
     initial_out['env'] = float(d['curr_env'][0])
 
-    counts = d['curr_n_glu_spikes']
-    spike_rows = [int(i) + 1 for i in np.where(np.diff(counts) > 0)[0]]
-    aer_off = np.where(d['is_aerobic'] == 0.0)[0]
     at_tau = {c: _num(v) for c, v in V406.nsk_results_specific_tau_dict.items()
-              if c in wanted or c in ('time', 'y_EtOH_IBO_glu_added', 'curr_a')}
+              if c in AT_TAU_KEYS}
+    # the scale of the comparison: each stored column over the whole run
+    # (a productivity is undefined at t = 0: over the defined rows)
+    finite = {c: np.asarray(d[c], dtype=float)[np.isfinite(np.asarray(d[c], dtype=float))]
+              for c in wanted}
+    # stored as [min, max - min]: the span keeps its digits when a large value hardly moves
+    column_range = {c: _ints([_traj(np.min(v), 7), _traj(np.max(v) - np.min(v), 4)])
+                    if len(v) else None for c, v in finite.items()}
     expected = dict(
         tau=float(V406.tau),
         tau_index=int(V406.tau_index),
@@ -493,8 +575,9 @@ def run_case(V406, te_r, case, defaults):
         n_spikes=int(round(V406.nsk_results_specific_tau_dict['curr_n_glu_spikes'])),
         n_spikes_end=int(round(counts[-1])),
         spike_rows=spike_rows,
-        spike_times=[float(d['time'][i]) for i in spike_rows],
-        aeration_off_row=int(aer_off[0]) if len(aer_off) else None,
+        spike_counts=[int(round(counts[i] - counts[i - 1])) for i in spike_rows],
+        spike_times=[_num(d['time'][i]) for i in spike_rows],
+        aeration_off_row=aeration_off_row,
         tau_index_stop_aeration=int(V406.tau_index_stop_aeration),
         tau_stop_aeration=float(V406.tau_stop_aeration),
         cumulative_O2=_num(V406.cumulative_O2),
@@ -502,20 +585,13 @@ def run_case(V406, te_r, case, defaults):
         # of the accepted run when the loop ran, (spikes fired) - 1 otherwise
         model_spike_cap_left=float(r.max_n_glu_spikes),
         n_kinetic_runs=n_runs[0],
+        column_range=column_range,
         end_state={c: _num(d[c][-1]) for c in STATE_COLUMNS},
         error=error,
     )
-    if case.get('compact'):
+    if compact:
         # only what differs from the shipped model (the port has the same defaults)
         parameters = {k: v for k, v in parameters.items() if v != defaults[k]}
-        # With few stored rows the samples do not show a pool's peak or two spikes that
-        # fall in one output row, so the whole run's range of every stored column and the
-        # number of spikes behind each spike row are stored with them.
-        # (a productivity is undefined at t = 0: the range is over the defined rows)
-        finite = {c: np.asarray(d[c], dtype=float)[np.isfinite(np.asarray(d[c], dtype=float))] for c in wanted}
-        expected['column_range'] = {c: [_num(np.min(v), 9), _num(np.max(v), 9)] if len(v) else None
-                                    for c, v in finite.items()}
-        expected['spike_counts'] = [int(round(counts[i] - counts[i - 1])) for i in spike_rows]
     return dict(
         id=case['id'],
         description=case['description'],
@@ -529,7 +605,7 @@ def run_case(V406, te_r, case, defaults):
                          n_decimals=opts['n_decimals'], tau=opts['tau']),
         ),
         rows=rows,
-        t=[_num(v) for v in d['time'][rows]],
+        t=_ints([_num(v) for v in d['time'][rows]]),
         columns=columns,
         expected=expected,
     )
@@ -582,9 +658,15 @@ def main(argv=None):
             units=dict(time='h', concentration='g/L of water',
                        volume='relative to the initial charge (env = 1)'),
             notes=['null in inputs.aeration means "never" (the model default, infinity).',
-                   'Columns are rounded to 9 significant digits, expected values to 10.',
-                   'columns are RoadRunner selections sampled at "rows" of the '
-                   'n_points-row output grid linspace(0, tau_max, n_points).'],
+                   'columns are RoadRunner selections at "rows" of the n_points-row output '
+                   'grid linspace(0, tau_max, n_points): the first rows, every 25th row, the '
+                   'rows around the first four and the last two spikes, around the end of '
+                   'aeration and next to the tau row, and the last row.',
+                   'expected.column_range is [min, max - min] of each column over ALL rows of '
+                   'the run: the scale of the comparison.',
+                   'Trajectories are rounded to 7 significant digits (9 where reaction rates '
+                   'are stored), expected values to 10; a trajectory value below 1e-14 in '
+                   'magnitude is stored as 0.'],
         ),
         defaults=defaults,
         categories=parameter_categories(),
@@ -610,25 +692,66 @@ def main(argv=None):
           file=sys.stderr)
 
 
-def _same_request(item, entry):
-    """True when a stored audit entry is the run of this listed case."""
-    def same(a, b):
-        if isinstance(a, (int, float)) and not isinstance(a, bool) and isinstance(b, (int, float)):
-            return abs(a - b) <= 1e-12 * max(1.0, abs(a), abs(b))
-        return a == b
+AUDIT_FORMAT = 2
+
+
+def _same(a, b):
+    if isinstance(a, list) or isinstance(b, list):
+        return list(a or []) == list(b or [])
+    if isinstance(a, (int, float)) and not isinstance(a, bool) and isinstance(b, (int, float)) \
+            and not isinstance(b, bool):
+        return abs(a - b) <= 1e-12 * max(1.0, abs(a), abs(b))
+    return a == b
+
+
+def _filled(block, values, defaults):
+    """A block of inputs with what it leaves out: model defaults for parameters,
+    zero for the species of the initial state (1 for its volume)."""
+    if block == 'parameters':
+        return {**defaults, **values}
+    if block == 'initial':
+        return {**{c.strip('[]'): 0.0 for c in STATE_COLUMNS}, 'env': 1.0, **values}
+    return dict(values)
+
+
+def _delta(block, values, base, defaults):
+    """The entries of ``values`` that differ from the scenario's own batch."""
+    full, ref = _filled(block, values, defaults), _filled(block, base, defaults)
+    return {k: v for k, v in full.items() if not _same(v, ref.get(k))}
+
+
+def _same_request(item, entry, base, defaults):
+    """True when a stored (compact) audit entry is the run of this listed case."""
     got = entry.get('inputs', {})
-    if 'column_range' not in entry.get('expected', {}):
-        return False
-    if set(item['parameters']) != set(got.get('parameters', {})):
-        return False
-    for block in ('parameters', 'initial', 'feeding', 'aeration', 'options'):
-        for key, value in item[block].items():
-            other = got.get(block, {}).get(key)
-            if isinstance(value, list):
-                value, other = list(value), list(other) if other is not None else None
-            if not same(value, other):
-                return False
-    return True
+    for block in ('parameters', 'initial', 'feeding', 'aeration'):
+        asked = _delta(block, item[block], base[block], defaults)
+        if set(asked) != set(got.get(block, {})):
+            return False
+        if any(not _same(v, got[block][k]) for k, v in asked.items()):
+            return False
+    return 'options' not in got
+
+
+def _compact_entry(entry, item, base, defaults):
+    """An audit case as stored: its inputs as the differences from the scenario's
+    own batch (``meta.scenarios``), columns and values at tau as plain arrays
+    (their names are in ``meta``), no description (the case list writes it) and
+    no times (a row's time is row * tau_max / (n_points - 1))."""
+    e = dict(entry['expected'])
+    for key in ('end_state', 'spike_times', 'model_spike_cap_left', 'tau_index_stop_aeration'):
+        e.pop(key, None)
+    e['at_tau'] = [e['at_tau'].get(k) for k in AT_TAU_KEYS]
+    e['column_range'] = [e['column_range'][c] for c in AUDIT_COLUMNS]
+    ran = entry['inputs']
+    feeding = {k: v for k, v in ran['feeding'].items() if k != 'spike_retry'}
+    blocks = dict(parameters=ran['parameters'], initial=ran['initial'], feeding=feeding,
+                  aeration=ran['aeration'])
+    inputs = {block: _delta(block, values, base[block], defaults)
+              for block, values in blocks.items()}
+    return dict(id=entry['id'], group=item['group'], scenario=item['scenario'],
+                patch=item['patch'], inputs={k: v for k, v in inputs.items() if v},
+                rows=entry['rows'], values=[entry['columns'][c] for c in AUDIT_COLUMNS],
+                expected=e)
 
 
 def run_audit(cases_path, out_path, reuse=True):
@@ -636,21 +759,42 @@ def run_audit(cases_path, out_path, reuse=True):
 
     ``cases_path`` is written by ``tests/make_range_audit_cases.mjs``: one
     batch for every end of every input range the lab offers, the spike
-    threshold at the smallest value the port accepts, and the hard
-    combinations of the simulation-fidelity review, each with the complete
-    fermentor inputs. Every case goes through :func:`run_case` (the real V406
-    code path) and is stored in the schema of ``kinetics_reference.json``
-    with 10 sampled rows and only the parameters that differ from the shipped
-    model, so ``tests/kinetics.test.mjs`` compares it like any reference
-    case. Runs already in ``out_path`` whose inputs are those of a listed
-    case are kept (``reuse``), so adding a case or moving one range end does
-    not repeat the others."""
+    threshold at the smallest value the port accepts, every preset that goes
+    beyond a range, and the hard combinations of the simulation-fidelity
+    review, each with the complete fermentor inputs. Every case goes through
+    :func:`run_case` (the real V406 code path).
+
+    Stored per case (compact; ``tests/reference_io.mjs`` expands it to the
+    schema of ``kinetics_reference.json``): the inputs as the differences
+    from the scenario's own batch, the summary a comparison needs (tau
+    and its row, spike rows and counts, end of aeration, cumulative O2, the
+    values at tau, [min, max - min] of every column over the whole run) and the
+    columns ``meta.columns`` at a few rows where the batch is busy: t = 0, a
+    quarter, half and three quarters of the way to tau, the tau row, two rows
+    after the first and after the last spike and after the end of aeration,
+    and the last row.
+
+    Runs already in ``out_path`` whose inputs are those of a listed case are
+    kept (``reuse``), so adding a case or moving one range end does not
+    repeat the others."""
     with open(cases_path) as fh:
-        listed = json.load(fh)
+        doc = json.load(fh)
+    listed, scenarios = doc['cases'], doc['scenarios']
+    shared = dict(options=dict(n_points=1000, tau_update_policy=['min', '[s_glu]'],
+                               n_decimals=0, tau=None),
+                  feeding=dict(spike_retry=True))
+    for item in listed:
+        assert {**shared['options'], **item['options']} == shared['options'], item['id']
     previous = {}
     if reuse and os.path.exists(out_path):
         with open(out_path) as fh:
-            previous = {c['id']: c for c in json.load(fh).get('cases', [])}
+            stored = json.load(fh)
+        if stored.get('meta', {}).get('format') == AUDIT_FORMAT \
+                and stored['meta'].get('columns') == AUDIT_COLUMNS \
+                and stored['meta'].get('at_tau') == AT_TAU_KEYS \
+                and stored['meta'].get('shared') == shared \
+                and stored['meta'].get('scenarios') == scenarios:
+            previous = {c['id']: c for c in stored.get('cases', [])}
     V406, te_r = build_fermentor()
     r = te_r._te
     te_r.reset(reset_spike_cap=True)
@@ -659,6 +803,7 @@ def run_audit(cases_path, out_path, reuse=True):
     import roadrunner
     out = dict(
         meta=dict(
+            format=AUDIT_FORMAT,
             generated=datetime.date.today().isoformat(),
             generator='docs/_twin_src/tests/make_range_audit_cases.mjs, then '
                       'docs/_twin_src/tests/make_kinetics_reference.py --audit',
@@ -667,11 +812,25 @@ def run_audit(cases_path, out_path, reuse=True):
                             relative_tolerance=integrator.relative_tolerance,
                             absolute_tolerance=integrator.absolute_tolerance),
             versions=dict(roadrunner=roadrunner.__version__),
-            notes=['Same schema as kinetics_reference.json; inputs.parameters lists only the '
-                   'constants that differ from the shipped model. expected.column_range is '
-                   '[min, max] of each stored column over all rows of the run (the scale of the '
-                   'comparison); expected.spike_counts is the number of spikes that first show '
-                   'in each of expected.spike_rows.',
+            columns=AUDIT_COLUMNS,
+            at_tau=AT_TAU_KEYS,
+            shared=shared,
+            scenarios=scenarios,
+            notes=['Compact form of the schema of kinetics_reference.json; '
+                   'tests/reference_io.mjs expands it. case.values[i] is the column '
+                   'meta.columns[i] at case.rows; expected.at_tau[i] is meta.at_tau[i] at the '
+                   'tau row; expected.column_range[i] is [min, max - min] of meta.columns[i] over '
+                   'ALL rows of the run (the scale of the comparison); expected.spike_counts is the '
+                   'number of spikes that first show in each of expected.spike_rows.',
+                   'case.inputs holds only what differs from the own batch of the case\'s '
+                   'scenario, meta.scenarios[case.scenario] (whose parameters list the constants '
+                   'that differ from the shipped model; a species missing from "initial" is '
+                   'zero). Every case runs with meta.shared.options and feeding.spike_retry = '
+                   'true. The time of a row is row * tau_max / (n_points - 1).',
+                   'Rows: t = 0, a quarter, half and three quarters of the way to tau, the tau '
+                   'row, two rows after the first and the last spike and after the end of '
+                   'aeration, the last row. Trajectories have 6 significant digits; a value '
+                   'below 1e-14 in magnitude is stored as 0.',
                    'group "range": one end of one input range of the fermentation lab, '
                    'everything else as the scenario ran it; "threshold": the spike threshold '
                    'at the smallest accepted value; "hard": hard combinations; "experiment": '
@@ -684,14 +843,15 @@ def run_audit(cases_path, out_path, reuse=True):
     for item in listed:
         unknown = [k for k in item['parameters'] if k not in defaults]
         assert not unknown, (item['id'], unknown)
+        base = scenarios[item['scenario']]
         kept = previous.get(item['id'])
-        if kept is not None and _same_request(item, kept):
-            kept.update(description=item['description'], group=item['group'],
-                        scenario=item['scenario'], patch=item['patch'])
+        if kept is not None and kept.get('scenario') == item['scenario'] \
+                and _same_request(item, kept, base, defaults):
+            kept.update(group=item['group'], scenario=item['scenario'], patch=item['patch'])
             out['cases'].append(kept)
             print(f"{item['id']:52s} kept", file=sys.stderr)
             continue
-        case = dict(id=item['id'], description=item['description'], compact=True, stride=111,
+        case = dict(id=item['id'], description=item['description'], compact=True,
                     parameters=item['parameters'], initial=item['initial'],
                     feeding=item['feeding'], aeration=item['aeration'],
                     options=item['options'])
@@ -701,15 +861,12 @@ def run_audit(cases_path, out_path, reuse=True):
             failed.append(item['id'])
             print(f"{item['id']:52s} FAILED {type(e).__name__}: {str(e)[:200]}", file=sys.stderr)
             continue
-        entry['group'] = item['group']
-        entry['scenario'] = item['scenario']
-        entry['patch'] = item['patch']
         e = entry['expected']
         print(f"{item['id']:52s} tau={e['tau']:8.3f} n_spikes={e['n_spikes']:3d} "
               f"runs={e['n_kinetic_runs']:2d} EtOH={e['at_tau']['[s_EtOH]']:8.3f} "
-              f"IBO={e['at_tau']['[s_IBO]']:7.3f} ok={e['tau_update_success']} "
-              f"err={(e['error'] or '')[:60]}", file=sys.stderr)
-        out['cases'].append(entry)
+              f"IBO={e['at_tau']['[s_IBO]']:7.3f} rows={len(entry['rows'])} "
+              f"ok={e['tau_update_success']} err={(e['error'] or '')[:60]}", file=sys.stderr)
+        out['cases'].append(_compact_entry(entry, item, base, defaults))
     path = os.path.abspath(out_path)
     with open(path, 'w') as fh:
         json.dump(out, fh, separators=(',', ':'), allow_nan=False)

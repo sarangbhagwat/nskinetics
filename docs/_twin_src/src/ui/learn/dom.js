@@ -270,28 +270,15 @@ export function scrollWithin(target, { block = 'start', smooth = false, margin =
 }
 
 // ----------------------------------------------------------- clipboard
-/**
- * Copy text from a click handler. Resolves to true when the text is on the
- * clipboard. Falls back to a hidden textarea and execCommand; never throws.
- */
-export async function copyText(text) {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch (err) { /* blocked (frame permissions): try the fallback */ }
-  try {
-    const ta = h('textarea', { class: 'lrn-offscreen', 'aria-hidden': 'true', tabindex: '-1' });
-    ta.value = text;
-    document.body.append(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    return !!ok;
-  } catch (err) {
-    return false;
-  }
+// The twin has one clipboard helper, src/ui/dom.js:
+//   copyText(text, { manual = true, title }) -> Promise<boolean>
+// It checks the permissions policy, falls back to execCommand and, as a last
+// resort, asks the shell to show the text selected in a dialog (manual: true).
+export { copyText } from '../dom.js';
+
+/** Whether some text field on the page now shows exactly this text (the shell's manual-copy dialog does). */
+export function shownForCopy(text) {
+  try { return [...document.querySelectorAll('textarea')].some((t) => t.value === text); } catch (err) { return false; }
 }
 
 /** Level 1-3 as a word. */

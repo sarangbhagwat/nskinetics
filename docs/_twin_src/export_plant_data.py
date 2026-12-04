@@ -173,7 +173,8 @@ magnitudes below 1e-12 are written as 0; non-finite numbers as ``null``.
     most ``--fermentation-max-points`` = 400 of its rows, see
     ``downsample_fermentation``): ``n_full`` is the
     number of rows of the full output and ``downsampling`` holds ``rows``
-    (the indices kept; they are rows of ``fermentation_reference.json``),
+    (the indices kept: row numbers of the kinetic output, as in
+    ``fermentation_reference.json``),
     ``n_points``, ``max_points``, ``tolerance``, ``max_error`` and
     ``method``.
     ``definitions`` (text), ``events.tau_max``; ``results`` also has
@@ -271,9 +272,18 @@ magnitudes below 1e-12 are written as 0; non-finite numbers as ``null``.
     baseline simulated before the grid, and ``metrics_resimulated_last``,
     the continuous metrics of one more simulation after it; with the grid
     point itself that is three simulations of one strategy, alike to the
-    recycle tolerance: within about 1e-4, relative, in every metric but the
-    NPV, a small difference of large numbers), ``counts``,
-    ``simulation_seconds``, ``passes`` and ``notes``.
+    convergence of the recycle loops), ``counts``, ``simulation_seconds``,
+    ``passes`` and ``notes``.
+
+    ``repeatability {n_groups, n_simulations, relative_spread {metric:
+    value}}`` is that agreement, measured: wherever a cap does not bind (the
+    nodes of one target that fired the same number of spikes) and at the
+    baseline, one strategy was simulated more than once, and
+    ``relative_spread[metric]`` is the largest (max - min) / max |value|
+    among the simulations of one strategy. In scenario A the MPSP repeats to
+    4e-5; in opt_PI_TRY_informed, whose co-product MPSP is a small difference
+    of large cash flows, only to 1e-3. A difference between two nodes that is
+    not larger than this is noise, not a response of the plant.
 
     The grid is ``SURFACE_GRIDS``. A node's values depend, at the level of
     the recycle tolerance, on the nodes simulated before it in the same
@@ -287,8 +297,31 @@ magnitudes below 1e-12 are written as 0; non-finite numbers as ``null``.
     ``run_surface_worker`` and ``combine_surface_passes``.
 
 A second file, ``data/fermentation_reference.json`` (``--reference-out``),
-holds the full RoadRunner state trajectory of ``V406`` per scenario at 8
-significant digits, for validating the JavaScript kinetics port.
+holds the RoadRunner state trajectory of ``V406`` (6 significant digits,
+22 columns) that the tests check the JavaScript kinetics port and the
+downsampling against. It is a test fixture; the application does not load it.
+
+``scenarios[id]``
+    every one of the 1000 output rows, for the scenarios of
+    ``--reference-full`` (default ``REFERENCE_FULL_SCENARIOS``: A, B and
+    opt_PI_TRY_informed): ``kinetics`` and ``feeding`` (the blocks of
+    ``plant_data.json``, repeated), ``events``, ``results``, ``columns``,
+    ``rows[row][column]``, ``tau_index``, ``tau_index_stop_aeration``.
+``sparse_scenarios[id]``
+    a sample of the rows, for every other scenario (their inputs are
+    ``scenarios[id].kinetics`` and ``.feeding`` of ``plant_data.json``):
+    ``events``, ``results``, ``columns``, ``n_rows`` (rows of the whole
+    output), ``row_indices`` and ``rows`` (``rows[k]`` is output row
+    ``row_indices[k]``), ``column_range {column: [min, max]}`` over the whole
+    output, ``downsampling_check_rows {series: row}``, ``tau_index``,
+    ``tau_index_stop_aeration``. The sample is every ``sparse_row_step``-th
+    row and the last, the rows of tau and of the end of aeration, both rows
+    of every step of the spike count and of the aeration flag, and for each
+    series of the downsampled view the row at which straight lines between
+    the view's rows are furthest from the output
+    (``downsampling_check_rows``). See ``sparse_reference``.
+
+Whole numbers are written without a decimal point in both.
 """
 import argparse
 import datetime
@@ -2537,6 +2570,16 @@ SURFACE_DEFINITIONS = {
         'ok nodes in that state'),
     'tau_step': ('tau is a row of the kinetic model\'s output grid: a multiple '
                  'of tau_step [h]; the model yields no tau in between'),
+    'repeatability': (
+        'the noise of the simulation. A strategy was simulated more than once '
+        'wherever a cap does not bind (the nodes of one target that fired the '
+        'same number of spikes) and at the baseline (before and after every '
+        'pass): n_groups such strategies, n_simulations in all. '
+        'relative_spread[metric] is the largest (max - min) / max |value| '
+        'among the simulations of one strategy (large where the value itself '
+        'is near zero, as an NPV can be): differences between nodes that are '
+        'not larger than this are recycle-convergence noise, not a response '
+        'of the plant'),
     'passes': (
         'the simulating processes behind the grid, in order. Each simulated '
         'the baseline (baseline_first), then its nodes target_conc x '
@@ -2554,7 +2597,10 @@ SURFACE_NOTES = (
     'points are null in every per-node field; messages["i,j"] holds the '
     'reason. The response jumps where an integer outcome changes: do not '
     'interpolate between nodes at which a field listed in discrete '
-    '(n_spikes, number_of_reactors, changed_units) differs.')
+    '(n_spikes, number_of_reactors, changed_units) differs. Two simulations '
+    'of one strategy agree only to the convergence of the recycle loops: '
+    'repeatability.relative_spread is how far they were apart on this grid, '
+    'metric by metric, and smaller differences between nodes mean nothing.')
 
 
 def run_surface_worker(scenario, part_path, targets=None, caps=None, budget_min=90.0,
@@ -2574,7 +2620,8 @@ def run_surface_worker(scenario, part_path, targets=None, caps=None, budget_min=
     of `targets` first, then those of `refine_targets`); when `budget_min`
     runs out the rest are left ``not_run``. The baseline is simulated first
     and again last: the three simulations of it (first, as a grid node, last)
-    agree to the recycle tolerance, within about 1e-4 (relative).
+    agree to the convergence of the recycle loops (``repeatability`` of the
+    output says how closely).
 
     The first pass covers every target at `caps`. With `second_pass` the
     process simulates every target at the caps of `refine_caps` that the
@@ -2881,8 +2928,9 @@ NOTES = (
     'under discrete), so do not interpolate between nodes at which one of '
     'them differs.',
     'fermentation.t and series are a downsampled view of the simulation '
-    'output (see fermentation.definitions); the full trajectories are in '
-    'data/fermentation_reference.json.',
+    'output (see fermentation.definitions); data/fermentation_reference.json, '
+    'a test fixture, has every row of that output for the scenarios under its '
+    'scenarios and a sample of the rows for those under its sparse_scenarios.',
     'The McCabe-Thiele data of the columns (extra.mccabe_thiele, '
     'extra.stages) are BioSTEAM\'s own shortcut design: binary on the two key '
     'components, constant molar overflow, one liquid phase. The isobutanol '
@@ -3061,7 +3109,7 @@ FERMENTATION_TOLERANCE = 5e-4
 
 
 def downsample_fermentation(fermentation, max_points=FERMENTATION_MAX_POINTS,
-                            tolerance=FERMENTATION_TOLERANCE):
+                            tolerance=FERMENTATION_TOLERANCE, reference_is_full=True):
     """Thin the trajectory of a scenario record in place.
 
     Kept: the first two and the last rows, the row of every event (glucose spike,
@@ -3071,6 +3119,8 @@ def downsample_fermentation(fermentation, max_points=FERMENTATION_MAX_POINTS,
     linear interpolation reproduces every series to `tolerance` (a fraction
     of its range) or `max_points` rows are kept. Kept rows are unchanged
     rows of the simulation output, so events stay exactly where they are.
+    `reference_is_full`: whether the reference file keeps every row of this
+    scenario's output or a sample (for the text of ``definitions``).
     """
     import numpy as np
     t = np.asarray(fermentation['t'], dtype=float)
@@ -3127,9 +3177,118 @@ def downsample_fermentation(fermentation, max_points=FERMENTATION_MAX_POINTS,
         '(downsampling.rows are their indices), chosen so that straight lines '
         'between them reproduce every series to within '
         f'{tolerance:.2%} of its range, with the rows on both sides of every '
-        'spike, of the end of aeration and of tau kept. The full output is in '
-        'data/fermentation_reference.json.').strip()
+        'spike, of the end of aeration and of tau kept. '
+        + ('The full output is in data/fermentation_reference.json.'
+           if reference_is_full else
+           'A sample of the rows of the full output, with the rows at which those '
+           'lines are furthest from it, is in data/fermentation_reference.json '
+           '(sparse_scenarios).')).strip()
     return fermentation
+
+
+#: The scenarios whose whole kinetic output is kept in the reference file;
+#: the others get a sample of its rows (``sparse_reference``).
+REFERENCE_FULL_SCENARIOS = ('A', 'B', 'opt_PI_TRY_informed')
+#: Every this many rows of the output is in the sample.
+REFERENCE_SPARSE_STEP = 40
+
+
+def whole_numbers_as_int(rows):
+    """Rows with 7 for 7.0 (the same JSON number, two bytes shorter)."""
+    return [[int(v) if isinstance(v, float) and v.is_integer() else v for v in row]
+            for row in rows]
+
+
+def sparse_reference(reference, fermentation, step=REFERENCE_SPARSE_STEP):
+    """A sample of the rows of one scenario's kinetic output, for the
+    reference file.
+
+    reference : the worker's ``{columns, rows, tau_index,
+        tau_index_stop_aeration}`` with every row of the output.
+    fermentation : the scenario's ``fermentation`` record after
+        ``downsample_fermentation``.
+
+    Kept: every `step`-th row and the last, the rows of tau and of the end
+    of aeration, both rows of every step of the spike count and of the
+    aeration flag, and for each series of the downsampled view (matched to
+    its column by ``seriesMeta[series].var``) the row at which straight
+    lines between the view's rows are furthest from the output, so that a
+    test of the view against the sample meets its worst rows. The range of
+    every column over the whole output goes with them (``column_range``).
+    """
+    import numpy as np
+    columns, rows = reference['columns'], reference['rows']
+    table = np.asarray(rows, dtype=float)
+    n = len(rows)
+    column = lambda name: table[:, columns.index(name)]
+    keep = {*range(0, n, step), n - 1,
+            int(reference['tau_index']), int(reference['tau_index_stop_aeration'])}
+    for name in ('n_glu_spikes', 'is_aerobic'):
+        if name in columns:
+            for i in np.nonzero(np.diff(column(name)))[0]:
+                keep |= {int(i), int(i) + 1}
+    # (interpolated over the row number: the output is equally spaced in time,
+    # and row numbers, unlike the rounded times, are exact)
+    view_rows = fermentation['downsampling']['rows']
+    check_rows = {}
+    for key, values in fermentation['series'].items():
+        var = fermentation.get('seriesMeta', {}).get(key, {}).get('var')
+        if var in columns:
+            error = np.abs(np.interp(np.arange(n), view_rows, np.asarray(values, dtype=float))
+                           - column(var))
+            check_rows[key] = int(np.argmax(error))
+    keep |= set(check_rows.values())
+    selected = sorted(keep)
+    return {
+        'columns': columns,
+        'n_rows': n,
+        'row_indices': selected,
+        'rows': [rows[i] for i in selected],
+        'column_range': {name: [float(table[:, j].min()), float(table[:, j].max())]
+                         for j, name in enumerate(columns)},
+        'downsampling_check_rows': check_rows,
+        'tau_index': reference['tau_index'],
+        'tau_index_stop_aeration': reference['tau_index_stop_aeration'],
+    }
+
+
+def build_reference(generated, versions, scenarios, reference_rows,
+                    reference_full=REFERENCE_FULL_SCENARIOS):
+    """The reference file from the scenario records (after downsampling) and
+    the workers' whole kinetic outputs: every row for the scenarios of
+    `reference_full` ('all' for every scenario), a sample for the others."""
+    is_full = lambda scenario: reference_full == 'all' or scenario in reference_full
+    return {
+        'generated': generated, 'versions': versions,
+        'description': (
+            'RoadRunner trajectories of V406 as simulated inside the flowsheet, '
+            'per scenario. scenarios: every row of the output, with its inputs '
+            '(scenarios[id].kinetics and .feeding of plant_data.json, repeated '
+            'here). sparse_scenarios: a sample of the rows of the other '
+            'scenarios (rows[k] is output row row_indices[k] of n_rows): every '
+            'sparse_row_step-th row and the last, the rows of tau and of the '
+            'end of aeration, both rows of every step of the spike count and '
+            'of the aeration flag, and downsampling_check_rows, the row at '
+            'which straight lines between the rows of fermentation.t / .series '
+            'of plant_data.json are furthest from each series; column_range is '
+            '[min, max] of each column over the whole output; their inputs are '
+            'in plant_data.json.'),
+        'sparse_row_step': REFERENCE_SPARSE_STEP,
+        'scenarios': {
+            scenario: {'kinetics': record['kinetics'],
+                       'feeding': record['feeding'],
+                       'events': record['fermentation']['events'],
+                       'results': record['fermentation']['results'],
+                       **{**reference_rows[scenario],
+                          'rows': whole_numbers_as_int(reference_rows[scenario]['rows'])}}
+            for scenario, record in scenarios.items() if is_full(scenario)},
+        'sparse_scenarios': {
+            scenario: {'events': record['fermentation']['events'],
+                       'results': record['fermentation']['results'],
+                       **(lambda sample: {**sample, 'rows': whole_numbers_as_int(sample['rows'])})(
+                           sparse_reference(reference_rows[scenario], record['fermentation']))}
+            for scenario, record in scenarios.items() if not is_full(scenario)},
+    }
 
 
 def combine_surface_passes(passes, unit_position=None, warnings=None):
@@ -3203,6 +3362,32 @@ def combine_surface_passes(passes, unit_position=None, warnings=None):
     names = {**SURFACE_METRICS, 'number_of_reactors': SURFACE_NUMBER_OF_REACTORS}
     offset = first['threshold_offset']
     baseline = first['baseline_point']
+    # One strategy simulated more than once: the nodes of a target that fired
+    # the same number of spikes under different caps, and the baseline before
+    # and after every pass. Their spread is the noise of the simulation.
+    groups = {}
+    for i in range(nT):
+        for j in range(nC):
+            if status[i][j] == 'ok':
+                groups.setdefault((targets[i], metrics['n_spikes'][i][j]), []).append(
+                    {name: metrics[name][i][j] for name in metrics})
+    for p in passes:
+        point = p['baseline_point']
+        for again in (point['metrics'], point['metrics_resimulated_last']):
+            if again:
+                groups.setdefault((point['target_conc'], again['n_spikes']), []).append(again)
+    groups = [group for group in groups.values() if len(group) > 1]
+    spread = {}
+    for name in metrics:
+        if name in SURFACE_DISCRETE_FIELDS:
+            continue
+        worst = 0.0
+        for group in groups:
+            values = [point[name] for point in group if point.get(name) is not None]
+            if len(values) > 1 and max(values) != min(values):
+                worst = max(worst, (max(values) - min(values))
+                            / max(abs(max(values)), abs(min(values))))
+        spread[name] = worst
     count = lambda rows: {s: sum(row.count(s) for row in rows)
                           for s in ('ok', 'failed', 'not_run')}
     return {
@@ -3239,6 +3424,10 @@ def combine_surface_passes(passes, unit_position=None, warnings=None):
             'changed_units': [],
             'metrics_resimulated_last': baseline['metrics_resimulated_last']},
         'counts': count(status),
+        'repeatability': {
+            'n_groups': len(groups),
+            'n_simulations': sum(len(group) for group in groups),
+            'relative_spread': clean(spread)},
         'simulation_seconds': round(sum(p['simulation_seconds'] for p in passes), 1),
         'passes': [{
             'pass': p.get('pass', n + 1),
@@ -3265,7 +3454,8 @@ def load_part(path):
 
 def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO,
           thermo_part=None, surface_parts=None,
-          fermentation_max_points=FERMENTATION_MAX_POINTS):
+          fermentation_max_points=FERMENTATION_MAX_POINTS,
+          reference_full=REFERENCE_FULL_SCENARIOS):
     """Merge the part files into the plant-data and reference documents.
 
     Parameters
@@ -3283,6 +3473,9 @@ def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO,
         first pass first.
     fermentation_max_points : int, optional
         Most rows of each fermentation trajectory (0: all of them).
+    reference_full : tuple of str or 'all', optional
+        Scenarios whose whole kinetic output goes to the reference file; the
+        others get a sample of its rows (``build_reference``).
 
     Returns
     -------
@@ -3362,9 +3555,10 @@ def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO,
             warnings.append(f'feeding_surface {scenario}: {counts["failed"]} failed and '
                             f'{counts["not_run"]} not-run grid points (null)')
     reference_rows = {scenario: part['reference'] for scenario, part in parts.items()}
-    for part in parts.values():
-        downsample_fermentation(part['record']['fermentation'],
-                                max_points=fermentation_max_points)
+    for scenario, part in parts.items():
+        downsample_fermentation(
+            part['record']['fermentation'], max_points=fermentation_max_points,
+            reference_is_full=reference_full == 'all' or scenario in reference_full)
     data = {
         'meta': meta,
         'defaultScenario': base_id,
@@ -3375,20 +3569,8 @@ def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO,
         'feeding_surface': surfaces or None,
     }
     meta['notes'] = make_notes(data['scenarios'], data['units'])
-    reference = {
-        'generated': meta['generated'], 'versions': meta['versions'],
-        'description': 'RoadRunner trajectories of V406 as simulated inside '
-                       'the flowsheet, per scenario; inputs are '
-                       'scenarios[id].kinetics and .feeding of plant_data.json '
-                       '(repeated here).',
-        'scenarios': {
-            scenario: {'kinetics': part['record']['kinetics'],
-                       'feeding': part['record']['feeding'],
-                       'events': part['record']['fermentation']['events'],
-                       'results': part['record']['fermentation']['results'],
-                       **reference_rows[scenario]}
-            for scenario, part in parts.items()},
-    }
+    reference = build_reference(meta['generated'], meta['versions'], data['scenarios'],
+                                reference_rows, reference_full)
     return data, reference, excluded
 
 
@@ -3401,6 +3583,11 @@ def main(argv=None):
     parser.add_argument('--out', default=DEFAULT_OUT, help='output JSON path')
     parser.add_argument('--reference-out', default=DEFAULT_REFERENCE_OUT,
                         help='fermentation reference JSON path ("" to skip)')
+    parser.add_argument('--reference-full', nargs='*', default=None, metavar='SCENARIO',
+                        help='scenarios whose whole kinetic output is kept in the '
+                             'reference file; the others get a sample of its rows '
+                             f'(default: {" ".join(REFERENCE_FULL_SCENARIOS)}; "all" '
+                             'for every scenario)')
     parser.add_argument('--parts-dir', default=None,
                         help='directory for the per-scenario part files and '
                              'logs (default: a temporary directory)')
@@ -3545,6 +3732,9 @@ def main(argv=None):
         results, order,
         thermo_part=None if args.no_thermo else thermo_part,
         fermentation_max_points=args.fermentation_max_points,
+        reference_full=(REFERENCE_FULL_SCENARIOS if args.reference_full is None
+                        else 'all' if 'all' in args.reference_full
+                        else tuple(args.reference_full)),
         surface_parts={s: [path for path in (surface_part(s), surface_part(s, 2))
                            if os.path.exists(path)]
                        for s in registered if s in surface_ids})

@@ -498,14 +498,13 @@ export async function createScene(container, ctx) {
     const tight = closeUp && target?.type === 'unit';
     const box = boxOf(target, tight);
     if (!box) return false;
-    const free = rig.freeSize();
     let opts = { margin: 0.08, minDistance: 9 };
     let view = null;
     if (target.type === 'unit') {
       const e = plant.entries.get(target.id);
       const small = Math.max(e.geo.w, e.geo.d, e.geo.h) < 5;
       opts = tight
-        ? { margin: 0.22 * Math.min(free.w / rig.size.w, free.h / rig.size.h), minDistance: 4.5 }
+        ? { margin: 0.22, minDistance: 4.5 }             // fills about half of the free view
         : { margin: 0.1, minDistance: small ? 7 : 9 };
       view = clearestView(box, { own: new Set([target.id]), ownStreams: new Set([...e.unit.ins, ...e.unit.outs]), ...opts,
         polars: [[1.0, 0], [0.75, 0.05], [0.5, 0.14], [0.3, 0.3]] });

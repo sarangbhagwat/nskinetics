@@ -11,7 +11,9 @@
 //
 //   node build.mjs --entry src/dev/learn_shell_dev.js --out <scratch>/learn_shell.html
 //
-// Query parameters: ?noscene skips the 3D scene.
+// Like src/main.js, a scene that cannot start (no WebGL) leaves `ctx.scene`
+// null and the shell shows its "3D view unavailable" panel.
+// Query parameters: ?noscene does the same without trying to create the scene.
 import ctx from '../core/app.js';
 import { createUI } from '../ui/index.js';
 import { registerLearningWorkspaces } from '../ui/learn.js';
@@ -21,16 +23,17 @@ async function boot() {
   const bootEl = document.getElementById('twin-boot');
   const ui = createUI(root, ctx);
   ctx.ui = ui;
-  if (!new URLSearchParams(location.search).has('noscene')) {
-    try {
-      const { createScene } = await import('../scene/index.js');
-      const scene = await createScene(ui.viewport, ctx);
-      ctx.scene = scene;
-      ui.attachScene(scene);
-    } catch (err) {
-      console.info('[learn_shell_dev] running without the 3D scene:', err.message);
-    }
+  let scene = null;
+  try {
+    if (new URLSearchParams(location.search).has('noscene')) throw new Error('the 3D view was switched off with ?noscene');
+    const { createScene } = await import('../scene/index.js');
+    scene = await createScene(ui.viewport, ctx);
+  } catch (err) {
+    console.info('[learn_shell_dev] running without the 3D scene:', err.message);
+    ui.attachScene(null, { reason: err?.message ?? String(err) });
   }
+  ctx.scene = scene;
+  if (scene) ui.attachScene(scene);
   const learn = registerLearningWorkspaces(ctx);
   ui.ready();
   bootEl?.remove();

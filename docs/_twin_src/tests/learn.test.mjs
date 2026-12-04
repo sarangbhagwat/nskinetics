@@ -1,3 +1,10 @@
+// NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+// Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+//
+// This module is under the MIT open-source license. See
+// https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+// for license details.
+//
 // Tests of the pure logic of the learning UI (src/ui/learn/*.js): answer
 // parsing and checking, glossary auto-linking, live text, the tour state
 // machine, the progress store, the "where it shows up" index, and the
@@ -21,7 +28,9 @@ import {
   stopHighlight, stopOutlets, stopCamera, LOW_UNIT_M,
 } from '../src/ui/learn/model.js';
 import { KINDS, CUTAWAY_KINDS, supportsCutaway, buildEquipment } from '../src/equipment/index.js';
-import { searchGlossary, letterOf } from '../src/ui/learn/glossary.js';
+import { searchGlossary, queryWords, letterOf } from '../src/ui/learn/glossary.js';
+import { sceneAccess } from '../src/ui/learn/scene.js';
+import { sci } from '../src/ui/format.js';
 import { GLOSSARY } from '../src/content/glossary.js';
 import { TOURS } from '../src/content/tours.js';
 import { EXERCISES } from '../src/content/exercises.js';
@@ -36,6 +45,8 @@ const SCENARIOS = Object.keys(DATA.scenarios);
 // so texts written by hand are checked with NO_RAW and `hidden === 0`).
 const NO_RAW = /\{\{|\}\}|NaN|undefined|Infinity/;
 const BAD_TEXT = /\{\{|\}\}|NaN|undefined|Infinity|—/;
+// What must never reach the screen in any scenario: a raw placeholder or a value that was not a value.
+const BROKEN = /\{\{|\}\}|\bNaN\b|\bundefined\b|\bnull\b|\[object |Infinity/;
 const matcher = createGlossaryMatcher(GLOSSARY);
 const linked = (text, seen) => matcher.segment(text, seen).map((s) => (s.term ? `[${s.text}|${s.term}]` : s.text)).join('');
 
@@ -134,14 +145,69 @@ test('checkAnswer: an expected answer of 0 uses the tolerance as an absolute ban
   assert.equal(checkAnswer(-0.02, 0, 0.01).verdict, 'close');
   assert.equal(checkAnswer(0.5, 0, 0.01).verdict, 'high');
   assert.equal(checkAnswer(-0.5, 0, 0.01).verdict, 'low');
+  // the band is absolute, in the answer's units: 0.01 around 0, whatever the size of the typed number
+  assert.equal(checkAnswer(0.0100001, 0, 0.01).verdict, 'close');
+  assert.equal(checkAnswer(0.031, 0, 0.01).verdict, 'high');
+  assert.equal(checkAnswer(1e6, 0, 0.01, { units: 'kg/h' }).verdict, 'high', 'no unit-factor guess against an answer of 0');
+  assert.equal(checkAnswer(parseAnswer('0,005').values, 0, 0.01).verdict, 'correct');
+  for (const r of [checkAnswer(0, 0, 0.01), checkAnswer(5, 0, 0.01), checkAnswer(-5, 0, 0.01)]) assert.ok(!/NaN|Infinity/.test(r.message), r.message);
+});
+
+test('toleranceText: a percentage of the answer, or an absolute band when the answer is 0', () => {
+  assert.equal(toleranceText(0.01), '±1 %');
+  assert.equal(toleranceText(0.005), '±0.5 %');
+  assert.equal(toleranceText(0.02, 327.5, 'kg/t'), '±2 %');
+  assert.equal(toleranceText(0.02, -4.2, 'MW'), '±2 %', 'relative for a negative answer too');
+  // expected answer 0: "±1 %" of nothing would be meaningless
+  assert.equal(toleranceText(0.01, 0, 'kg/h'), '±0.01 kg/h');
+  assert.equal(toleranceText(0.5, 0, '%'), '±0.5 %', 'here % is the unit of the answer');
+  assert.equal(toleranceText(0.01, 0), '±0.01');
+  assert.equal(toleranceText(0.01, 0, '-'), '±0.01', 'a dimensionless answer has no unit to show');
+  assert.equal(toleranceText(1e-4, 0, 'mol/L'), '±1.0×10⁻⁴ mol/L');
+  assert.equal(toleranceText(2.5e6, 0, 'kJ/h'), '±2.5×10⁶ kJ/h');
+  // what the text promises is what the checker does
+  for (const [tol, units] of [[0.01, 'kg/h'], [1e-4, 'mol/L'], [3, 'kW']]) {
+    assert.equal(checkAnswer(tol * 0.999, 0, tol, { units }).verdict, 'correct');
+    assert.equal(checkAnswer(-tol * 0.999, 0, tol, { units }).verdict, 'correct');
+    assert.notEqual(checkAnswer(tol * 1.001, 0, tol, { units }).verdict, 'correct');
+  }
+  // the answer key uses the same text
+  const zero = { id: 'z', title: 'Z', course: 'meb', level: 1, type: 'numeric', prompt: 'p', data: [], hints: [], answer: { path: 'A:fermentation.results.isobutanol_titer', units: 'g/L', tolerance: 0.05 }, solution: ['s'] };
+  const view = exerciseView(zero, DATA, 'A');
+  if (!view.error && view.answer === 0) {
+    assert.equal(answerKeyRow(zero, DATA, SCENARIOS, 'A').tolerance, '±0.05 g/L');
+  }
+});
+
+test('numbers the learning UI writes itself use the shared scientific notation', () => {
+  assert.equal(sci(1e-4, 2), '1.0×10⁻⁴', 'the helper of src/ui/format.js');
+  assert.equal(answerText(1e-4), '1.000×10⁻⁴');
+  assert.equal(answerText(-2.5e-6), '−2.500×10⁻⁶');
+  assert.equal(answerText(1.234e-7), '1.234×10⁻⁷');
+  assert.equal(answerText(1e21), '1.000×10²¹');
+  assert.equal(answerText(0.00123), '0.001230', 'ordinary sizes stay in plain notation');
+  assert.equal(answerText(12345.678), '12,350');
+  assert.equal(answerText(0), '0');
+  assert.equal(answerText(NaN), '');
+  // every form shown can be typed back
+  for (const v of [1e-4, -2.5e-6, 1.234e-7, 1e21, 0.00123, 12345.678]) {
+    const typed = parseAnswer(answerText(v));
+    assert.ok(typed.ok, answerText(v));
+    assert.equal(checkAnswer(typed.values, v, 0.01).verdict, 'correct', answerText(v));
+  }
+  // unit-slip messages: "3.6×10⁶ times", never "3.6×10^6" or "3.6e+6"
+  const slip = checkAnswer(5 * 3.6e6, 5, 0.01, { units: 'MW' });
+  assert.equal(slip.verdict, 'units');
+  assert.match(slip.message, /about 3\.6×10⁶ times too large/);
+  for (const f of [1e3, 3600, 1e6, 101325, 3.6e6]) {
+    for (const x of [5 * f, 5 / f]) assert.ok(!/\^|e[+-]?\d/.test(checkAnswer(x, 5, 0.01, { units: 'kW' }).message.replace(/\b(?:the|are|one|see|use|time|times|large|size|sure|per|year|here)\b/gi, '')), checkAnswer(x, 5, 0.01, { units: 'kW' }).message);
+  }
 });
 
 test('checkAnswer keeps the best reading of an ambiguous input', () => {
   assert.equal(checkAnswer(parseAnswer('1,234').values, 1234, 0.01).verdict, 'correct');
   assert.equal(checkAnswer(parseAnswer('1,234').values, 1.234, 0.01).verdict, 'correct');
   assert.equal(checkAnswer(parseAnswer('56,970').values, 56972, 0.01).value, 56970);
-  assert.equal(toleranceText(0.01), '±1 %');
-  assert.equal(toleranceText(0.005), '±0.5 %');
 });
 
 // ------------------------------------------------- glossary auto-linking
@@ -206,6 +272,49 @@ test('foldText and glossary search ignore case and diacritics', () => {
   assert.equal(letterOf(GLOSSARY.find((g) => g.id === 'alpha-amylase')), 'A');
   assert.equal(letterOf(GLOSSARY.find((g) => g.id === 'kla')), 'K');
   for (const g of GLOSSARY) assert.match(letterOf(g), /^[A-Z]$/, g.id);
+});
+
+test('glossary search: accents fold on both sides, and a query that finds nothing never shows everything', () => {
+  const ids = (q) => searchGlossary(GLOSSARY, q).map((g) => g.id);
+  const all = GLOSSARY.length;
+  // no query: the whole glossary. Only an empty box (or one with nothing but spaces) is "no query".
+  for (const q of ['', '  ', '\t', null, undefined]) {
+    assert.equal(queryWords(q), null, JSON.stringify(q));
+    assert.equal(ids(q).length, all, JSON.stringify(q));
+  }
+  // an accented letter is the letter: same words, same results, and only terms with a word that starts with it
+  assert.deepEqual(queryWords('é'), ['e']);
+  assert.deepEqual(queryWords('É'), ['e']);
+  assert.deepEqual(queryWords('  Naïve   Café '), ['naive', 'cafe']);
+  assert.deepEqual(ids('é'), ids('e'));
+  assert.deepEqual(ids('É'), ids('e'));
+  const e = searchGlossary(GLOSSARY, 'é');
+  assert.ok(e.length > 0 && e.length < all / 2, `"é" finds ${e.length} of ${all} terms`);
+  for (const g of e) {
+    const names = [g.term, ...(g.aka || []), g.id.replace(/-/g, ' ')].map(foldText).join(' | ');
+    assert.match(names, /(^|[^a-z0-9])e/, `${g.id}: a word of the term or an alias starts with e`);
+  }
+  assert.ok(ids('é').includes('enzyme-burden'));
+  // one and two letters never match inside words or definitions; three letters do
+  assert.ok(ids('in').length < all / 2);
+  assert.equal(ids('pi')[0], 'pi', 'a term that is the query comes first');
+  assert.ok(ids('azeotr').includes('heteroazeotrope'));
+  // nothing matches: no results, not all of them
+  assert.deepEqual(ids('naïve'), []);
+  assert.deepEqual(ids('%'), []);
+  assert.deepEqual(ids('<b>x</b>'), []);
+  assert.deepEqual(ids('<img src=x onerror=alert(1)>'), []);
+  assert.deepEqual(ids('.*'), [], 'the query is text, not a pattern');
+  assert.deepEqual(ids('(('), []);
+  // characters that fold to nothing (a lone combining accent): a query, with no results
+  assert.deepEqual(queryWords('\u0301'), []);
+  assert.deepEqual(ids('\u0301'), []);
+  assert.deepEqual(ids(' \u0301 \u0308 '), []);
+  // the glossary's own accented and dashed names are found from plain typing, and the other way round
+  assert.equal(ids('mccabe-thiele')[0], 'mccabe-thiele');
+  assert.equal(ids('McCabe–Thiele')[0], 'mccabe-thiele');
+  assert.equal(ids('ázéótrope')[0], 'azeotrope');
+  for (const g of GLOSSARY) assert.ok(ids(g.term).includes(g.id), `${g.id}: found by its own name`);
 });
 
 // ------------------------------------------------------------ live text
@@ -385,10 +494,14 @@ test('every link the UI hands out opens its target in a fresh tab, without the w
   // link (the `deepLinked` pattern in src/ui/index.js); the browser run of this
   // is described in the hand-over notes of the learning UI.
   const shell = fs.readFileSync(path.join(SRC, 'ui/index.js'), 'utf8');
-  const m = /const deepLinked = \/(.+?)\/\.test\(location\.hash\)/.exec(shell);
-  assert.ok(m, 'the shell decides on the welcome dialog from the location hash');
-  const deepLinked = new RegExp(m[1]);
-  assert.match(shell, /if \(!deepLinked && .*showWelcome\(\);/);
+  // the shell asks this module's own parser, behind a prefix pattern of its own
+  assert.match(shell, /import \{ parseLearnHash \} from '\.\/learn\/model\.js';/);
+  const m = /const kind = \/(.+?)\/\.exec\(location\.hash\)/.exec(shell);
+  assert.ok(m, 'the shell reads the kind of a deep link from the location hash');
+  const prefix = new RegExp(m[1]);
+  assert.match(shell, /const deepLinked = !!kind && !!parseLearnHash\(location\.hash,/);
+  assert.match(shell, /if \(!deepLinked && .*showWelcome\(/);
+  const deepLinked = { test: (hash) => prefix.test(hash) && !!parseLearnHash(hash, known) };
   const known = { tours: TOURS.map((t) => t.id), exercises: EXERCISES.map((e) => e.id), glossary: GLOSSARY.map((g) => g.id) };
   const links = [
     ...EXERCISES.map((e) => [`#exercise-${e.id}`, { kind: 'exercise', id: e.id }]),
@@ -401,6 +514,7 @@ test('every link the UI hands out opens its target in a fresh tab, without the w
     assert.ok(deepLinked.test(hash), `${hash} must not be covered by the welcome dialog`);
   }
   assert.ok(!deepLinked.test('') && !deepLinked.test('#unit=V406'), 'a plain visit still gets the welcome');
+  assert.ok(!deepLinked.test('#tour-nope') && !deepLinked.test('#exercise-'), 'and so does a link to nothing');
 });
 
 // -------------------------------------------------------------- tours
@@ -752,6 +866,169 @@ test('tour session: a low focused unit gets an isolated close-up with its outlet
   assert.equal(s.exit(), true);
 });
 
+test('tour session: leaving a tour flies the camera back to where it stood before the tour', () => {
+  const before = { position: [10, 20, 30], target: [1, 2, 3] };
+  const host = fakeHost({ scenario: 'C', overlay: 'pressure', reducedMotion: false });
+  let pose = before;
+  let reads = 0;
+  host.getPose = () => { reads++; return pose; };
+  const s = createTourSession(host);
+  host.bind(s);
+  s.start(TOUR, 0);
+  assert.equal(reads, 1, 'the pose is read once, when the tour starts');
+  pose = { position: [0, 5, 0], target: [0, 0, 0] };      // the tour and the student move the camera
+  s.next(); s.next();
+  assert.deepEqual(s.saved.pose, before, 'what is remembered does not follow the camera');
+  s.exit();
+  assert.deepEqual(lastOf(host.log, 'camera:focus'), { type: 'pose', pose: before });
+  assert.deepEqual([host.state.scenario, host.state.overlay], ['C', 'pressure'], 'along with the rest of the student\'s state');
+  assert.equal(host.log.filter((e) => e[0] === 'camera:focus' && e[1].type === 'pose' && e[1].pose === TOUR.stops[3].pose).length, 0);
+  // the remembered pose is a copy: later changes of the scene's object do not reach it
+  before.position[0] = 999;
+  pose = before;
+  s.start(TOUR, 1);
+  before.position[0] = 10;
+  s.exit();
+  assert.deepEqual(lastOf(host.log, 'camera:focus').pose.position, [999, 20, 30]);
+  // reduced motion: the camera cuts back
+  host.state.reducedMotion = true;
+  s.start(TOUR, 0);
+  s.exit();
+  assert.deepEqual(lastOf(host.log, 'camera:focus'), { type: 'pose', pose: before, duration: 0 });
+  host.state.reducedMotion = false;
+  // one tour replacing another: no flight back in between, and the second gives back the pose from before the first
+  const first = { position: [7, 7, 7], target: [0, 0, 0] };
+  pose = first;
+  s.start(TOUR, 0);
+  pose = { position: [1, 1, 1], target: [0, 0, 0] };
+  const mark = host.log.length;
+  s.start({ id: 'u', scenario: 'A', stops: [{ title: 'only', focus: { type: 'unit', id: 'Z' }, text: 'z' }] });
+  assert.deepEqual(host.log.slice(mark).filter((e) => e[0] === 'camera:focus').map((e) => e[1].type), ['unit']);
+  s.exit();
+  assert.deepEqual(lastOf(host.log, 'camera:focus'), { type: 'pose', pose: first });
+  // no pose to read (no scene, an old scene, a broken answer): the tour runs and exit does not move the camera
+  for (const getPose of [undefined, () => null, () => ({ position: [1, 2], target: [0, 0, 0] }), () => ({ position: [1, 2, NaN], target: [0, 0, 0] }), () => { throw new Error('no scene'); }]) {
+    const h2 = fakeHost({ scenario: 'A' });
+    if (getPose) h2.getPose = getPose;
+    const s2 = createTourSession(h2);
+    h2.bind(s2);
+    assert.equal(s2.start(TOUR, 0), true);
+    assert.equal(s2.saved.pose, null);
+    s2.next();
+    assert.equal(s2.exit(), true);
+    assert.deepEqual(lastOf(h2.log, 'camera:focus'), { type: 'stream', id: 'x' }, 'the last camera request is the last stop\'s');
+  }
+});
+
+test('sceneAccess never assumes a scene: null, missing methods, throwing methods and odd answers', () => {
+  const none = sceneAccess(() => null);
+  assert.equal(none.available(), false, 'ctx.scene === null is the application running without its 3D view');
+  assert.equal(none.unitSize('V406'), null);
+  assert.equal(none.getPose(), null);
+  assert.equal(none.isolate(null), undefined);
+  assert.equal(none.isolate('V406'), undefined);
+  // not attached yet, or a page whose "scene" only listens to the bus: available, and still nothing assumed
+  for (const scene of [undefined, {}, { listUnits: 3, getPose: null }]) {
+    const a = sceneAccess(() => scene);
+    assert.equal(a.available(), true);
+    assert.equal(a.unitSize('V406'), null);
+    assert.equal(a.getPose(), null);
+    a.isolate(null);
+  }
+  const broken = sceneAccess(() => ({
+    listUnits() { throw new Error('lost context'); }, getPose() { throw new Error('lost context'); }, isolate() { throw new Error('lost context'); },
+  }));
+  assert.equal(broken.unitSize('V406'), null);
+  assert.equal(broken.getPose(), null);
+  broken.isolate(null);
+  assert.equal(sceneAccess(() => { throw new Error('no ctx'); }).unitSize('V406'), null);
+  const odd = sceneAccess(() => ({ listUnits: () => [null, { id: 'A' }, { id: 'B', w: 1, d: 2, h: 'tall' }, { id: 'C', w: 1, d: 2, h: 3, more: true }], getPose: () => ({ position: [1, 2, 3] }) }));
+  assert.equal(odd.unitSize('A'), null);
+  assert.equal(odd.unitSize('B'), null);
+  assert.deepEqual(odd.unitSize('C'), { w: 1, d: 2, h: 3 });
+  assert.equal(odd.unitSize('nope'), null);
+  assert.equal(odd.getPose(), null);
+  // a working scene: the answers are copies
+  const pose = { position: [1, 2, 3], target: [4, 5, 6] };
+  const calls = [];
+  const ok = sceneAccess(() => ({ listUnits: () => [{ id: 'U202', w: 5.4, d: 2.9, h: 2.6 }], getPose: () => pose, isolate: (id) => calls.push(id) }));
+  assert.deepEqual(ok.unitSize('U202'), { w: 5.4, d: 2.9, h: 2.6 });
+  assert.deepEqual(ok.getPose(), pose);
+  assert.notEqual(ok.getPose().position, pose.position);
+  ok.isolate(null); ok.isolate('U202');
+  assert.deepEqual(calls, [null, 'U202']);
+  // the scene is read at every call (main.js sets ctx.scene after the shell exists)
+  const ctx = {};
+  const late = sceneAccess(() => ctx.scene);
+  assert.equal(late.available(), true);
+  ctx.scene = null;
+  assert.equal(late.available(), false);
+});
+
+test('without the 3D view (ctx.scene === null) a tour is a narrated walkthrough and an exercise works as usual', () => {
+  // The host is wired the way src/ui/learn/runtime.js wires it, around a context whose scene is null.
+  const ctx = { scene: null, state: { scenario: 'B', overlay: 'none', selection: null, cutaway: false, compareScenario: null, reducedMotion: false } };
+  const scene = sceneAccess(() => ctx.scene);
+  const events = [];
+  const toasts = [];
+  let session = null;
+  const host = {
+    getState: () => ctx.state,
+    setState: (patch) => { for (const [k, v] of Object.entries(patch)) { ctx.state[k] = v; session?.noteUserChange(k, v); } },
+    emit: (type, payload) => { events.push([type, payload]); if (type === 'scene:highlight') session?.noteUserChange('highlight', payload); },
+    toast: (m) => toasts.push(m),
+    scenarioIds: SCENARIOS,
+    scenarioLabel: (id) => DATA.scenarios[id]?.label || id,
+    outletsOf: (unitId) => DATA.units.find((u) => u.id === unitId)?.outs || [],
+    unitSize: (unitId) => scene.unitSize(unitId),
+    isolate: (unitId) => scene.isolate(unitId),
+    getPose: () => scene.getPose(),
+  };
+  session = createTourSession(host);
+  assert.equal(scene.available(), false);
+
+  const tour = TOURS.find((t) => t.id === 'isobutanol-recovery');   // focuses low units, switches scenario
+  assert.ok(tour, 'the tour of the decanter');
+  assert.equal(session.start(tour, 0), true);
+  assert.equal(session.saved.pose, null, 'no camera pose to give back');
+  const seen = [];
+  for (let i = 0; i < tour.stops.length; i++) {
+    assert.equal(session.index, i);
+    // what the player shows at this stop: the narration with its numbers, the question, the position
+    const v = stopView(tour, i, DATA, SCENARIOS, ctx.state.scenario);
+    assert.equal(v.scenario, session.scenario);
+    assert.equal(ctx.state.scenario, v.scenario, 'the plant data follow the tour without a scene');
+    assert.ok(v.text.length > 40 && !BROKEN.test(v.text), `stop ${i + 1}: ${v.text}`);
+    assert.equal(v.hidden, 0, `stop ${i + 1}: a sentence was hidden`);
+    assert.match(v.text, /\d/, `stop ${i + 1}: numbers from the simulation`);
+    if (tour.stops[i].question) assert.ok(v.question.prompt && v.question.answer && !BROKEN.test(v.question.prompt + v.question.answer));
+    // the camera request of a low unit carries no close-up: there is no scene to measure it in
+    const cam = stopCamera(tour.stops[i], host.unitSize);
+    if (cam) assert.ok(!cam.closeUp && !cam.isolate);
+    seen.push(v.text);
+    assert.equal(session.next(), i < tour.stops.length - 1, 'Next');
+  }
+  assert.equal(new Set(seen).size, tour.stops.length);
+  assert.equal(session.back(), true, 'Back');
+  assert.equal(session.index, tour.stops.length - 2);
+  assert.equal(session.goTo(0), true);
+  assert.equal(session.lookAgain(), true, 'a request nobody answers, not an error');
+  assert.equal(session.exit(), true);
+  assert.equal(ctx.state.scenario, 'B', 'the student\'s scenario is back');
+  assert.ok(!events.some((e) => e[0] === 'camera:focus' && e[1].type === 'pose'), 'no pose to fly back to');
+  assert.ok(toasts.length >= 1);
+
+  // an exercise: data, answer check, hints and solution need no scene
+  const ex = EXERCISES.find((e) => e.id === 'ethanol-per-tonne');
+  const pick = pickScenario(ex, SCENARIOS, ctx.state.scenario);
+  const view = exerciseView(ex, DATA, pick.scenario);
+  assert.equal(view.error, null);
+  assert.ok(view.rows.length >= 1 && view.refs.length >= 1, 'data rows and the places they come from');
+  assert.equal(checkAnswer(parseAnswer(answerText(view.answer)).values, view.answer, view.tolerance, { units: view.units }).verdict, 'correct');
+  assert.ok(['high', 'low'].includes(checkAnswer(view.answer * 1.4, view.answer, view.tolerance).verdict));
+  assert.ok(view.hints.length >= 1 && view.steps.length >= 1);
+});
+
 test('the Learn card takes cutaway support from the equipment library, not from a list of its own', () => {
   const card = fs.readFileSync(path.join(SRC, 'ui/learn/card.js'), 'utf8');
   assert.match(card, /import \{ supportsCutaway \} from '\.\.\/\.\.\/equipment\/index\.js';/);
@@ -806,6 +1083,131 @@ test('every tour stop renders to clean text in its scenario, with nothing hidden
   const short = stopDwellMs({ text: 'Two words.' });
   const long = stopDwellMs({ text: 'word '.repeat(80), question: { prompt: 'why?' } });
   assert.ok(short < long);
+});
+
+// ------------------------------------- view models, in all ten scenarios
+// One test per workspace. Each builds what the workspace puts on screen (the
+// DOM only wraps these strings in elements) for every scenario of the data,
+// and fails on a raw placeholder or a value that was not a value.
+const clean = (text, at) => {
+  assert.equal(typeof text, 'string', `${at}: ${typeof text} instead of text`);
+  assert.ok(!BROKEN.test(text), `${at}: ${text}`);
+};
+
+test('Tours view model: every stop of every tour is clean text in all ten scenarios', () => {
+  assert.equal(SCENARIOS.length, 10);
+  let views = 0;
+  for (const sc of SCENARIOS) {
+    for (const tour of TOURS) {
+      // (a) the tour as authored, started while the plant shows scenario `sc`
+      // (b) the same stops forced into scenario `sc` (what a stop would say if its scenario were this one)
+      const forced = { ...tour, scenario: sc, stops: tour.stops.map(({ scenario, ...stop }) => stop) };
+      for (const [how, t] of [['as authored', tour], ['forced', forced]]) {
+        const plan = tourPlan(t, SCENARIOS, (id) => DATA.units.find((u) => u.id === id)?.outs || []);
+        t.stops.forEach((stop, i) => {
+          const at = `${tour.id}#${i + 1} [${sc}, ${how}]`;
+          const v = stopView(t, i, DATA, SCENARIOS, sc);
+          clean(v.title, at); clean(v.text, at);
+          assert.ok(!/—/.test(v.text), `${at}: a missing value was written out: ${v.text}`);
+          if (how === 'forced') assert.equal(v.scenario, sc);
+          else assert.ok(v.text.length > 40 && v.hidden === 0, `${at}: the narration is complete in its own scenario`);
+          if (v.question) { clean(v.question.prompt, at); clean(v.question.answer, at); }
+          clean(String(v.scenario), at); clean(v.overlay, at);
+          assert.ok(Number.isFinite(stopDwellMs(v)), at);
+          for (const id of [...plan[i].highlight.units, ...plan[i].highlight.streams]) clean(id, at);
+          // glossary links never change the text they are laid over
+          const segs = matcher.segment(v.text, new Set());
+          assert.equal(segs.map((x) => x.text).join(''), v.text, `${at}: linking changed the text`);
+          for (const x of segs) if (x.term) assert.ok(GLOSSARY.some((g) => g.id === x.term), `${at}: link to ${x.term}`);
+          views++;
+        });
+      }
+      clean(tour.title, tour.id); clean(tour.summary, tour.id);
+    }
+  }
+  assert.ok(views >= 10 * 2 * 60, `${views} stop views`);
+});
+
+test('Exercises view model: every exercise is clean in all ten scenarios, with its feedback and its answer key', () => {
+  let views = 0;
+  for (const active of SCENARIOS) {
+    const rows = [];
+    for (const ex of EXERCISES) {
+      // the player shows the exercise in the active scenario if it allows it, else in one it allows
+      const pick = pickScenario(ex, SCENARIOS, active);
+      const at = `${ex.id} [plant in ${active}, shown in ${pick.scenario}]`;
+      assert.ok(pick.scenario, at);
+      const v = exerciseView(ex, DATA, pick.scenario);
+      assert.equal(v.error, null, `${at}: ${v.error}`);
+      clean(ex.title, at); clean(v.prompt, at);
+      for (const r of v.rows) { clean(r.label, at); clean(r.value, at); clean(r.units, at); assert.ok(r.value.length > 0, `${at}: ${r.label}`); }
+      for (const t of [...v.given, ...v.hints, ...v.steps]) clean(t, at);
+      if (v.type === 'numeric') {
+        clean(answerText(v.answer), at); clean(String(v.units), at);
+        assert.ok(answerText(v.answer).length > 0, at);
+        clean(toleranceText(v.tolerance, v.answer, v.units), at);
+        // every kind of feedback the checker can give for this answer
+        const typed = [v.answer, v.answer * 1.02, v.answer * 1000, v.answer / 3600, -v.answer, v.answer * 1.37, v.answer * 50, v.answer + 273.15, 0, 1e-9, -1e12];
+        const hours = DATA.meta?.operating_hours;
+        for (const x of typed) {
+          const r = checkAnswer(x, v.answer, v.tolerance, { units: v.units, hours });
+          clean(r.message, `${at}: feedback for ${x}`);
+          assert.ok(!/\d\^|\de[+-]?\d/.test(r.message), `${at}: ${r.message}`);
+        }
+        clean(checkAnswer(parseAnswer('abc').values || [], v.answer, v.tolerance).message, at);
+      } else {
+        for (const c of v.choices) { clean(c.text, at); clean(c.feedback, at); }
+        assert.ok(v.choices.some((c) => c.id === v.correct), at);
+      }
+      // the same exercise asked for in the plant's scenario directly: a clean view or a clean reason, never a throw
+      const direct = exerciseView(ex, DATA, active);
+      if (direct.error) clean(direct.error, `${ex.id} [${active}] error`);
+      else { clean(direct.prompt, `${ex.id} [${active}]`); for (const t of direct.steps) clean(t, `${ex.id} [${active}]`); }
+      const row = answerKeyRow(ex, DATA, SCENARIOS, active);
+      for (const k of ['title', 'scenario', 'answer', 'units', 'tolerance', 'solution']) clean(String(row[k] ?? ''), `${at}: key ${k}`);
+      rows.push(row);
+      views++;
+    }
+    clean(answerKeyTSV(rows, COURSES), `TSV [${active}]`);
+    clean(answerKeyMarkdown(rows, COURSES), `Markdown [${active}]`);
+  }
+  assert.equal(views, 10 * EXERCISES.length);
+});
+
+test('Glossary view model: entries, search and "where it shows up" are clean, and no scenario can change them', () => {
+  const { index } = buildWhereIndex({
+    glossary: GLOSSARY, kindInfo: KIND_INFO, unitInfo: UNIT_INFO, tours: TOURS, exercises: EXERCISES, units: DATA.units, matcher,
+  });
+  const ids = new Set(GLOSSARY.map((g) => g.id));
+  for (const g of GLOSSARY) {
+    const at = `glossary ${g.id}`;
+    for (const t of [g.term, g.definition, ...(g.aka || [])]) {
+      clean(t, at);
+      // glossary text holds no placeholders, so it reads the same in every scenario
+      for (const sc of SCENARIOS) {
+        const r = renderLive(t, DATA, sc);
+        assert.equal(r.hidden, 0, `${at} [${sc}]`);
+        assert.equal(r.text.replace(/\s+/g, ' ').trim(), t.replace(/\s+/g, ' ').trim(), `${at} [${sc}]: the scenario changed the text`);
+      }
+    }
+    assert.match(letterOf(g), /^[A-Z]$/, at);
+    for (const see of g.see || []) assert.ok(ids.has(see), `${at}: see also ${see}`);
+    // the definition with its cross-links is still the definition
+    const segs = matcher.segment(g.definition, new Set([g.id]));
+    assert.equal(segs.map((x) => x.text).join(''), g.definition, at);
+    // where it shows up: labels the list is built from
+    const w = index.get(g.id);
+    for (const u of w.units) clean(String(DATA.units.find((x) => x.id === u)?.label ?? u), `${at}: unit ${u}`);
+    for (const t of w.tours) clean(TOURS.find((x) => x.id === t.tour).stops[t.stop].title, `${at}: tour stop`);
+    for (const e of w.exercises) clean(EXERCISES.find((x) => x.id === e).title, `${at}: exercise`);
+    for (const k of w.kinds) clean(String(KIND_INFO[k]?.title ?? k), `${at}: kind ${k}`);
+  }
+  // search results are entries of the glossary, whatever is typed
+  for (const q of ['e', 'é', 'batch', 'heat duty', 'zzz', '%', '<b>', '{{x}}', 'null', 'undefined']) {
+    for (const g of searchGlossary(GLOSSARY, q)) assert.ok(ids.has(g.id));
+  }
+  // The fourth surface, the Learn card of a unit, is covered for every unit in every
+  // scenario by 'unit notes render cleanly for every unit in every scenario' above.
 });
 
 // ----------------------------------------------------------- exercises

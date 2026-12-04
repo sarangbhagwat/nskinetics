@@ -52,7 +52,7 @@ export function mountExplore(el, ctx, ui) {
         h('li', {}, h('strong', { text: 'Equipment' }), ' sits on its process area\'s pad, in process order: grain handling, cooking, fermentation, distillation, drying, utilities.'),
         h('li', {}, h('strong', { text: 'Pipes' }), ' are the simulated streams. Turn on flow animation to see which way they run.'),
         h('li', {}, h('strong', { text: 'Colour by' }), ' paints temperature, flow, composition or cost onto the plant.'),
-        h('li', {}, h('strong', { text: 'Click' }), ' anything to read its balances, sizes and costs in the inspector on the right.')),
+        h('li', {}, h('strong', { text: 'Click' }), ' anything to read its balances, sizes and costs in the inspector.')),
       h('p', { class: 'tw-muted', text: 'Drag to orbit, scroll to zoom, right-drag to pan. Press H for the home view.' })));
   }
 

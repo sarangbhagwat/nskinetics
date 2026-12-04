@@ -166,7 +166,8 @@ export function mountExercises(el, rt) {
     const status = h('span', { class: 'lrn-key__status', role: 'status' });
     const manual = h('textarea', { class: 'lrn-key__manual', readonly: true, hidden: true, rows: '6', 'aria-label': 'Answer key text. Select all and copy.' });
     const copy = async (text, what) => {
-      const ok = await copyText(text);
+      // manual: false, because the key has its own text box to copy from, in place
+      const ok = await copyText(text, { manual: false });
       if (ok) { status.textContent = `${what} copied.`; manual.hidden = true; } else {
         status.textContent = 'Copying is blocked here. Select the text below and copy it.';
         manual.hidden = false; manual.value = text; manual.focus(); manual.select();
@@ -268,6 +269,7 @@ export function mountExercises(el, rt) {
   }
 
   function showWhere() {
+    if (!rt.has3D()) return;
     const c = current;
     const refs = c.view.refs.filter((r) => rt.refExists(r));
     const first = c.ex.focus && rt.unit(c.ex.focus) ? { type: 'unit', id: c.ex.focus } : refs[0];
@@ -353,7 +355,7 @@ export function mountExercises(el, rt) {
           return h('tr', null,
             h('th', { scope: 'row' }, ok
               ? h('button', {
-                type: 'button', class: 'lrn-data__ref', title: `Show ${rt.refTitle(row.ref)} in the 3D view`,
+                type: 'button', class: 'lrn-data__ref', title: rt.showTitle(rt.refTitle(row.ref)),
                 onclick: () => rt.show(row.ref),
               }, icon('locate'), h('span', { text: row.label }))
               : h('span', { text: row.label })),
@@ -367,7 +369,7 @@ export function mountExercises(el, rt) {
     }
     if (view.refs.some((r) => rt.refExists(r))) {
       frag.push(h('div', { class: 'lrn-actions' },
-        button({ icon: 'locate', label: 'Show me where', small: true, class: 'lrn-where', title: 'Highlight the equipment and streams of this exercise in the 3D view' }, showWhere)));
+        rt.needs3D(button({ icon: 'locate', label: 'Show me where', small: true, class: 'lrn-where', title: 'Highlight the equipment and streams of this exercise in the 3D view' }, showWhere))));
     }
 
     // ---- answer

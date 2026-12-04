@@ -74,6 +74,11 @@ export function initTours(rt) {
 
   function attachBar() {
     if (bar.isConnected) return;
+    // The tour bar mounts itself on <body> and floats over the 3D viewport; it
+    // asks the shell for nothing but `ui:layout` (see placeBar).
+    // OPTIONAL HOOK, not part of the shell contract (README) today: a shell
+    // that wants the bar inside its own layout may set `ctx.ui.tourBarSlot`
+    // to an element; the bar is then put there and no longer places itself.
     const slot = rt.ctx.ui?.tourBarSlot;
     if (slot && slot.nodeType === 1) { bar.classList.add('lrn-tourbar--slotted'); slot.append(bar); } else document.body.append(bar);
     document.body.append(live);
@@ -352,6 +357,7 @@ export function mountTours(el, rt) {
           button({ icon: 'chevronLeft', label: 'All tours', small: true, kind: 'ghost' }, () => ctl.exit()),
           h('span', { class: 'lrn-auto__wrap' }, autoNote, autoBtn)),
         h('div', { class: 'lrn-eyebrow' }, icon('route'), h('span', { text: tour.title })),
+        rt.has3D() ? null : h('p', { class: 'lrn-muted lrn-player__no3d', text: 'The 3D view is not available here, so this tour runs as a narrated walkthrough: the text, the numbers and the questions are all here.' }),
         dots,
         autoBar,
         h('div', { class: 'lrn-stop' }, heading, chips, notice, body, question),
@@ -428,12 +434,12 @@ export function mountTours(el, rt) {
       els.chips.append(h('span', { class: 'lrn-meta__item', title: rt.scenarioLabel(v.scenario) }, icon('swap'), `Scenario ${rt.scenarioShort(v.scenario)}`));
     }
     if (stop.focus && rt.refExists(stop.focus)) {
-      els.chips.append(h('button', {
+      els.chips.append(rt.needs3D(h('button', {
         type: 'button', class: 'lrn-meta__item lrn-meta__btn', title: 'Show it in the 3D view again',
-        onclick: () => { ctl.pauseAuto(); if (!session.lookAgain()) rt.show(stop.focus); },
-      }, icon('locate'), rt.refTitle(stop.focus)));
+        onclick: () => { if (!rt.has3D()) return; ctl.pauseAuto(); if (!session.lookAgain()) rt.show(stop.focus); },
+      }, icon('locate'), rt.refTitle(stop.focus))));
     }
-    if (v.overlay && v.overlay !== 'none') {
+    if (v.overlay && v.overlay !== 'none' && rt.has3D()) {
       els.chips.append(h('span', { class: 'lrn-meta__item' }, icon('eye'), `Overlay: ${v.overlay.replace(/_/g, ' ')}`));
     }
 

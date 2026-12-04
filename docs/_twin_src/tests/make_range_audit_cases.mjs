@@ -155,26 +155,41 @@ export function auditCases(plantData = data) {
       description: `${id.startsWith('threshold') ? `Spike threshold at the minimum the kinetics accepts (${T} g/L)` : 'Hard combination from the simulation-fidelity review'}: ${JSON.stringify(patch)} in scenario ${scenario}.` });
   }
   list.push(...presetCases(plantData));
-  return list.map((c) => {
-    const scenario = plantData.scenarios[c.scenario];
-    const { inputs } = resolveInputs(scenario, applyPatch(scenario, {}, c.patch));
-    const parameters = {};
-    for (const [k, v] of Object.entries(inputs.parameters)) if (k in DEFAULT_PARAMETERS && v !== DEFAULT_PARAMETERS[k]) parameters[k] = v;
-    const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
-    return { ...c,
-      parameters,
-      initial: pick(inputs.initial, ['s_glu', 'x', 's_EtOH', 's_IBO', 's_acetate', 'X_a', 'X_AcDH']),
-      feeding: pick(inputs.feeding, ['target_conc', 'threshold_conc', 'spike_conc', 'max_n_spikes', 'tau_max']),
-      aeration: { stage_1_max_time: inputs.aeration.stage_1_max_time ?? null, stage_1_max_x: inputs.aeration.stage_1_max_x ?? null },
-      options: { n_points: 1000, tau_update_policy: inputs.options.tau_update_policy ?? ['min', '[s_glu]'], n_decimals: inputs.options.n_decimals ?? 0 } };
-  });
+  return list.map((c) => ({ ...c, ...fermentorInputs(plantData.scenarios[c.scenario], c.patch) }));
+}
+
+/** The inputs of the fermentor for a scenario with a patch applied, as the audit lists them
+ *  (parameters: only those that differ from the model's). */
+function fermentorInputs(scenario, patch = {}) {
+  const { inputs } = resolveInputs(scenario, applyPatch(scenario, {}, patch));
+  const parameters = {};
+  for (const [k, v] of Object.entries(inputs.parameters)) if (k in DEFAULT_PARAMETERS && v !== DEFAULT_PARAMETERS[k]) parameters[k] = v;
+  const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
+  return {
+    parameters,
+    initial: pick(inputs.initial, ['s_glu', 'x', 's_EtOH', 's_IBO', 's_acetate', 'X_a', 'X_AcDH']),
+    feeding: pick(inputs.feeding, ['target_conc', 'threshold_conc', 'spike_conc', 'max_n_spikes', 'tau_max']),
+    aeration: { stage_1_max_time: inputs.aeration.stage_1_max_time ?? null, stage_1_max_x: inputs.aeration.stage_1_max_x ?? null },
+    options: { n_points: 1000, tau_update_policy: inputs.options.tau_update_policy ?? ['min', '[s_glu]'], n_decimals: inputs.options.n_decimals ?? 0 },
+  };
+}
+
+/** The own batch of every scenario the cases refer to: the audit file stores each case as its
+ *  differences from it. */
+export function scenarioBases(cases, plantData = data) {
+  const out = {};
+  for (const id of new Set(cases.map((c) => c.scenario))) {
+    const { options, ...base } = fermentorInputs(plantData.scenarios[id]);
+    out[id] = base;
+  }
+  return out;
 }
 
 if (process.argv[1] === here('./make_range_audit_cases.mjs')) {
   const cases = auditCases();
   const out = process.argv[2];
   if (!out) { console.error('usage: node make_range_audit_cases.mjs OUT.json'); process.exit(2); }
-  fs.writeFileSync(out, JSON.stringify(cases));
+  fs.writeFileSync(out, JSON.stringify({ scenarios: scenarioBases(cases), cases }));
   const groups = {};
   for (const c of cases) groups[c.group] = (groups[c.group] ?? 0) + 1;
   console.error(`wrote ${out}: ${cases.length} cases ${JSON.stringify(groups)}`);
