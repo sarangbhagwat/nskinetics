@@ -397,6 +397,19 @@ export function plate(outline, thickness = 0.02) {
   return g;
 }
 
+/**
+ * Slice of a horizontal cylinder (axis along X, length L, centred on the
+ * origin) between the heights y0..y1 measured from its axis: the liquid in a
+ * horizontal drum, a weir plate.
+ */
+export function segmentSlab(r, y0, y1, L, n = 10) {
+  const pts = [];
+  const half = (y) => Math.sqrt(Math.max(1e-6, r * r - y * y));
+  for (let k = 0; k <= n; k++) { const y = y0 + (k / n) * (y1 - y0); pts.push([half(y), y]); }
+  for (let k = n; k >= 0; k--) { const y = y0 + (k / n) * (y1 - y0); pts.push([-half(y), y]); }
+  return prism(pts, L).rotateY(Math.PI / 2);
+}
+
 /** Outline of a circle with a chord segment removed (a tray deck with its downcomer). */
 export function chordDisc(r, chordX, n = 28) {
   // keep x <= chordX

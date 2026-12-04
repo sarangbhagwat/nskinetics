@@ -93,10 +93,26 @@ export const V406_DEFAULTS = Object.freeze({
   initial_x: 0.0035,
 });
 
+/** Values of `status`, with what they mean for a reader of the result. */
+export const STATUS = Object.freeze({
+  ok: 'The batch ran to tau_max and the tau rule found its row.',
+  stalled: 'The run is complete but the tau rule failed (the variable never moved, or no row matched): '
+    + 'the end of the run is reported as tau. Typical of washout or a dead culture.',
+  volume_ratio_exceeded: 'The working volume grew more than max_fed_batch_volume_ratio (20x in the plant): '
+    + 'FeedingStrategyError in the package. The trajectory is returned.',
+  mass_balance_error: 'A package validator failed at the end of the run (negative concentration, or a yield over '
+    + 'the theoretical maximum): MassBalanceError in the package. The trajectory is returned.',
+  max_steps: 'The integrator used options.max_steps before reaching tau_max; rows up to there are returned.',
+  integration_failed: 'The integrator could not continue (non-finite rates); rows up to there are returned.',
+  invalid_input: 'The inputs cannot be simulated (see message); nothing was integrated.',
+});
+
 // Beyond this working-volume growth the run is abandoned (the package has no
 // such stop: its volume guard acts after the run, see `status`).
 const HARD_VOLUME_RATIO = 1e6;
 const EVENT_NONE = 0, EVENT_SPIKE = 1, EVENT_X = 2;
+// Concentrations below this (g/L; 1000x under the absolute tolerance) are reported as 0.
+const ROUND_OFF = 1e-13;
 
 // Global quantities of the RoadRunner model that are not rate-law constants
 // (events, bookkeeping, rate-rule states): accepted in `parameters` silently.
@@ -105,6 +121,8 @@ const NON_CONSTANT_KEYS = new Set([
   'stage_1_max_time', 'stage_1_max_x', 'is_aerobic', 'n_glu_spikes', 'curr_n_glu_spikes',
   'tot_vol_glu_feed_added', 'last_vol_glu_feed_added', 'curr_tot_vol_glu_feed_added',
   'X_a', 'X_AcDH', 'env', 'curr_env',
+  // declared by the Antimony for the events; the second one is used by nothing
+  'glucose_feed_spikeDelay', 'glucose_feed_spike_dissolveDelay',
 ]);
 
 // ------------------------------------------------------------ small helpers
@@ -245,12 +263,12 @@ export function normalizeInputs({ parameters, initial, feeding, aeration, option
   }
   // Model variables that are not constants of the rate laws: the feeding and
   // aeration settings are read above, the rest is state (given in `initial`).
-  // Event delays (FeedSpike's `<name>Delay` parameters) are 0 in the plant;
-  // a non-zero delay is not modelled here.
-  const isDelay = (k) => /Delay$/.test(k);
-  const delayed = ignored.filter((k) => isDelay(k) && raw[k] !== 0 && raw[k] != null);
-  if (delayed.length) warnings.push(`Event delays are not modelled (treated as 0): ${delayed.join(', ')}.`);
-  const unknown = ignored.filter((k) => !NON_CONSTANT_KEYS.has(k) && !isDelay(k));
+  // The delay of the spike events (FeedSpike(delay='glucose_feed_spikeDelay'))
+  // is 0 in the shipped model; a non-zero delay is not modelled here.
+  if (isNum(raw.glucose_feed_spikeDelay) && raw.glucose_feed_spikeDelay !== 0) {
+    warnings.push('The spike-event delay glucose_feed_spikeDelay is not modelled (treated as 0).');
+  }
+  const unknown = ignored.filter((k) => !NON_CONSTANT_KEYS.has(k));
   if (unknown.length) warnings.push(`Ignored unknown parameters: ${unknown.join(', ')}.`);
 
   return { parameters: p, initial: init, feeding: feed, aeration: aer, options: opt, warnings, error };
@@ -293,17 +311,56 @@ export function selectTauIndex(t, column, n, offset, tau, policy, nDecimals) {
 
 // -------------------------------------------------------------- simulation
 /**
- * Simulate one fed-batch fermentation the way V406 does.
+ * Simulate one fed-batch fermentation the way V406 does. Pure and
+ * synchronous; never throws: problems are reported through `status`.
+ *
+ * Every field is optional; the defaults are the plant's baseline (scenario A
+ * kinetics, V406_DEFAULTS).
  *
  * @param {object} input
- * @param {object} [input.parameters] model constants (Antimony ids); missing ones keep the shipped value
- * @param {object} [input.initial]    state at t = 0, g/L of water: s_glu, x, s_EtOH, ... X_a, X_AcDH, env
- * @param {object} [input.feeding]    target_conc, threshold_conc, spike_conc, max_n_spikes, tau_max, spike_retry
- * @param {object} [input.aeration]   stage_1_max_time, stage_1_max_x (null = never), ...
- * @param {object} [input.options]    n_points, tau_update_policy, n_decimals, tau, rtol, atol, max_steps, ...
+ * @param {object} [input.parameters]
+ *   Model constants by Antimony id (k_1h ... k_17ie, kLa, C_O2_sat,
+ *   anaerobic_growth_mult, D, S_f; see PARAMETERS). Missing ones keep the
+ *   shipped value. The feeding/aeration variables of the RoadRunner model
+ *   (threshold_conc_glu_spike, target_conc_glu_spike, conc_glu_feed_spike,
+ *   max_n_glu_spikes, stage_1_max_time, stage_1_max_x) are also read from
+ *   here when `feeding`/`aeration` do not give them.
+ * @param {object} [input.initial]
+ *   State at t = 0, g per litre of water: s_glu (default: the target), x
+ *   (default 0.0035), s_EtOH, s_IBO, s_acetate, s_pyr, s_acetald, s_AL,
+ *   s_DHI, s_KIV, s_isobutald (default 0); the biomass fractions X_a (0.1)
+ *   and X_AcDH (0.0075); env (1), the working volume at t = 0.
+ * @param {object} [input.feeding]
+ *   target_conc, threshold_conc, spike_conc (g/L), max_n_spikes, tau_max (h),
+ *   spike_retry (true: the plant's reduce-then-retry loop on the spike cap;
+ *   false: integrate once with max_n_spikes).
+ * @param {object} [input.aeration]
+ *   stage_1_max_time (h), stage_1_max_x (g/L): air is switched off at the
+ *   first of the two; null = no such limit. stop_when_cell_density_plateaus,
+ *   factor_for_cell_density_plateau (AerationSpec). kLa, C_O2_sat and
+ *   anaerobic_growth_mult are accepted here as well as in `parameters`.
+ * @param {object} [input.options]
+ *   n_points (output rows, linspace(0, tau_max, n_points); default 1000),
+ *   tau_update_policy (['min'|'max', variable] | ['equals', variable, value]
+ *   | null; default ['min', '[s_glu]']), n_decimals (0), tau (h, used when
+ *   the policy is null), max_fed_batch_volume_ratio (20), rtol (1e-6),
+ *   atol (1e-10), max_steps (200000), diagnostics (true: also return the
+ *   diagnostic series).
  * @returns {{t: number[], series: object, seriesMeta: object, events: object,
  *            results: object, status: string, ok: boolean, message: string,
  *            warnings: string[], stats: object, inputs: object}}
+ *   t, series, seriesMeta, events {spikes, aeration_end, tau, tau_max} and
+ *   results have the shape of scenarios[id].fermentation in plant_data.json
+ *   (see SERIES for all series). Extra: events.spike_times/spike_volumes (the
+ *   event instants, between output rows), events.aeration_switch (instant the
+ *   air went off, null if never), events.tau_index; results.tau_index,
+ *   tau_update_success, aeration_end, cumulative_O2, cap_accepted,
+ *   feed_volume_added, glucose_fed, carbon_recovery; `status` (see STATUS),
+ *   `message` (plain language, empty when ok), `warnings`, `stats`
+ *   (integrator counters, kinetic_runs) and `inputs` (the complete resolved
+ *   inputs, which can be passed back in). A run that is abandoned (max_steps,
+ *   integration_failed, runaway volume) returns the rows computed so far and
+ *   empty results.
  */
 export function simulateBatch(input = {}) {
   let cfg;
@@ -326,7 +383,7 @@ function emptyResult(cfg, status, message) {
     events: { spikes: [], aeration_end: null, tau: null, tau_max: cfg?.feeding?.tau_max ?? null },
     results: {},
     status, ok: false, message, warnings: cfg?.warnings ?? [],
-    stats: { steps: 0, rejected: 0, rhs_evaluations: 0, kinetic_runs: 0 },
+    stats: { steps: 0, accepted: 0, rejected: 0, rhs_evaluations: 0, jacobians: 0, kinetic_runs: 0 },
     inputs: cfg?.parameters ? inputsEcho(cfg) : null,
   };
 }
@@ -602,6 +659,9 @@ function assemble(cfg, model, sim) {
   for (let i = 0; i < n; i++) {
     const o = i * N_STATE;
     for (let k = 0; k < N_STATE; k++) yRow[k] = rowsY[o + k];
+    // An empty pool (no flux in or out, e.g. the isobutanol branch of the wild
+    // type) picks up round-off of either sign in the linear algebra; report 0.
+    for (let k = 0; k < N_SPECIES; k++) if (Math.abs(yRow[k]) < ROUND_OFF) yRow[k] = 0;
     const env = rowEnv[i], tot = rowTot[i], time = gridTime(i);
     t[i] = time;
     model.setAerobic(rowAer[i]); model.setVolume(env);

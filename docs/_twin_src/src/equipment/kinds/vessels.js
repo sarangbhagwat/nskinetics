@@ -139,8 +139,7 @@ export function tank(b, d) {
       });
     });
     b.info.agitated = true;
-    void top;
-  } else {
+    } else {
     F.manway(b, [0, t.yTop - 0.04, 0], [0, 1, 0], clamp(t.r * 0.3, 0.15, 0.3));
   }
   vent(b, t.r * 0.55, (t.roofAt ? t.roofAt(t.r * 0.55) : t.yTop - t.r * 0.12), 0, clamp(rn * 0.6, 0.04, 0.08));
@@ -170,8 +169,7 @@ function bullet(b, V, svc) {
   b.internals((c) => {
     // liquefied gas fills the lower ~80 % of the shell
     const lv = r * 0.5;
-    const half = Math.sqrt(r * r - lv * lv) * 0.98;
-    c.box(0, yc - r * 0.97, 0, L * 0.99, r * 0.97 + lv, half * 2, svc.liquid === 'vapor' ? 'water' : svc.liquid, { layer: 'glass', alpha: 0.5 });
+    c.add(G.segmentSlab(r * 0.97, -r * 0.97, lv, L * 0.99).translate(0, yc, 0), svc.liquid, { layer: 'glass', alpha: 0.5 });
   });
   b.info.diameter = D; b.info.length = L; b.info.orientation = 'horizontal';
 }
@@ -322,7 +320,6 @@ export function hopper(b, d) {
   b.restPorts('in', (k) => ({ pos: [r * 0.5 * Math.sin(2 + k), yc + Hs + r * 0.12, r * 0.5 * Math.cos(2 + k)], dir: [0, 1, 0], r: 0.08 }));
   b.restPorts('out', (k) => shellSite(0, 0, r, yc + 0.5 + k * 0.4, EAST));
   b.info = { volume: V, diameter: D, height: yTop, weighing: weigh };
-  void yTop;
   b.internals((c) => {
     // stored solids: fill the cone and ~60 % of the straight side, heaped under the spout
     const hf = Hs * 0.6;

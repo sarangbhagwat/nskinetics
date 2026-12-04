@@ -679,11 +679,23 @@ def dumps(obj, depth=4, _level=0):
 
 
 def write_json(path, obj, depth=4):
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    """Write `obj` as strict JSON, atomically: the text goes to a temporary
+    file in the same directory that then replaces `path`, so a reader never
+    sees a partial file. Returns the size in bytes."""
+    path = os.path.abspath(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     text = dumps(obj, depth=depth) + '\n'
     json.loads(text)  # strictness self-check
-    with open(path, 'w', encoding='utf-8', newline='\n') as f:
-        f.write(text)
+    temporary = f'{path}.tmp-{os.getpid()}'
+    try:
+        with open(temporary, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
     return len(text.encode('utf-8'))
 
 #%% Worker: extraction from the live flowsheet
@@ -1011,7 +1023,77 @@ def extra_distillation(u, sk):
         extra['stages'] = {'x': clean(np.asarray(u._x_stages), 5),
                            'y': clean(np.asarray(u._y_stages), 5),
                            'T': clean(np.asarray(u._T_stages), 5)}
+        extra.update(mccabe_thiele(u))
     return extra
+
+
+#: Binary systems of ``thermo`` by key pair: {frozenset(keys): (system key,
+#: first-named species)}.
+THERMO_SYSTEMS = {
+    frozenset(('Ethanol', 'Water')): ('ethanol_water', 'Ethanol'),
+    frozenset(('Isobutanol', 'Water')): ('isobutanol_water', 'Isobutanol'),
+}
+
+
+def mccabe_thiele(u):
+    """Everything needed to redraw the McCabe-Thiele construction of a
+    ``BinaryDistillation`` exactly as BioSTEAM stepped it off
+    (``BinaryDistillation._run_McCabeThiele``).
+
+    All compositions are mole fractions of the LIGHT KEY on a keys-only
+    basis. The stage arrays themselves are ``extra.stages``: they start on
+    the diagonal at ``(x_bot, x_bot)``; from ``(x[i], y[i])`` the staircase
+    goes up to the equilibrium curve at ``(x[i], y[i+1])`` (bubble point at
+    ``x[i]``, temperature ``T[i]``) and then across to ``(x[i+1], y[i+1])``
+    on the stripping line while ``x <= x_m`` and on the rectifying line
+    above (the last step stops at ``x = y_top``).
+    """
+    args = getattr(u, '_McCabeThiele_args', None)
+    dr = u.design_results
+    if args is None or len(args) != 6 or 'Reflux' not in dr or not hasattr(u, '_x_m'):
+        return {}
+    P, k, y_top, x_bot, q_feed, zf = (float(i) for i in args)
+    q = float(u._q_line_args['q'])   # BioSTEAM nudges q = 1 to 0.9999
+    R, Rmin = float(dr['Reflux']), float(dr['Minimum reflux'])
+    m1 = R / (R + 1.0)
+    b1 = y_top - m1 * y_top
+    x_m, y_m = float(u._x_m), float(u._y_m)
+    m2 = (x_bot - y_m) / (x_bot - x_m)
+    b2 = y_m - m2 * x_m
+    x = [float(i) for i in u._x_stages]
+    LK, HK = u.LHK
+    system, first = THERMO_SYSTEMS.get(frozenset((LK, HK)), (None, None))
+    reason = None
+    if not isinstance(dr.get('Theoretical stages'), (int, float)):
+        reason = 'BioSTEAM could not step off the stages (more than 100)'
+    elif any(b <= a for a, b in zip(x, x[1:])):
+        reason = 'the steps do not advance monotonically'
+    elif max(x) >= 0.99998 and y_top < 0.9999:
+        reason = (f'reflux ratio {R:.3g}: the rectifying line is nearly flat, the '
+                  'switch to it at the feed stage lands beyond x = 1 and BioSTEAM '
+                  'clips it to 0.99999; the column is in effect a reboiled '
+                  'stripper, so only the steps below the last one are meaningful')
+    elif x[-1] > y_top + 1e-6:
+        reason = (f'the step that switches to the rectifying line lands at x = '
+                  f'{x[-1]:.3g}, beyond the distillate composition y_top = '
+                  f'{y_top:.3g}; the steps below the last one are meaningful')
+    construction = {
+        'light_key': LK, 'heavy_key': HK, 'P': P,
+        'zf': zf, 'q': q, 'q_feed': q_feed, 'y_top': y_top, 'x_bot': x_bot,
+        'Rmin': Rmin, 'R': R, 'k': k,
+        'rectifying_line': {'slope': m1, 'intercept': b1},
+        'stripping_line': {'slope': m2, 'intercept': b2},
+        'q_line': {'slope': q / (q - 1.0), 'intercept': -zf / (q - 1.0)},
+        'x_m': x_m, 'y_m': y_m,
+        'equilibrium': {
+            'system': system, 'curve': 'homogeneous' if system == 'isobutanol_water' else 'vle',
+            'x_is_first_species': (LK == first) if system else None,
+        },
+    }
+    out = {'mccabe_thiele': construction, 'mccabe_thiele_valid': reason is None}
+    if reason is not None:
+        out['mccabe_thiele_reason'] = reason
+    return out
 
 
 def extra_fermentor(u, sk):
@@ -1727,7 +1809,191 @@ def extract_tea(system_module, topo, streams, solution, full_solution, utility_p
     }
 
 
-def run_worker(scenario, part_path, n_sims=2, pin_tolerance=0.02):
+#: Multipliers of the baseline for the relative sensitivity ranges.
+SENSITIVITY_FACTORS = (0.5, 0.625, 0.75, 0.875, 1.0, 1.125, 1.25, 1.375, 1.5)
+#: Absolute sensitivity ranges (the baseline is inserted when it is missing).
+SENSITIVITY_IRR_HURDLE = (0.05, 0.075, 0.10, 0.125, 0.15, 0.175, 0.20, 0.25, 0.30)
+SENSITIVITY_OPERATING_DAYS = (270.0, 285.0, 300.0, 315.0, 330.0, 340.0, 350.0, 360.0, 365.0)
+SENSITIVITY_INCOME_TAX = (0.0, 0.05, 0.10, 0.15, 0.21, 0.25, 0.30, 0.35, 0.40)
+SENSITIVITY_RESPONSES = ('MPSP_ethanol', 'MPSP_isobutanol', 'IRR', 'NPV')
+
+
+def extract_sensitivity(sm, col):
+    """One-at-a-time TEA sensitivities on the CURRENT flowsheet state.
+
+    Every parameter is a price or a TEA setting, so nothing is simulated
+    again: the parameter is set, the TEA is re-solved
+    (``system.solve_TEA_at_IRR``: both MPSPs at the hurdle IRR, then the IRR
+    and the NPV at market prices) and the parameter is put back. After the
+    last one the baseline is solved again and must be reproduced.
+
+    Returns
+    -------
+    list of dict
+        ``parameter``, ``label``, ``units``, ``baseline``, ``baseline_index``,
+        ``values``, ``applied`` (how the value is set), ``applicable`` and
+        one list per response of ``SENSITIVITY_RESPONSES`` (``null`` where
+        the response is not a function of the parameter).
+    """
+    import biosteam as bst
+    tea, system, f = sm.corn_EtOH_IBO_sys_tea, sm.corn_EtOH_IBO_sys, sm.f
+    stream = f.stream
+    prices = bst.stream_utility_prices
+    utility_units = [u for u in system.units
+                     if u._inlet_utility_indices or u._outlet_utility_indices]
+    cost_units = list(system.cost_units)
+    installed = {u: dict(u.installed_costs) for u in cost_units}
+
+    def solve():
+        solution = sm.solve_TEA_at_IRR()
+        MPSPs = solution['purity_adjusted_MPSPs']
+        return {'MPSP_ethanol': float(MPSPs['ethanol']),
+                'MPSP_isobutanol': float(MPSPs['isobutanol']),
+                'IRR': float(solution['IRR']), 'NPV': float(tea.NPV)}
+
+    def reload_utility_costs():
+        for u in utility_units:
+            u._load_operation_costs()
+
+    def stream_price(*IDs):
+        streams = [getattr(stream, ID) for ID in IDs]
+        original = [s.price for s in streams]
+        def apply(value):
+            for s, p in zip(streams, original):
+                s.price = p * value / original[0]
+        def restore():
+            for s, p in zip(streams, original):
+                s.price = p
+        return original[0], apply, restore
+
+    def attribute(obj, name):
+        original = getattr(obj, name)
+        return (float(original), lambda value: setattr(obj, name, value),
+                lambda: setattr(obj, name, original))
+
+    def natural_gas():
+        original = {name: prices[name] for name in ('Natural gas', 'Fuel')}
+        def apply(value):
+            for name, p in original.items():
+                prices[name] = p * value / original['Natural gas']
+            reload_utility_costs()
+        def restore():
+            prices.update(original)
+            reload_utility_costs()
+        return float(original['Natural gas']), apply, restore
+
+    def installed_cost():
+        def apply(value):
+            for u, costs in installed.items():
+                for name, cost in costs.items():
+                    u.installed_costs[name] = cost * value
+        return 1.0, apply, lambda: apply(1.0)
+
+    hours = float(tea.operating_hours)
+    def operating_days():
+        def apply(value):
+            tea.operating_hours = 24.0 * value
+        def restore():
+            tea.operating_hours = hours
+        return hours / 24.0, apply, restore
+
+    relative = lambda baseline: [baseline * i for i in SENSITIVITY_FACTORS]
+    def absolute(values):
+        return lambda baseline: sorted({*values, baseline})
+
+    makes_isobutanol = not stream.isobutanol.isempty()
+    enzymes_equal = abs(stream.alpha_amylase.price - stream.gluco_amylase.price) < 1e-12
+    #: (parameter, label, units, (baseline, apply, restore), values, responses
+    #:  that are NOT functions of it, how it is applied, applicable)
+    specifications = [
+        ('corn_price', 'Corn price', '$/kg', stream_price('corn'), relative, (),
+         'price of the corn feed stream', True),
+        ('ethanol_price', 'Ethanol market price', '$/kg ethanol',
+         attribute(sm.V513, 'ethanol_price'), relative, ('MPSP_ethanol',),
+         'V513.ethanol_price; the ethanol stream is priced at this times its '
+         'ethanol mass fraction whenever it is not the product being solved', True),
+        ('isobutanol_price', 'Isobutanol market price', '$/kg isobutanol',
+         attribute(sm.V514, 'isobutanol_price'), relative, ('MPSP_isobutanol',),
+         'V514.isobutanol_price; the isobutanol stream is priced at this times '
+         'its isobutanol mass fraction whenever it is not the product being '
+         'solved', makes_isobutanol),
+        ('DDGS_price', 'DDGS price', '$/kg', stream_price('DDGS'), relative, (),
+         'price of the DDGS product stream', True),
+        ('corn_oil_price', 'Corn oil price', '$/kg', stream_price('crude_oil'), relative, (),
+         'price of the crude corn oil product stream', True),
+        ('natural_gas_price', 'Natural gas price', '$/kg', natural_gas(), relative, (),
+         "biosteam.stream_utility_prices['Natural gas'] and ['Fuel'] (boiler, "
+         'DDGS dryer and thermal oxidizer), then the stream-utility costs of '
+         'those units are reloaded', True),
+        ('steam_price', 'Purchased jet-cooker steam price', '$/kg',
+         stream_price('steam'), relative, (), 'price of the steam feed stream', True),
+        ('enzyme_price', 'Enzyme price (alpha-amylase and glucoamylase)',
+         '$/kg' if enzymes_equal else '$/kg alpha-amylase',
+         stream_price('alpha_amylase', 'gluco_amylase'), relative, (),
+         'prices of the alpha_amylase and gluco_amylase feed streams, scaled '
+         'together', True),
+        ('installed_cost_multiplier', 'Installed equipment cost multiplier', '-',
+         installed_cost(), relative, (),
+         'every entry of every unit\'s installed_costs is multiplied (FCI, '
+         'working capital, depreciation and the FCI-based fixed costs follow)', True),
+        ('IRR_hurdle', 'Hurdle rate (IRR at which the MPSP is solved)', '-',
+         attribute(tea, 'IRR'), absolute(SENSITIVITY_IRR_HURDLE), ('IRR',),
+         'tea.IRR: the MPSPs are solved at this IRR and the NPV is discounted '
+         'at it', True),
+        ('operating_days', 'Operating days per year', 'd/y', operating_days(),
+         absolute(SENSITIVITY_OPERATING_DAYS), (),
+         'tea.operating_hours = 24 x days (hourly flows and equipment '
+         'unchanged)', True),
+        ('income_tax', 'Income tax rate', '-', attribute(tea, 'income_tax'),
+         absolute(SENSITIVITY_INCOME_TAX), (), 'tea.income_tax', True),
+    ]
+    state = lambda: [float(i) for i in (tea.TCI, tea.AOC, tea.sales, tea.IRR,
+                                        tea.operating_hours, tea.income_tax)]
+    same = lambda a, b: (a == b or (math.isnan(a) and math.isnan(b))
+                         or abs(a - b) <= 1e-9 * max(abs(a), abs(b), 1e-12))
+    baseline, baseline_state = solve(), state()
+    records = []
+    for (parameter, label, units, (base, apply, restore), make_values,
+         not_functions, applied, applicable) in specifications:
+        values = [float(v) for v in make_values(float(base))]
+        record = {'parameter': parameter, 'label': label, 'units': units,
+                  'baseline': float(base), 'baseline_index': None,
+                  'values': values, 'applied': applied, 'applicable': bool(applicable)}
+        if base in values:
+            record['baseline_index'] = values.index(base)
+        responses = {name: [] for name in SENSITIVITY_RESPONSES}
+        for value in values:
+            if not applicable or (parameter == 'installed_cost_multiplier' and value <= 0):
+                point = {}
+            else:
+                try:
+                    apply(value)
+                    point = solve()
+                except Exception as e:
+                    col.warn(f'sensitivity {parameter} = {value:.6g} failed '
+                             f'({type(e).__name__}: {e})')
+                    point = {}
+                finally:
+                    restore()
+            for name in SENSITIVITY_RESPONSES:
+                responses[name].append(None if name in not_functions else point.get(name))
+        record.update(responses)
+        records.append(record)
+        for name in SENSITIVITY_RESPONSES:   # the baseline point is the baseline
+            i = record['baseline_index']
+            if applicable and i is not None and name not in not_functions:
+                if not same(float(responses[name][i]), baseline[name]):
+                    col.issue(f'sensitivity {parameter}: {name} at the baseline value '
+                              f'is {responses[name][i]}, baseline is {baseline[name]}')
+    final, final_state = solve(), state()
+    if not (all(same(final[k], baseline[k]) for k in baseline)
+            and all(same(a, b) for a, b in zip(final_state, baseline_state))):
+        col.issue(f'TEA not restored after the sensitivities: {baseline} -> {final}; '
+                  f'{baseline_state} -> {final_state}')
+    return records
+
+
+def run_worker(scenario, part_path, n_sims=2, pin_tolerance=0.02, sensitivity=True):
     """Simulate one scenario in THIS process and write its part file."""
     import warnings
     warnings.filterwarnings('ignore')
@@ -1799,6 +2065,18 @@ def run_worker(scenario, part_path, n_sims=2, pin_tolerance=0.02):
     mass_balance = extract_mass_balance(topo, streams, unit_residuals)
     fermentation = extract_fermentation(V406, col)
     label, description = SCENARIO_INFO.get(scenario, (scenario, ''))
+    tea_record = extract_tea(sm, topo, streams, solution, full_solution,
+                             utility_prices, col)
+    if sensitivity:   # last: it re-solves the TEA (and must leave it as it was)
+        t_sensitivity = time.time()
+        tea_record['sensitivity'] = extract_sensitivity(sm, col)
+        check = bundle['solve_TEA']()
+        for ID, value in solution['MPSPs'].items():
+            other = check['MPSPs'][ID]
+            if not (math.isnan(value) and math.isnan(other)) \
+                    and abs(other - value) > 1e-9 * abs(value):
+                col.issue(f'{ID} MPSP changed across the sensitivities: {value} -> {other}')
+        print(f'[{scenario}] sensitivities: {time.time() - t_sensitivity:.1f} s')
     record = {
         'id': scenario, 'label': label, 'description': description,
         'feeding': extract_feeding(sm, V406),
@@ -1807,8 +2085,7 @@ def run_worker(scenario, part_path, n_sims=2, pin_tolerance=0.02):
         'streams': streams,
         'units': units,
         'fermentation': fermentation,
-        'tea': extract_tea(sm, topo, streams, solution, full_solution,
-                           utility_prices, col),
+        'tea': tea_record,
         'mass_balance': mass_balance,
         'validation': {
             'ok': not col.issues, 'issues': list(col.issues) + pin_warnings,

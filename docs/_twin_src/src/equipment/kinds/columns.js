@@ -201,7 +201,7 @@ export function distillation_column(b, d) {
     F.liquid(c, 0, yT - v.depthBottom * 0.2, 0, r * 0.96, H * 0.06 + v.depthBottom * 0.2, 'water', 0.6);
     c.cyl(0, yT - v.depthBottom * 0.55, 0, r * 0.8, v.depthBottom * 0.36, 'water', { layer: 'glass', alpha: 0.6, rTop: r * 0.955 });
     // condensed overhead in the reflux drum (about half full)
-    c.box(xd0 + (Ld - 0.4) / 2, yDrum - rd * 0.96, 0, Ld - 0.4, rd * 0.96, rd * 1.9, 'organic', { layer: 'glass', alpha: 0.5 });
+    c.add(G.segmentSlab(rd * 0.96, -rd * 0.96, 0, Ld - 0.4).translate(xd0 + (Ld - 0.4) / 2, yDrum, 0), 'organic', { layer: 'glass', alpha: 0.5 });
     // reflux distributor at the top
     c.rod([r * 0.7, yRef, -r * 0.7], [0, yRef, 0], 0.06, 'pipe');
   });

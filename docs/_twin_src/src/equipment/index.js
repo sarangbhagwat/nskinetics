@@ -20,10 +20,18 @@ import { Builder, assemble, createEnv, bindRegistry } from './builder.js';
 import { guessKind } from './classify.js';
 import * as vessels from './kinds/vessels.js';
 import * as piping from './kinds/piping.js';
+import * as columns from './kinds/columns.js';
+import { fermentor } from './kinds/fermentor.js';
+import * as heat from './kinds/heat.js';
+import * as solids from './kinds/solids.js';
+import * as machines from './kinds/machines.js';
+import * as separation from './kinds/separation.js';
+import * as wastewater from './kinds/wastewater.js';
+import * as utilities from './kinds/utilities.js';
 
 const BUILDERS = {
-  ...vessels,
-  ...piping,
+  ...vessels, ...piping, ...columns, fermentor, ...heat, ...solids,
+  ...machines, ...separation, ...wastewater, ...utilities,
 };
 
 /** Every equipment kind, in the order of README section 3. */

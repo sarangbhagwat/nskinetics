@@ -48,10 +48,10 @@ const FERM_REF = readJSON('fermentation_reference.json');
 const LIMIT = 0.005;          // 0.5 % of the series' range (the contract)
 const TIGHT = 0.00025;        // regression guard, about 10x the measured error
 const RESULT_LIMIT = 0.005;   // 0.5 % on results
+const EMPTY = 1e-9;            // g/L: below this a pool is numerically empty
 const BUDGET_MS = 100;        // one V406 call, spike retries included
 
-const STATUSES = ['ok', 'stalled', 'volume_ratio_exceeded', 'mass_balance_error',
-  'max_steps', 'integration_failed', 'invalid_input'];
+const STATUSES = Object.keys(K.STATUS);
 const VAR_TO_KEY = Object.fromEntries(K.SERIES.filter((s) => s.var).map((s) => [s.var, s.key]));
 const CONCENTRATIONS = ['glucose', 'pyruvate', 'acetate', 'acetaldehyde', 'ethanol', 'cells',
   'acetolactate', 'dihydroxyisovalerate', 'ketoisovalerate', 'isobutyraldehyde', 'isobutanol'];
@@ -72,16 +72,18 @@ function rangeOf(values) {
  * Largest |js - ref| over the compared rows, as a fraction of the reference
  * series' range. A series that hardly moves has no meaningful range: the
  * scale then falls back to `floor` times its magnitude (the integrator's own
- * relative tolerance, or the rounding of the stored reference).
+ * relative tolerance, or the rounding of the stored reference), and never
+ * below EMPTY: both integrators run at an absolute tolerance of 1e-10, so a
+ * pool that stays under 1e-9 g/L is numerically empty (round-off around 0).
  */
 function worstDeviation(jsAt, refValues, rows, skip, floor) {
   const { range, big } = rangeOf(refValues);
-  const scale = Math.max(range, floor * big, 1e-12);
+  const scale = Math.max(range, floor * big, EMPTY);
   let worst = 0, at = -1;
   for (let i = 0; i < refValues.length; i++) {
     if (refValues[i] === null || skip(rows[i])) continue;
     const d = Math.abs(jsAt(rows[i]) - refValues[i]) / scale;
-    if (!(d <= worst)) { worst = d; at = i; }
+    if (at < 0 || !(d <= worst)) { worst = d; at = i; }
   }
   return { worst, at };
 }
@@ -209,9 +211,11 @@ for (const c of REF?.cases ?? []) {
       compared++;
       if (w > worst) { worst = w; where = `${name} at t = ${c.t[at]} h`; }
       assert.ok(w <= LIMIT, `${name}: ${(100 * w).toFixed(4)} % of range at t = ${c.t[at]} h (limit 0.5 %)`);
+      // regression guard; a nearly flat series is judged against 1e-4 of its magnitude
+      const guard = worstDeviation(jsAt, ref, c.rows, skip, 1e-4);
+      assert.ok(guard.worst <= TIGHT, `accuracy regression in ${name}: ${(100 * guard.worst).toFixed(5)} % at t = ${c.t[guard.at]} h`);
     }
     assert.ok(compared >= 24, 'too few series compared');
-    assert.ok(worst <= TIGHT, `accuracy regression: ${(100 * worst).toFixed(5)} % of range (${where})`);
 
     // ---- tau, spikes, aeration ---------------------------------------------
     assert.ok(Math.abs(out.results.tau - e.tau) <= dt * 1.000001, `tau ${out.results.tau} vs ${e.tau}`);
@@ -335,8 +339,7 @@ test('monotone quantities are monotone; nothing goes negative', { skip: !REF }, 
     nonDecreasing('n_spikes', s.n_spikes, 0);
     nonDecreasing('volume', s.volume, 0);
     nonDecreasing('feed volume', s.feed_volume_added, 0);
-    nonDecreasing('CO2 evolved', s.CO2_evolved, 1e-9);
-    nonDecreasing('O2 consumed', s.O2_consumed, 1e-9);
+    nonDecreasing('CO2 evolved', s.CO2_evolved, 1e-9);   // (qO2 is a redox balance and may be negative)
     nonDecreasing('glucose fed', s.glucose_fed, 0);
     nonDecreasing('aeration off', s.aerobic.map((v) => -v), 0);
     if (batch) {
@@ -351,7 +354,7 @@ test('monotone quantities are monotone; nothing goes negative', { skip: !REF }, 
     for (const v of s.aerobic) assert.ok(v === 0 || v === 1);
     // oxygen is only taken up while aeration is on, and never beyond the transfer limit
     for (let i = 0; i < n; i++) {
-      if (s.aerobic[i] === 0) assert.equal(s.qO2[i], 0);
+      if (s.aerobic[i] === 0) assert.ok(s.qO2[i] === 0, `${c.id}: qO2 = ${s.qO2[i]} without air`);
       assert.ok(s.OUR_demand[i] * s.f_O2[i] <= s.OTR_max[i] * (1 + 1e-9) || s.f_O2[i] === 1);
     }
   }
@@ -359,21 +362,25 @@ test('monotone quantities are monotone; nothing goes negative', { skip: !REF }, 
 
 test('stiffness: the fast pools relax in seconds, the batch takes days', { skip: !REF }, (t) => {
   // Spectral radius of the Jacobian (power iteration on a finite-difference
-  // Jacobian) at mid-fermentation states: the reason an implicit, L-stable
-  // integrator is used. An explicit Runge-Kutta method is stable only for
-  // h < ~3/|lambda|, i.e. it would need tEnd*|lambda|/3 steps.
+  // Jacobian) along the trajectory: the reason an implicit, L-stable
+  // integrator is used. An explicit Runge-Kutta step is stable only for
+  // h < ~3.3/|lambda| (Dormand-Prince), so such a method needs at least
+  // integral(|lambda| dt)/3.3 steps whatever the accuracy asked for.
   const lines = [];
   for (const id of ['A_fed_batch', 'B_batch', 'aerobic_O2_limited']) {
     const c = REF.cases.find((k) => k.id === id);
     const cfg = K.normalizeInputs(c.inputs);
-    const out = K.simulateBatch(c.inputs);
+    // one kinetic run: the accepted spike cap, no retry
+    const out = K.simulateBatch({ ...c.inputs, feeding: { ...c.inputs.feeding, max_n_spikes: c.expected.n_spikes_end, spike_retry: false } });
+    assert.equal(out.stats.kinetic_runs, 1);
     const model = K.createModel(cfg.parameters);
     const keys = ['glucose', 'pyruvate', 'acetate', 'acetaldehyde', 'ethanol', 'cells', 'acetolactate',
       'dihydroxyisovalerate', 'ketoisovalerate', 'isobutyraldehyde', 'isobutanol', 'active_fraction', 'acdh_fraction'];
     const nd = K.N_DYN;
-    let rhoMax = 0, tAt = 0;
+    let rhoMax = 0, tAt = 0, explicitSteps = 0;
+    const stride = 10;
     const y = new Float64Array(K.N_STATE), f0 = new Float64Array(K.N_STATE), f1 = new Float64Array(K.N_STATE);
-    for (let row = 20; row < out.t.length; row += 20) {
+    for (let row = stride; row < out.t.length; row += stride) {
       keys.forEach((k, i) => { y[i] = out.series[k][row]; });
       model.setAerobic(out.series.aerobic[row]); model.setVolume(out.series.volume[row]);
       model.rhs(y, f0);
@@ -393,21 +400,21 @@ test('stiffness: the fast pools relax in seconds, the batch takes days', { skip:
         v = w;
       }
       if (rho > rhoMax) { rhoMax = rho; tAt = out.t[row]; }
+      explicitSteps += rho * (out.t[row] - out.t[row - stride]) / 3.3;
     }
-    const tEnd = out.t[out.t.length - 1];
-    lines.push(`${id}: |lambda|max ${rhoMax.toExponential(2)} /h at ${tAt.toFixed(1)} h (time constant ${(3600 / rhoMax).toPrecision(2)} s), `
-      + `explicit steps needed ~${Math.round(tEnd * rhoMax / 3)}, RODAS4 used ${out.stats.steps}`);
+    lines.push(`${id}: |lambda|max ${rhoMax.toExponential(2)} /h at ${tAt.toFixed(1)} h (time constant ${(3600 / rhoMax).toPrecision(2)} s); `
+      + `an explicit RK pair needs >= ${Math.round(explicitSteps)} steps for stability, RODAS4 took ${out.stats.steps}`);
     assert.ok(rhoMax > 500, `${id}: expected a stiff system, spectral radius ${rhoMax}`);
-    assert.ok(out.stats.steps < tEnd * rhoMax / 3 / 3, 'the implicit method takes far fewer steps than stability would allow an explicit one');
+    assert.ok(out.stats.steps < explicitSteps / 3, 'the implicit method takes far fewer steps than stability would allow an explicit one');
   }
   for (const l of lines) t.diagnostic(l);
 });
 
-test('RODAS4: order of convergence and dense output on a stiff test problem', () => {
-  // y' = -1000 (y - cos t) - sin t, y(0) = 1 (Prothero-Robinson): y = cos t.
-  // The problem is stiff (lambda = -1000); fixed steps well above 1/|lambda|.
-  const rhs = (y, d) => { d[0] = -1000 * (y[0] - Math.cos(y[1])) - Math.sin(y[1]); d[1] = 1; };
-  const run = (nSteps) => {
+test('RODAS4: order 4, dense output, stiff accuracy, pivoting', () => {
+  // Prothero-Robinson: y' = lambda (y - cos t) - sin t, y(0) = 1, y = cos t
+  // (time carried as a second state: the stepper is for autonomous systems).
+  const run = (lambda, nSteps) => {
+    const rhs = (y, d) => { d[0] = lambda * (y[0] - Math.cos(y[1])) - Math.sin(y[1]); d[1] = 1; };
     const st = K.createRodas4(2, rhs);
     st.reset(0, Float64Array.of(1, 0), 0);
     const h = 1 / nSteps;
@@ -422,10 +429,14 @@ test('RODAS4: order of convergence and dense output on a stiff test problem', ()
     }
     return [Math.abs(st.y[0] - Math.cos(1)), denseErr];
   };
-  const [e1, d1] = run(20), [e2, d2] = run(40);
-  assert.ok(e1 < 1e-6 && e2 < e1, `errors ${e1}, ${e2}`);
-  assert.ok(Math.log2(e1 / e2) > 1.8, `order ${Math.log2(e1 / e2)}`);
-  assert.ok(d1 < 1e-4 && d2 < d1, `dense output errors ${d1}, ${d2}`);
+  // non-stiff: classical order 4 for the solution, 3 for the dense output
+  const [e1, d1] = run(-1, 10), [e2, d2] = run(-1, 20);
+  assert.ok(e1 < 1e-6, `error ${e1}`);
+  assert.ok(Math.log2(e1 / e2) > 3.6 && Math.log2(e1 / e2) < 4.6, `order ${Math.log2(e1 / e2)}`);
+  assert.ok(Math.log2(d1 / d2) > 2.6, `dense output order ${Math.log2(d1 / d2)}, errors ${d1}, ${d2}`);
+  // stiff (h*lambda = -50 and -25): stable and accurate with steps far above 1/|lambda|
+  const [s1, sd1] = run(-1000, 20), [s2] = run(-1000, 40);
+  assert.ok(s1 < 1e-6 && s2 < s1 && sd1 < 1e-4, `stiff errors ${s1}, ${s2}, dense ${sd1}`);
   // an adaptive, pivoting 3-state case against its analytic solution
   const A = [[-1001, 999, 0], [999, -1001, 0], [1, 1, -0.5]];           // eigenvalues -2, -2000, -0.5
   const lin = (y, d) => { for (let i = 0; i < 3; i++) d[i] = A[i][0] * y[0] + A[i][1] * y[1] + A[i][2] * y[2]; };
@@ -441,8 +452,8 @@ test('RODAS4: order of convergence and dense output on a stiff test problem', ()
   const exact0 = Math.exp(-2) + Math.exp(-2000), exact1 = Math.exp(-2) - Math.exp(-2000);
   assert.ok(Math.abs(st.t - 1) < 1e-12);
   assert.ok(Math.abs(st.y[0] - exact0) < 1e-7 && Math.abs(st.y[1] - exact1) < 1e-7, `${st.y[0]} vs ${exact0}`);
-  // y3' = y1 + y2 - y3/2 with y1 + y2 = 2 exp(-2t): y3 = (4/1.5) (exp(-t/2) - exp(-2t))
-  assert.ok(Math.abs(st.y[2] - (4 / 1.5) * (Math.exp(-0.5) - Math.exp(-2))) < 1e-7);
+  // y3' = y1 + y2 - y3/2 with y1 + y2 = 2 exp(-2t): y3 = (4/3) (exp(-t/2) - exp(-2t))
+  assert.ok(Math.abs(st.y[2] - (4 / 3) * (Math.exp(-0.5) - Math.exp(-2))) < 1e-7, `${st.y[2]}`);
   assert.ok(steps < 400, `${steps} steps`);
 });
 
@@ -636,7 +647,8 @@ test('robustness: odd inputs return a status and a message, never throw', () => 
     [{ initial: { s_EtOH: 150 } }, 'mass_balance_error'],                    // product in the charge
     // dilute spike feed: every spike multiplies the volume
     [{ initial: { x: 2 }, feeding: { target_conc: 300, threshold_conc: 250, spike_conc: 310, max_n_spikes: 3, spike_retry: false } }, 'volume_ratio_exceeded'],
-    [{ initial: { x: 2 }, feeding: { target_conc: 300, threshold_conc: 1, spike_conc: 300.001, max_n_spikes: 50, spike_retry: false } }, 'volume_ratio_exceeded'],
+    // 1000x per spike: abandoned in the run (the rows computed so far are returned)
+    [{ initial: { x: 2 }, feeding: { target_conc: 300, threshold_conc: 299, spike_conc: 300.001, max_n_spikes: 50, spike_retry: false } }, 'volume_ratio_exceeded'],
     [{ parameters: { k_1l: 1e6 } }, null],
     [{ parameters: { k_17: 1e6, k_13: 1e3, k_14: 1e3, k_15: 1e3, k_16: 1e3 } }, null],
     [{ parameters: { kLa: 0 } }, null],
@@ -678,7 +690,7 @@ test('robustness: odd inputs return a status and a message, never throw', () => 
   assert.ok(warned.warnings.some((w) => /nonsense/.test(w)));
   // model variables that are not constants are accepted silently (the data exporter lists them)
   const quiet = K.simulateBatch({ parameters: { threshold_conc_glu_spike: 217.125, target_conc_glu_spike: 221.25,
-    conc_glu_feed_spike: 600, glucose_feed_spikeDelay: 0, stage_1_max_x: 5 } });
+    conc_glu_feed_spike: 600, glucose_feed_spikeDelay: 0, glucose_feed_spike_dissolveDelay: 0.001, stage_1_max_x: 5 } });
   assert.deepEqual(quiet.warnings, []);
 });
 
@@ -728,7 +740,9 @@ test('robustness: 400 random slider combinations', (t) => {
     assert.ok(STATUSES.includes(out.status));
     // within the suggested slider ranges the integrator itself never gives up
     assert.ok(!['integration_failed', 'max_steps', 'invalid_input'].includes(out.status), `${out.status}: ${out.message} ${JSON.stringify(input)}`);
-    assert.equal(out.t.length, 500);
+    // a run abandoned for runaway volume growth returns the rows it computed
+    if (out.status === 'volume_ratio_exceeded') assert.ok(out.t.length >= 1 && out.t.length <= 500);
+    else assert.equal(out.t.length, 500);
     for (const key of CONCENTRATIONS) for (const v of out.series[key]) assert.ok(v >= -1e-7, `${key} = ${v}: ${JSON.stringify(input)}`);
     if (!(parameters.D > 0)) for (const v of out.series.carbon_recovery) assert.ok(Math.abs(v - 1) < 0.01, `carbon recovery ${v}`);
   }
@@ -764,6 +778,32 @@ test('metadata: every model constant is described; ranges contain the defaults',
   }
 });
 
+test('metadata: roles, reactions, modules and effectors are those of parameter_categories.py', { skip: !REF?.categories }, () => {
+  const pc = REF.categories;
+  for (const role of pc.roles) assert.ok(role in K.ROLES, `role ${role}`);
+  for (const m of pc.modules) assert.ok(m in K.MODULES, `module ${m}`);
+  for (const [rx, m] of Object.entries(pc.reaction_modules)) {
+    assert.ok(K.MODULES[m].reactions.includes(rx), `${rx} in ${m}`);
+    assert.equal(K.REACTIONS.find((r) => r.id === rx).module, m);
+  }
+  const initial = Object.fromEntries(K.OPERATING_VARIABLES.map((v) => [v.id, v]));
+  for (const [id, info] of Object.entries(pc.kinetic)) {
+    const p = info.role === 'initial_state' ? initial[id] : K.PARAMETER_BY_ID[id];
+    assert.ok(p, `${id} is not described`);
+    assert.equal(p.role, info.role, `${id}: role`);
+    assert.deepEqual([...p.modules].sort(), [...info.modules].sort(), `${id}: modules`);
+    if (info.role === 'initial_state') continue;
+    assert.deepEqual([...p.reactions].sort(), [...info.reactions].sort(), `${id}: reactions`);
+    assert.equal(p.effector ?? null, info.effector ?? null, `${id}: effector`);
+  }
+  // everything else the port calls a parameter is an operation parameter of the package (or S_f)
+  for (const p of K.PARAMETERS) {
+    if (p.id in pc.kinetic) continue;
+    assert.equal(p.role, 'operation', p.id);
+    assert.ok(pc.operation.includes(p.id) || p.id === 'S_f', `${p.id} is unknown to parameter_categories.py`);
+  }
+});
+
 test('metadata: species, reactions and series are complete and consistent', () => {
   assert.deepEqual(K.SPECIES.slice(0, 13).map((s) => s.id).sort(), K.STATE_IDS.slice(0, 13).slice().sort());
   for (const s of K.SPECIES) assert.ok(s.key in K.SERIES_BY_KEY, `species ${s.id} has no series ${s.key}`);
@@ -782,7 +822,7 @@ test('metadata: species, reactions and series are complete and consistent', () =
   }
   // every kinetic constant that is not inert belongs to a reaction
   for (const p of K.PARAMETERS) {
-    if (p.role === 'operation' || p.role === 'inert') continue;
+    if (p.role === 'operation' || p.inert) continue;
     assert.ok(used.has(p.id), `${p.id} belongs to no reaction`);
   }
   const keys = K.SERIES.map((s) => s.key);

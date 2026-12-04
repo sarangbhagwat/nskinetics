@@ -21,10 +21,15 @@
 //   import { simulateBatch, inputsFromScenario } from './kinetics/index.js';
 //   const run = simulateBatch(inputsFromScenario(plantData.scenarios.A));
 //   run.t, run.series.ethanol, run.events.tau, run.results.ethanol_titer
-//   run.status   // 'ok' | 'stalled' | 'volume_ratio_exceeded' | 'mass_balance_error'
-//                // | 'max_steps' | 'integration_failed' | 'invalid_input'
+//   run.status   // a key of STATUS: 'ok' | 'stalled' | 'volume_ratio_exceeded' |
+//                // 'mass_balance_error' | 'max_steps' | 'integration_failed' | 'invalid_input'
+//   run.message  // plain-language explanation when status is not 'ok'
+//
+// The inputs of simulateBatch are documented on the function (batch.js);
+// PARAMETERS, OPERATING_VARIABLES, SPECIES, REACTIONS and SERIES describe
+// them and the outputs for a UI.
 
-export { simulateBatch, normalizeInputs, selectTauIndex, V406_DEFAULTS } from './batch.js';
+export { simulateBatch, normalizeInputs, selectTauIndex, V406_DEFAULTS, STATUS } from './batch.js';
 export {
   createModel, resolveParameters, DEFAULT_PARAMETERS, DEFAULT_INITIAL_FRACTIONS, CARBON_FRACTION,
   SATURATION_CONSTANTS, SPECIES_IDS, STATE_IDS, RATE_IDS, S as STATE_INDEX, R_ID as RATE_INDEX, N_SPECIES, N_DYN, N_STATE,

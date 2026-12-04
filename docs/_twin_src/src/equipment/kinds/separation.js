@@ -7,19 +7,10 @@
 //
 // Separations without trays: molecular sieve (pressure-swing adsorption on
 // zeolite 3A) and decanter (gravity liquid-liquid settler).
+import * as THREE from 'three';
 import * as F from '../fittings.js';
 import * as G from '../primitives.js';
 import { clamp } from '../design.js';
-
-const TAU = Math.PI * 2;
-
-/** Slice of a horizontal cylinder (axis X, length L) between heights y0..y1 from its centre. */
-function segmentSlab(r, y0, y1, L, n = 10) {
-  const pts = [];
-  for (let k = 0; k <= n; k++) { const y = y0 + (k / n) * (y1 - y0); pts.push([Math.sqrt(Math.max(1e-6, r * r - y * y)), y]); }
-  for (let k = n; k >= 0; k--) { const y = y0 + (k / n) * (y1 - y0); pts.push([-Math.sqrt(Math.max(1e-6, r * r - y * y)), y]); }
-  return G.prism(pts, L).rotateY(Math.PI / 2);
-}
 
 // ----------------------------------------------------------- molecular sieve
 /**
@@ -151,8 +142,7 @@ export function decanter(b, d) {
   const yc = 1.25 + r;
   const x0 = -L / 2;
   F.pad(b, L + 2.4, D + 2.2, 0.2, 0.2, 0);
-  const v = b.vessel(x0, yc, 0, { axis: 'x', r, h: L, key: 'steel', gap: 2.2 });
-  void v;
+  b.vessel(x0, yc, 0, { axis: 'x', r, h: L, key: 'steel', gap: 2.2 });
   F.saddles(b, [x0 + L * 0.2, x0 + L * 0.8], yc, 0, r, { pier: 0.2 + 0.25 });
   const rp = clamp(r * 0.2, 0.05, 0.12);
   // feed nozzle on the west head
@@ -174,7 +164,7 @@ export function decanter(b, d) {
   b.cyl(xg, yc - r * 0.75, zb, 0.04, r * 1.5, 'dark', { seg: 6 });
   for (const y of [yc - r * 0.7, yc + r * 0.7]) b.rod([xg, y, Math.sqrt(Math.max(0, r * r - (y - yc) ** 2)) - 0.02], [xg, y, zb], 0.025, 'pipe', { seg: 5 });
   F.manway(b, [x0 + L * 0.3, yc + r - 0.03, 0], [0, 1, 0], Math.min(0.28, r * 0.6));
-  b.restPorts('in', (i) => ({ pos: [x0 + L * 0.12, yc + r - 0.02, (i ? 1 : -1) * 0], dir: [0, 1, 0], r: rp * 0.8 }));
+  b.restPorts('in', (i) => ({ pos: [x0 + L * (0.12 + 0.08 * i), yc + r - 0.02, 0], dir: [0, 1, 0], r: rp * 0.8 }));
   b.restPorts('out', (i) => ({ pos: [x0 + L * (0.7 - 0.1 * i), yc + r - 0.02, 0], dir: [0, 1, 0], r: rp * 0.8 }));
   b.info = { length: trueL, diameter: trueD, drawnScale: k, organic_w_isobutanol: d.extra.organic_w_Isobutanol, aqueous_w_isobutanol: d.extra.aqueous_w_Isobutanol };
   if (k > 1.001) b.notes.push(`Design drum is ${trueL.toFixed(2)} m x ${trueD.toFixed(2)} m; drawn ${k.toFixed(2)}x larger to stay visible.`);
@@ -184,17 +174,17 @@ export function decanter(b, d) {
     const ri = r * 0.97;
     const yi = -r * 0.2, ys = r * 0.55;                                            // interface, organic surface
     const xm = x0 + L * 0.78 / 2, Lm = L * 0.78;
-    c.add(segmentSlab(ri, -ri, yi, Lm).translate(xm, yc, 0), 'water', { layer: 'glass', alpha: 0.6 });
-    c.add(segmentSlab(ri, yi, ys, Lm).translate(xm, yc, 0), 'organic', { layer: 'glass', alpha: 0.6 });
+    c.add(G.segmentSlab(ri, -ri, yi, Lm).translate(xm, yc, 0), 'water', { layer: 'glass', alpha: 0.6 });
+    c.add(G.segmentSlab(ri, yi, ys, Lm).translate(xm, yc, 0), 'organic', { layer: 'glass', alpha: 0.6 });
     // organic compartment behind the weir
-    c.add(segmentSlab(ri, -ri, r * 0.05, L * 0.22 - 0.02).translate(xw + L * 0.11, yc, 0), 'organic', { layer: 'glass', alpha: 0.6 });
+    c.add(G.segmentSlab(ri, -ri, r * 0.05, L * 0.22 - 0.02).translate(xw + L * 0.11, yc, 0), 'organic', { layer: 'glass', alpha: 0.6 });
     // overflow weir
-    c.add(segmentSlab(ri, -ri, ys - 0.02, 0.03, 12).translate(xw, yc, 0), 'stainless');
+    c.add(G.segmentSlab(ri, -ri, ys - 0.02, 0.03, 12).translate(xw, yc, 0), 'stainless');
     // inlet diffuser (slotted pipe) and calming baffle
     c.rod([x0 - hd + 0.02, yc, 0], [x0 + L * 0.1, yc, 0], rp, 'steelDark');
-    c.add(segmentSlab(ri, -r * 0.55, r * 0.75, 0.025, 8).translate(x0 + L * 0.16, yc, 0), 'steelDark');
+    c.add(G.segmentSlab(ri, -r * 0.55, r * 0.75, 0.025, 8).translate(x0 + L * 0.16, yc, 0), 'steelDark');
     // dispersion band: the unsettled emulsion wedge that thins out towards the weir
-    c.add(segmentSlab(ri * 0.99, yi - r * 0.16, yi + r * 0.16, L * 0.14).translate(x0 + L * 0.24, yc, 0), 'broth', { layer: 'glass', alpha: 0.55 });
+    c.add(G.segmentSlab(ri * 0.99, yi - r * 0.16, yi + r * 0.16, L * 0.14).translate(x0 + L * 0.24, yc, 0), 'broth', { layer: 'glass', alpha: 0.55 });
     // plate-pack coalescer: inclined parallel plates
     const np = c.hi ? 9 : 5, xp = x0 + L * 0.42, Lp = L * 0.16;
     for (let i = 0; i < np; i++) {
@@ -205,7 +195,7 @@ export function decanter(b, d) {
     // droplets rising / settling ahead of the pack
     const drop = G.sphere(1, 6);
     const mats = [], cols = [];
-    const m = new G.THREE.Matrix4();
+    const m = new THREE.Matrix4();
     for (let i = 0; i < (c.hi ? 60 : 24); i++) {
       const u = (i * 0.618) % 1, w = (i * 0.377) % 1, q = (i * 0.859) % 1;
       const y = -r * 0.75 + w * r * 1.2, z = (q - 0.5) * r * 1.1, sz = 0.012 + 0.02 * ((i * 0.23) % 1) * k;
@@ -213,6 +203,5 @@ export function decanter(b, d) {
       cols.push(y > yi ? [0.55, 0.75, 1] : [1, 0.75, 0.3]);
     }
     c.instanced(drop, 0xffffff, mats, { colors: cols });
-    void TAU;
   });
 }

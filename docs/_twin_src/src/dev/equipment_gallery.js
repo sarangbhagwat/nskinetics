@@ -19,7 +19,7 @@
 // Automation: `window.__gallery` (see the bottom of this file).
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import plantData from './units_probe.fixture.json';
+import plantData from '../../data/plant_data.json';
 import {
   KINDS, buildEquipment, kindOf, tintEquipment, setGhost, setEquipmentTheme, disposeEquipment, bestUnitState,
 } from '../equipment/index.js';
@@ -90,7 +90,7 @@ function button(label, onClick) {
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
 renderer.shadowMap.enabled = params.shadows !== '0';
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 root.appendChild(renderer.domElement);
 renderer.domElement.style.cssText = 'display:block;width:100%;height:100%';
 
@@ -109,7 +109,7 @@ const ground = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000).rotateX(-Math.
 ground.receiveShadow = true;
 ground.position.y = -0.01;
 scene.add(ground);
-const grid = new THREE.GridHelper(400, 400, 0x888888, 0x888888);
+const grid = new THREE.GridHelper(600, 60, 0x888888, 0x888888);
 grid.material.transparent = true; grid.material.opacity = 0.18;
 grid.position.y = 0.002;
 scene.add(grid);
@@ -349,7 +349,7 @@ const api = {
     const rows = [];
     for (const [id, it] of items) {
       const ud = it.group.userData;
-      const box = new THREE.Box3().setFromObject(it.group.getObjectByName('content'));
+      const box = new THREE.Box3().setFromObject(it.group.getObjectByName('content'), true);   // precise: sectioned shells are rotated
       box.translate(it.group.position.clone().multiplyScalar(-1));
       const size = box.getSize(new THREE.Vector3());
       const finite = [box.min, box.max].every((v) => Number.isFinite(v.x + v.y + v.z));

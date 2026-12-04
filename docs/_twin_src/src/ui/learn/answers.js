@@ -148,9 +148,10 @@ function checkOne(x, expected, tol, opt) {
         const pct = f === 100 && opt.units === '%';
         const how = big ? `about ${factorText(f)} times too large` : `about ${factorText(f)} times too small`;
         const where = pct ? 'The answer is asked in %, not as a fraction' : `Check your units (${hint})`;
+        const asked = pct ? '' : ` The answer is asked in${units || ' the units shown'}.`;
         return {
           verdict: 'units', value: x, factor,
-          message: `Your number is ${how}. ${where}${sgn < 0 ? ', and the sign' : ''}. The answer is asked in${units || ' the units shown'}.`,
+          message: `Your number is ${how}. ${where}${sgn < 0 ? ', and the sign' : ''}.${asked}`,
         };
       }
     }

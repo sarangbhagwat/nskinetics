@@ -270,7 +270,7 @@ export function mathTokens(plain) {
       while (j < src.length && (letter.test(src[j]) || subChar.test(src[j]))) j++;
       // a chemical formula may contain digits between element symbols
       let word = src.slice(i, j);
-      const lettersOnly = word.replace(new RegExp(`[${SUB_DIGITS}]`, 'g'), '');
+      const lettersOnly = word.replace(new RegExp(subChar.source, 'g'), '');
       const prevText = out.length && out[out.length - 1].t === 'text' ? out[out.length - 1].text : '';
       const afterNumber = /\d\s$/.test(prevText);
       if (FORMULA_RE.test(word) || DIATOMIC.has(word)) {

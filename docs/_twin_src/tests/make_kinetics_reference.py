@@ -338,6 +338,21 @@ def model_constants(r):
     return out
 
 
+def parameter_categories():
+    """The package's own classification of the model constants
+    (``parameter_categories.py``), for checking the port's UI metadata."""
+    from nskinetics.models.s_cerevisiae_ferm_fb_inhib_mod_ibo import parameter_categories as pc
+    return dict(
+        roles=list(pc.ROLES), modules=list(pc.MODULES),
+        module_labels=dict(pc.MODULE_LABELS),
+        reaction_modules=dict(pc.REACTION_MODULES),
+        kinetic={k: dict(role=v.role, reactions=list(v.reactions),
+                         modules=list(v.modules), effector=v.effector)
+                 for k, v in pc.KINETIC_PARAMETERS.items()},
+        operation=sorted(pc.OPERATION_PARAMETERS),
+    )
+
+
 def _num(x, digits=10):
     """JSON-safe float: ``digits`` significant digits, None for non-finite."""
     x = float(x)
@@ -537,6 +552,7 @@ def main(argv=None):
                    'n_points-row output grid linspace(0, tau_max, n_points).'],
         ),
         defaults=defaults,
+        categories=parameter_categories(),
         cases=[],
     )
     for case in cases:

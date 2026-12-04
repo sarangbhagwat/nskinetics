@@ -18,7 +18,7 @@
 
 import { DEFAULT_PARAMETERS, DEFAULT_INITIAL_FRACTIONS, CARBON_FRACTION } from './model.js';
 
-/** Parameter roles (parameter_categories.ROLES) plus the two non-kinetic groups. */
+/** Parameter roles (parameter_categories.ROLES) plus 'operation' for the non-kinetic constants. */
 export const ROLES = Object.freeze({
   capacity: { label: 'Capacity (maximum rate)', description: 'Multiplies the whole rate term, like a Vmax: more enzyme, faster step.' },
   affinity: { label: 'Affinity (saturation constant)', description: 'Substrate concentration at which the term runs at half its capacity; lower means the enzyme saturates earlier.' },
@@ -28,7 +28,7 @@ export const ROLES = Object.freeze({
   lethality: { label: 'Lethality (steepness)', description: 'How fast the death of active biomass accelerates once a product passes its onset concentration.' },
   lethality_threshold: { label: 'Lethality (onset)', description: 'Product concentration above which it starts to kill active biomass.' },
   operation: { label: 'Operation', description: 'How the vessel is run, not a property of the yeast.' },
-  inert: { label: 'Inert', description: 'Declared by the model but not used by any rate law.' },
+  initial_state: { label: 'Initial physiological state', description: 'Make-up of the inoculum at t = 0 (the biomass fractions X_a and X_AcDH).' },
 });
 
 /** Pathway modules (parameter_categories.MODULES / MODULE_LABELS). */
@@ -54,7 +54,7 @@ const REACTION_MODULE = {
 // g substrate per g active biomass per hour.
 const U_CAP = 'g/g active cells/h', U_K = 'g/L', U_INH = 'L/g', U_NONE = '-';
 
-// [id, role, reactions, effector, units, label, meaning, range override]
+// [id, role, reactions, effector, units, label, meaning, range override, inert]
 // range: [min, max, 'lin' | 'log']; null = derived from the role (see below).
 const P = [
   // ---- glycolysis r1
@@ -174,11 +174,13 @@ const P = [
     'Isobutanol competing with isobutyraldehyde for Adh6.'],
   ['k_17ia', 'product_inhibition', ['r17'], 'acetate', U_INH, 'Acetate inhibition of Adh6', 'Exponential slow-down of isobutanol formation by acetate.'],
   ['k_17ie', 'product_inhibition', ['r17'], 'ethanol', U_INH, 'Ethanol inhibition of Adh6', 'Exponential slow-down of isobutanol formation by ethanol.'],
-  // ---- inert (kept so parameter sets that carry them resolve)
-  ['k_16r', 'inert', [], null, U_NONE, 'Aro10 reverse term (inert)', 'Left over from an earlier rate law of r16; used by no reaction.'],
-  ['K_16i', 'inert', [], null, U_NONE, 'Aro10 isobutanol term (inert)', 'Left over from an earlier rate law of r16; used by no reaction.'],
-  ['k_16ia', 'inert', [], null, U_INH, 'Acetate inhibition of Aro10 (inert)', 'Left over from an earlier rate law of r16; the live coefficient is k_17ia.'],
-  ['k_16ie', 'inert', [], null, U_INH, 'Ethanol inhibition of Aro10 (inert)', 'Left over from an earlier rate law of r16; the live coefficient is k_17ie.'],
+  // ---- inert: declared by the Antimony and classified under r16 by
+  // parameter_categories.py, but the r16 rate law (irreversible Michaelis-
+  // Menten) uses none of them. Kept so parameter sets that carry them resolve.
+  ['k_16r', 'product_self_inhibition', ['r16'], 'isobutanol', U_NONE, 'Aro10 reverse term (inert)', 'Declared by the model but used by no rate law: r16 is irreversible. Changing it has no effect.', [0, 0, 'lin'], true],
+  ['K_16i', 'product_self_inhibition', ['r16'], 'isobutanol', U_NONE, 'Aro10 isobutanol term (inert)', 'Declared by the model but used by no rate law. Changing it has no effect.', [0, 0, 'lin'], true],
+  ['k_16ia', 'product_inhibition', ['r16'], 'acetate', U_INH, 'Acetate inhibition of Aro10 (inert)', 'Declared by the model but used by no rate law (the live coefficient is k_17ia, on r17). Changing it has no effect.', [0, 0, 'lin'], true],
+  ['k_16ie', 'product_inhibition', ['r16'], 'ethanol', U_INH, 'Ethanol inhibition of Aro10 (inert)', 'Declared by the model but used by no rate law (the live coefficient is k_17ie, on r17). Changing it has no effect.', [0, 0, 'lin'], true],
   // ---- operation
   ['kLa', 'operation', ['r2', 'r5', 'r7', 'r8'], null, '1/h', 'Oxygen-transfer coefficient kLa',
     'How fast the vessel can dissolve oxygen. With the oxygen solubility it caps the respiratory oxygen uptake at kLa x C_O2_sat.', [10, 500, 'lin']],
@@ -208,12 +210,16 @@ function defaultRange(role, def) {
 /**
  * Every constant of the model, described for a UI:
  * {id, label, units, default, meaning, role, category (role label),
- *  modules, reactions, effector, min, max, scale, adjustable}
+ *  modules, reactions, effector, min, max, scale, inert, adjustable}
+ * role, reactions, modules and effector are those of KINETIC_PARAMETERS in
+ * parameter_categories.py (tests/kinetics.test.mjs checks them against it);
+ * the oxygen-transfer and dilution constants have role 'operation'.
  * `min`/`max`/`scale` are a suggested slider range around the default
- * (scale 'log' for constants spanning decades). `adjustable` is false for
- * inert constants.
+ * (scale 'log' for constants spanning decades). `inert` constants appear in
+ * no rate law; `adjustable` is false for them. `advanced` marks the two
+ * continuous-mode constants (D, S_f) that the fed-batch fermentor never uses.
  */
-export const PARAMETERS = Object.freeze(P.map(([id, role, reactions, effector, units, label, meaning, range]) => {
+export const PARAMETERS = Object.freeze(P.map(([id, role, reactions, effector, units, label, meaning, range, inert]) => {
   const def = DEFAULT_PARAMETERS[id];
   const [min, max, scale] = range ?? defaultRange(role, def);
   const modules = role === 'operation' ? ['operation']
@@ -221,7 +227,9 @@ export const PARAMETERS = Object.freeze(P.map(([id, role, reactions, effector, u
   return Object.freeze({
     id, label, units, default: def, meaning, role, category: ROLES[role].label,
     modules: Object.freeze(modules), reactions: Object.freeze([...reactions]), effector,
-    min, max, scale, adjustable: role !== 'inert',
+    min, max, scale, inert: !!inert, adjustable: !inert,
+    // continuous-mode constants: not a setting of the fed-batch fermentor (D = 0 there)
+    advanced: id === 'D' || id === 'S_f',
   });
 }));
 
@@ -252,9 +260,9 @@ export const OPERATING_VARIABLES = Object.freeze([
     meaning: 'Glucose in the initial charge, per litre of water (the plant conditions it to the target).' },
   { id: 'x', group: 'initial', label: 'Inoculum (initial cell density)', units: 'g/L', default: 0.0035, min: 0.0005, max: 5, scale: 'log',
     meaning: 'Dry yeast in the initial charge, per litre of water.' },
-  { id: 'X_a', group: 'initial', label: 'Initial active fraction', units: '-', default: DEFAULT_INITIAL_FRACTIONS.X_a, min: 0.01, max: 0.9, scale: 'lin',
+  { id: 'X_a', group: 'initial', role: 'initial_state', modules: ['physiological_state'], label: 'Initial active fraction', units: '-', default: DEFAULT_INITIAL_FRACTIONS.X_a, min: 0.01, max: 0.9, scale: 'lin',
     meaning: 'Fraction of the inoculum that is catalytically active biomass.' },
-  { id: 'X_AcDH', group: 'initial', label: 'Initial AcDH fraction', units: '-', default: DEFAULT_INITIAL_FRACTIONS.X_AcDH, min: 0, max: 0.1, scale: 'lin',
+  { id: 'X_AcDH', group: 'initial', role: 'initial_state', modules: ['physiological_state'], label: 'Initial AcDH fraction', units: '-', default: DEFAULT_INITIAL_FRACTIONS.X_AcDH, min: 0, max: 0.1, scale: 'lin',
     meaning: 'Fraction of the inoculum that is the acetaldehyde dehydrogenase compartment.' },
 ].map(Object.freeze));
 
@@ -352,7 +360,7 @@ export const REACTIONS = Object.freeze(RX.map(([id, name, enzyme, reactants, pro
     reactants: Object.freeze({ ...reactants }), products: Object.freeze({ ...products }),
     equation: `${side(reactants)} -> ${side(products)}`,
     description, rate_law: rateLaw, note: note ?? null,
-    parameters: Object.freeze(PARAMETERS.filter((p) => p.reactions.includes(id) && p.role !== 'operation').map((p) => p.id)),
+    parameters: Object.freeze(PARAMETERS.filter((p) => p.reactions.includes(id) && p.role !== 'operation' && !p.inert).map((p) => p.id)),
   });
 }));
 

@@ -7,12 +7,18 @@
 //
 // Adaptive stiff ODE stepper for the digital twin's kinetics port.
 //
-// Why a stiff solver: the fermentation model's intermediate pools (pyruvate,
-// acetaldehyde, the Ehrlich intermediates) turn over 1e3-1e6 times faster
-// than the batch evolves (Jacobian eigenvalues down to about -1e6 1/h against
-// a 60-120 h batch; measured in tests/kinetics.test.mjs, "stiffness"), which
-// is why the package integrates it with CVODE's BDF. An explicit Runge-Kutta
-// pair would need 1e5-1e7 steps per batch.
+// Why a stiff solver (measured on the 20 reference cases, see the "stiffness"
+// test of tests/kinetics.test.mjs): the intermediate pools (pyruvate,
+// acetaldehyde, the Ehrlich intermediates) relax in about 2 s while the batch
+// takes 60-120 h. The fastest Jacobian eigenvalue is -1e3 to -2.4e3 1/h in
+// ordinary runs and about -1e5 1/h while oxygen transfer limits respiration;
+// the ratio to the slowest decaying mode is 1e7-1e11. A step of an explicit
+// Runge-Kutta pair is bounded by about 3/|lambda|, i.e. 3e3-1.2e4 steps per
+// batch in ordinary runs and 2e5-3e5 under oxygen limitation, whatever the
+// accuracy asked for; the package integrates the model with CVODE's BDF.
+// This stepper needs 300-700 steps per batch at its default tolerance
+// (rtol 1e-6, atol 1e-10), is then within 0.003 % of each series' range of
+// CVODE at rtol 1e-9, and a 1000-point, 120 h batch takes 4-6 ms in node.
 //
 // Method: RODAS4, the L-stable, stiffly accurate 6-stage Rosenbrock method of
 // order 4 with an embedded order-3 solution and a 3rd-order continuous
