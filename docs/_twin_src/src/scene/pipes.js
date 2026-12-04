@@ -15,7 +15,11 @@
 //     on a paused frame); they fade out when a dash is smaller than a pixel;
 //   * visibility: a pipe never gets thinner than ~1.2 px on screen (the tube
 //     is inflated along its radial offsets in the vertex shader), so the
-//     piping still reads as lines from the plant overview.
+//     piping still reads as lines from the plant overview;
+//   * still mode (the animation cannot run: slow renderer, reduced motion):
+//     the dashes stand still and arrowheads along every run show the flow
+//     direction instead. They are a third mesh that is only drawn then, and
+//     grow with the pipe so that they never get smaller than a few pixels.
 //
 // Picking is analytic (ray against the pipe centrelines), which is cheaper
 // and more forgiving than ray casting thin tubes.
@@ -25,6 +29,8 @@ import { PIPE_SIDES, DASH_PERIOD } from './constants.js';
 const N = PIPE_SIDES;
 const MIN_PX_SOLID = 1.15, MIN_PX_IDLE = 0.7;      // least half-width of a pipe on screen, px
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3();
+// Arrowheads of the still mode, in pipe radii: half-width of the base and length; one about every ARROW_EVERY metres of a straight run.
+const ARROW_BASE = 2.3, ARROW_LEN = 5.4, ARROW_EVERY = 30;
 
 // ----------------------------------------------------------------- shader
 function patch(material, uniforms, minPx) {
@@ -192,6 +198,70 @@ function writeCone(w, p, dir, rBase, len) {
   w.flag = flag;
 }
 
+/**
+ * Arrowhead around the pipe axis, its middle at `p`, pointing along `dir`.
+ * Its vertices are offsets from `p` in pipe radii (w.radius), so the vertex
+ * shader that keeps a thin pipe visible scales the arrowhead with it.
+ */
+function writeArrow(w, p, dir) {
+  _a.set(dir[0], dir[1], dir[2]).normalize();
+  _b.set(0, 1, 0);
+  if (Math.abs(_a.y) > 0.9) _b.set(1, 0, 0);
+  _c.crossVectors(_a, _b).normalize();
+  _d.crossVectors(_a, _c).normalize();
+  const r = w.radius, half = ARROW_LEN / 2, slope = ARROW_BASE / ARROW_LEN;
+  const vert = (ox, oy, oz, nx, ny, nz) => w.vert(p[0] + ox * r, p[1] + oy * r, p[2] + oz * r, nx, ny, nz, ox, oy, oz, 0);
+  const base = w.v;
+  for (let k = 0; k < N; k++) {
+    const t = (k / N) * Math.PI * 2, cx = Math.cos(t), sx = Math.sin(t);
+    const ux = _c.x * cx + _d.x * sx, uy = _c.y * cx + _d.y * sx, uz = _c.z * cx + _d.z * sx;
+    const nx = ux + _a.x * slope, ny = uy + _a.y * slope, nz = uz + _a.z * slope, nl = Math.hypot(nx, ny, nz);
+    vert(ux * ARROW_BASE - _a.x * half, uy * ARROW_BASE - _a.y * half, uz * ARROW_BASE - _a.z * half, nx / nl, ny / nl, nz / nl);
+    vert(_a.x * half, _a.y * half, _a.z * half, nx / nl, ny / nl, nz / nl);
+  }
+  for (let k = 0; k < N; k++) {
+    const a = base + k * 2, b = base + ((k + 1) % N) * 2;
+    w.tri(a, b, a + 1);
+  }
+  const centre = vert(-_a.x * half, -_a.y * half, -_a.z * half, -_a.x, -_a.y, -_a.z);
+  const ring = w.v;
+  for (let k = 0; k < N; k++) {
+    const o = (base + k * 2) * 3;
+    w.vert(w.pos[o], w.pos[o + 1], w.pos[o + 2], -_a.x, -_a.y, -_a.z, w.off[o], w.off[o + 1], w.off[o + 2], 0);
+  }
+  for (let k = 0; k < N; k++) w.tri(centre, ring + ((k + 1) % N), ring + k);
+}
+
+/**
+ * Where the arrowheads of one pipe stand: [point, direction] pairs, about one
+ * every ARROW_EVERY metres of a straight run that has room for it, and at
+ * least one a pipe. `shift` (0..1) moves them along, so that the arrowheads
+ * of parallel pipes do not line up.
+ */
+function arrowPlaces(points, radius, shift) {
+  const need = Math.max(2.4, 2.2 * ARROW_LEN * radius);
+  const out = [];
+  let longest = -1, longestLen = 0;
+  for (let i = 0; i + 1 < points.length; i++) {
+    const a = points[i], b = points[i + 1];
+    const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], len = Math.hypot(d[0], d[1], d[2]);
+    if (len > longestLen) { longestLen = len; longest = i; }
+    if (len < need) continue;
+    const n = Math.max(1, Math.round(len / ARROW_EVERY));
+    // keep clear of the bends: the middle of the arrowhead stays `need / 2` away from both ends
+    const lo = need / 2, span = len - need;
+    for (let j = 0; j < n; j++) {
+      const f = (lo + (span * (j + (n === 1 ? 0.35 + 0.3 * shift : shift))) / n) / len;
+      out.push([[a[0] + d[0] * f, a[1] + d[1] * f, a[2] + d[2] * f], d]);
+    }
+  }
+  if (!out.length && longest >= 0 && longestLen > ARROW_LEN * radius) {
+    const a = points[longest], b = points[longest + 1];
+    out.push([[(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], [b[0] - a[0], b[1] - a[1], b[2] - a[2]]]);
+  }
+  return out;
+}
+
 function toGeometry(w, old) {
   const g = old ?? new THREE.BufferGeometry();
   // typed arrays are trimmed views: nothing is copied
@@ -231,9 +301,15 @@ export class PipeSystem {
     this.idle = new THREE.Mesh(new THREE.BufferGeometry(), this.matIdle);
     this.solid.castShadow = true; this.solid.receiveShadow = true;
     this.idle.renderOrder = 1;
+    // arrowheads of the still mode (see setStill): drawn only then
+    this.arrows = new THREE.Mesh(new THREE.BufferGeometry(), this.matSolid);
+    this.arrows.visible = false;
+    this.arrows.userData.noPick = true;
+    this.still = false;
+    this.arrowCount = 0;
     this.halo = { hover: new THREE.Mesh(new THREE.BufferGeometry(), this.matHalo.hover), select: new THREE.Mesh(new THREE.BufferGeometry(), this.matHalo.select) };
     for (const m of Object.values(this.halo)) { m.visible = false; m.renderOrder = 3; m.frustumCulled = false; }
-    this.group.add(this.solid, this.idle, this.halo.hover, this.halo.select);
+    this.group.add(this.solid, this.idle, this.arrows, this.halo.hover, this.halo.select);
     this.routes = new Map();
     this.styles = new Map();
     this.haloIds = { hover: null, select: null };
@@ -296,6 +372,44 @@ export class PipeSystem {
     }
     this.setHalo('hover', this.haloIds.hover);
     this.setHalo('select', this.haloIds.select);
+    this.arrowsStale = true;
+    if (this.still) this.buildArrows();
+  }
+
+  /**
+   * Still mode: the flow animation cannot run, so arrowheads along the pipes
+   * show the direction instead of moving dashes.
+   * @returns {boolean} whether anything changed
+   */
+  setStill(on) {
+    on = !!on;
+    if (on === this.still) return false;
+    this.still = on;
+    if (on && this.arrowsStale) this.buildArrows();
+    this.arrows.visible = on && this.arrowCount > 0;
+    return true;
+  }
+
+  /** Arrowheads on every pipe that shows flow dashes. */
+  buildArrows() {
+    this.arrowsStale = false;
+    const places = [];
+    for (const r of this.routes.values()) {
+      const st = this.styles.get(r.id);
+      if (!st || !st.flowing || st.veil || !(st.dash ?? true) || r.points.length < 2) continue;
+      for (const [p, dir] of arrowPlaces(r.points, st.radius, hashPhase(r.id) / DASH_PERIOD)) places.push([st, p, dir]);
+    }
+    const w = new Writer(places.length * CONE_VERTS, places.length * CONE_INDEX);
+    w.speed = 0; w.flag = 0;
+    for (const [st, p, dir] of places) {
+      w.r = st.color.r; w.g = st.color.g; w.b = st.color.b;
+      w.radius = st.radius;
+      writeArrow(w, p, dir);
+    }
+    this.arrowCount = places.length;
+    this.arrows.geometry.dispose();
+    this.arrows.geometry = toGeometry(w);
+    this.arrows.visible = this.still && places.length > 0;
   }
 
   /** Translucent sleeve around one pipe (hover / selection), or null. */
@@ -425,7 +539,7 @@ export class PipeSystem {
   }
 
   dispose() {
-    for (const m of [this.solid, this.idle, this.halo.hover, this.halo.select]) m.geometry.dispose();
+    for (const m of [this.solid, this.idle, this.arrows, this.halo.hover, this.halo.select]) m.geometry.dispose();
     for (const m of [this.matSolid, this.matIdle, this.matHalo.hover, this.matHalo.select]) m.dispose();
     this.group.removeFromParent();
   }

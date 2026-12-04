@@ -443,7 +443,9 @@ export function registerDistillationLab(ctx)
   `canDownload()` (same file) is false in a sandboxed viewer. If the scene
   cannot be created, `src/main.js` calls `ui.attachScene(null, {reason, webgl})`
   (`webgl` is true only when the scene reported that WebGL is missing; any
-  other failure is described as "could not start") and `ctx.scene` stays `null`: the shell shows a "3D view unavailable"
+  other failure is described as "could not start"; `ui.no3dWhy` is the short
+  cause, and `attachScene` emits `ui:scene {has3D}` so a workspace mounted
+  earlier can re-render) and `ctx.scene` stays `null`: the shell shows a "3D view unavailable"
   panel, `ui.has3D` is false and `ui.refuse3D()` explains it in a toast.
   Every workspace must keep working with `ctx.scene === null`. A product
   listed in `validation.trace_products` has no meaningful selling price:

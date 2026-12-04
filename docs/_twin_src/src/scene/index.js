@@ -57,6 +57,11 @@ const yieldNow = () => new Promise((resolve) => {
  */
 export async function createScene(container, ctx) {
   const { bus, state, setState, data } = ctx;
+  // Display tag of a unit: its label, or its id when another unit has the same label (two mixers are both
+  // labelled "MX6"). The same rule as the shell's unitTag, so labels, hover tags and the inspector agree.
+  const labelCount = new Map();
+  for (const u of data.units) labelCount.set(u.label, (labelCount.get(u.label) ?? 0) + 1);
+  const unitTag = (id) => { const u = data.unit(id); return !u ? id ?? '' : (labelCount.get(u.label) ?? 0) > 1 ? u.id : u.label ?? u.id; };
   const resolvedTheme = ctx.resolvedTheme ?? (() => 'light');
   const t0 = performance.now();
 
@@ -242,7 +247,7 @@ export async function createScene(container, ctx) {
     const entries = [...plant.entries.values()];
     labels.setOccluders(entries.map((e) => ({ id: e.id, box: e.box })));
     labels.set('unit', entries.map((e) => ({
-      id: e.id, text: e.unit.label ?? e.id, sub: e.unit.name ?? '', pos: e.anchor, box: e.box,
+      id: e.id, text: unitTag(e.id), sub: e.unit.name ?? '', pos: e.anchor, box: e.box,
       size: Math.max(e.geo.w, e.geo.d, e.geo.h * 0.7),
       rank: !e.active ? -1 : isLandmark(e) ? 1 : 0,
     })));
@@ -359,12 +364,12 @@ export async function createScene(container, ctx) {
     if (!target) return null;
     if (target.type === 'unit') {
       const u = data.unit(target.id);
-      return u ? { key: `u:${u.id}`, tag: u.label ?? u.id, name: u.name ?? '' } : null;
+      return u ? { key: `u:${u.id}`, tag: unitTag(u.id), name: u.name ?? '' } : null;
     }
     const s = data.stream(target.id);
     if (!s) return null;
-    const from = s.source ? data.unit(s.source)?.label ?? s.source : 'battery limit';
-    const to = s.sink ? data.unit(s.sink)?.label ?? s.sink : 'battery limit';
+    const from = s.source ? unitTag(s.source) : 'battery limit';
+    const to = s.sink ? unitTag(s.sink) : 'battery limit';
     return { key: `s:${s.id}`, tag: s.label || s.id, name: `${s.name && s.name !== s.label ? `${s.name} · ` : ''}${from} → ${to}` };
   }
 

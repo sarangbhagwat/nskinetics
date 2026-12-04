@@ -46,8 +46,21 @@ export function mountExplore(el, ctx, ui) {
     toggle.addEventListener('click', () => { introOpen = !introOpen; store.set('tw.explore.introClosed', !introOpen); renderIntro(); });
     intro.replaceChildren(toggle);
     if (!introOpen) return;
+    const feedText = cornFlow ? `It takes in ${num(cornFlow / 1e3, 'sig3')} t/h of ${lowerName(corn.name ?? 'corn')} (${num((cornFlow * hours) / 1e6, '0f')} kt per year)` : 'It takes in corn';
+    const makes = `makes ${prods.map((p) => lowerName(p.name ?? p.id)).join(', ')}`;
+    if (ui.has3D === false) {
+      // no 3D view: say what works instead of describing a view that is not there
+      intro.appendChild(h('div', { class: 'tw-intro__body' },
+        h('p', { text: `A corn dry-grind biorefinery. ${feedText} and ${makes}. The 3D view is not available here, so browse the plant from this list.` }),
+        h('ul', { class: 'tw-intro__list' },
+          h('li', {}, h('strong', { text: 'Areas and units' }), ' are listed below in process order: grain handling, cooking, fermentation, distillation, drying, utilities. Search by tag, name or stream.'),
+          h('li', {}, h('strong', { text: 'Click' }), ' a unit or an area to read its balances, sizes and costs in the inspector; from there, follow its streams.'),
+          h('li', {}, h('strong', { text: 'Tours' }), ' run as narrated walkthroughs: the text, the numbers and the questions are all there.'),
+          h('li', {}, h('strong', { text: 'Streams' }), ' and ', h('strong', { text: 'Economics' }), ' have the full tables and charts.'))));
+      return;
+    }
     intro.appendChild(h('div', { class: 'tw-intro__body' },
-      h('p', { text: `A corn dry-grind biorefinery laid out in 3D. ${cornFlow ? `It takes in ${num(cornFlow / 1e3, 'sig3')} t/h of ${lowerName(corn.name ?? 'corn')} (${num((cornFlow * hours) / 1e6, '0f')} kt per year)` : 'It takes in corn'} and makes ${prods.map((p) => lowerName(p.name ?? p.id)).join(', ')}.` }),
+      h('p', { text: `A corn dry-grind biorefinery laid out in 3D. ${feedText} and ${makes}.` }),
       h('ul', { class: 'tw-intro__list' },
         h('li', {}, h('strong', { text: 'Equipment' }), ' sits on its process area\'s pad, in process order: grain handling, cooking, fermentation, distillation, drying, utilities.'),
         h('li', {}, h('strong', { text: 'Pipes' }), ' are the simulated streams. Turn on flow animation to see which way they run.'),
@@ -55,6 +68,7 @@ export function mountExplore(el, ctx, ui) {
         h('li', {}, h('strong', { text: 'Click' }), ' anything to read its balances, sizes and costs in the inspector.')),
       h('p', { class: 'tw-muted', text: 'Drag to orbit, scroll to zoom, right-drag to pan. Press H for the home view.' })));
   }
+  bus.on('ui:scene', renderIntro); // the scene state is known only after attachScene
 
   // ---------------------------------------------------------------- filters
   const searchId = nextId('tw-q');
