@@ -59,14 +59,15 @@ What it contains
        distillation stops at the ethanol–water azeotrope and how the
        decanter splits the isobutanol–water heteroazeotrope.
    * - Exercises
-     - Solves numeric and multiple-choice problems with data read from the
-       twin. Answers are checked against the active scenario, with hints and
-       worked solutions.
+     - Solves 43 numeric and multiple-choice problems with data read from
+       the twin. Answers are checked against the active scenario, with hints
+       and worked solutions.
    * - Economics
      - Breaks down installed cost, operating cost and revenue, and tests the
        sensitivity of the minimum selling price to prices and TEA settings.
    * - Streams, Glossary
-     - The full stream table (copy as CSV) and definitions of the terms used.
+     - The full stream table (copy as CSV) and definitions of 123 terms
+       (searchable).
 
 All ten scenarios (:ref:`isobutanol-demonstration`) are included and can be
 compared side by side: the equipment resizes, the isobutanol purification
@@ -89,9 +90,13 @@ economics.
   instructor view in the Exercises workspace lists every answer and worked
   solution for the active scenario and copies them as a table.
 - **Demonstrate in class.** Each lab has guided experiments that ask for a
-  prediction before they show the result. The light theme and the expanded
-  panel are meant for projection.
+  prediction before they show the result, and a Present mode that fills the
+  screen with the charts at a size readable from the back of a room.
 - **Offline.** Download ``digital_twin.html`` and open it in a browser.
+- **Without 3D.** On a computer whose browser has WebGL disabled, the page
+  says so and everything except the 3D view still works: tours run as a
+  narrated walkthrough, and the labs, exercises, tables and inspector are
+  unchanged.
 
 What the numbers are, and are not
 ---------------------------------
@@ -104,11 +109,16 @@ matter, because they are teaching points:
   scrubber recovers all of the vented alcohol.
 - The fermentation trajectories shown for the plant are the kinetic model's
   output. The lab's live runs use a JavaScript port of the same model that
-  is tested against RoadRunner; plant-wide results for a changed feeding
-  strategy are interpolated between full flowsheet simulations, and are not
-  offered when a strain parameter is changed.
-- The lab's "your design" duties and sizes in the distillation lab are
-  estimates calibrated to the simulated column, and are labelled as such.
+  is tested against RoadRunner. Plant-wide results for a changed feeding
+  strategy are read from full flowsheet simulations on a grid of feeding
+  settings; they are shown only at simulated grid points, never
+  interpolated across a change in the number of spikes or fermentors, and
+  are not offered when a strain parameter is changed.
+- The "your design" duties, sizes and actual tray counts in the
+  distillation lab are estimates calibrated to the simulated column, and
+  are labelled as such.
+- Where BioSTEAM books a heat duty twice (the fermentor and the air
+  compressor), the twin counts it once and says so.
 - The data were exported with the PyPI releases of BioSTEAM, ThermoSTEAM,
   Bioindustrial-Park and hensmith recorded in the About panel.
 
