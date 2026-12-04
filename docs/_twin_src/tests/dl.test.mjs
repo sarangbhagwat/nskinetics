@@ -425,6 +425,8 @@ import { mtText, sliderBounds, noStagesReason } from '../src/lab/dl_mtmodel.js';
 import { buildQuestions } from '../src/lab/dl_questions.js';
 import { sci as dlSci, parseNum } from '../src/lab/dl_fmt.js';
 import { sci as uiSci } from '../src/ui/format.js';
+import { fmtc, tickLabel } from '../src/lab/dl_svg.js';
+import { comp } from '../src/lab/dl_ui.js';
 
 const BAD_TEXT = /\b(null|undefined|NaN|Infinity)\b|\d(e[-+]?\d)/;
 function cases(pc) {
@@ -480,8 +482,14 @@ test('McCabe-Thiele tab text: clean at every slider extreme, in every scenario t
 });
 
 test('numbers: one scientific style (×10 with superscripts, true minus) and forgiving typed input', () => {
-  for (const [v, d] of [[1e-4, 2], [-2.5e-7, 3], [3.2e5, 2], [1, 1], [9.99e-4, 2]]) assert.equal(dlSci(v, d), uiSci(v, d));
+  assert.equal(dlSci, uiSci, 'the lab uses the shared formatter');
   assert.equal(dlSci(1e-4, 2), '1.0×10⁻⁴');
+  // the lab's annotations, tick labels, compositions and messages use it
+  assert.equal(fmtc(1e-4), '1.0×10⁻⁴');
+  assert.equal(tickLabel(1e-4, true), '10⁻⁴');
+  assert.equal(tickLabel(2e-5), '2×10⁻⁵');
+  assert.equal(comp(3.9e-6), '3.9×10⁻⁶');
+  assert.match(designColumn(plantColumn(raw, 'A', 'D201').eq, { ...plantColumn(raw, 'A', 'D201').spec, R: 1e-12 }).messages.join(' '), /1\.00×10⁻¹²/);
   const ok = { '0.5': 0.5, '0,5': 0.5, ' 2 ': 2, '1e-4': 1e-4, '1.0×10⁻⁴': 1e-4, '−2': -2, '2x10^-3': 0.002, '.5': 0.5 };
   for (const [s, v] of Object.entries(ok)) assert.equal(parseNum(s), v, s);
   for (const s of ['abc', '', '1,2,3', '1.000,5', 'NaN', 'Infinity', '1e400', '0x10', '--1', '1..2']) assert.equal(parseNum(s), null, s);

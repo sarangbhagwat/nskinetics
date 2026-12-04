@@ -103,11 +103,14 @@
 //   number formats
 //   Nf or .Nf              N decimals, thousands separated by commas (0f, 1f, 0.2f)
 //   sigN                   N significant figures (sig2, sig3, ...), thousands commas
+//                          (|x| < 1e-3: scientific notation, "4.75×10⁻⁵", via ui/format.js sci)
 //   % or %N                x*100 with N decimals (default 1) followed by "%"
 //   raw                    String(value), no formatting
 //   (none)                 numbers: sig3; strings and booleans: as is
 //
 // Negative numbers are written with a true minus sign (U+2212).
+
+import { sci } from '../ui/format.js';
 
 const ARRAY_KEYS = ['id', 'area', 'item', 'parameter', 'name', 'agent'];
 const VERBATIM_AFTER = new Set(['design', 'design_units', 'purchase_costs', 'comp',
@@ -377,8 +380,13 @@ function fixed(x, n) {
   return (x < 0 && !isZero ? '−' : '') + body;
 }
 
+// Below this magnitude sigN switches to scientific notation, written by the
+// codebase's one helper (src/ui/format.js sci: "4.75×10⁻⁵", true minus).
+const SCI_BELOW = 1e-3;
+
 function sig(x, n) {
   if (x === 0) return '0';
+  if (Math.abs(x) < SCI_BELOW) return sci(x, n);
   const mag = Math.floor(Math.log10(Math.abs(x)));
   const decimals = Math.max(0, n - 1 - mag);
   const rounded = Number(x.toPrecision(n));

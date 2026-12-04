@@ -19,6 +19,7 @@ import '../ui/styles.css';
 import './dl_dev.css';
 import ctx from '../core/app.js';
 import { registerDistillationLab } from '../lab/distillation.js';
+import { setManualCopy } from '../ui/dom.js';
 
 const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
 const el = (tag, attrs = {}, ...kids) => {
@@ -60,6 +61,9 @@ const ui = {
 ctx.ui = ui;
 // a stand-in for the 3D scene (the lab only checks that one exists); #noscene = no WebGL
 ctx.scene = hash.has('noscene') ? null : { stub: true };
+ui.has3D = !!ctx.scene;
+// the shell's copy-by-hand dialog, which copyText opens when the clipboard is blocked
+setManualCopy((text, title) => { const area = el('textarea', { readonly: true, rows: 12, 'aria-label': title }); area.value = text; ui.openDialog({ title, body: area }); requestAnimationFrame(() => { area.focus(); area.select(); }); });
 registerDistillationLab(ctx);
 const ws = ui.workspaces.find((w) => w.id === 'distillation-lab');
 

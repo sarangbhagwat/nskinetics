@@ -37,7 +37,7 @@
 // and it refreshes on show.
 
 import './distillation.css';
-import { h, button, note, comp, clipboardWrite } from './dl_ui.js';
+import { h, button, note, comp, copyText } from './dl_ui.js';
 import { listColumns, plantColumn, isobutanolScenarios } from './dl_plant.js';
 import { createMTView } from './dl_view_mt.js';
 import { createAzeotropeView } from './dl_view_az.js';
@@ -127,12 +127,15 @@ export function createDistillationLab(el, ctx) {
     if (shown) renderView(S.tab);
   }
 
+  /** False when the shell has no 3D view (no WebGL). */
+  const has3D = () => (typeof ctx.ui?.has3D === 'boolean' ? ctx.ui.has3D : !!ctx.scene);
+
   // ------------------------------------------------------------ lab api
   const lab = {
     ctx, S, raw, toast,
     copy, select3D, setTab, setColumn, switchScenario,
     /** False when the 3D scene could not be created (no WebGL): 3D buttons are disabled. */
-    has3D: () => !!ctx.scene,
+    has3D,
     NO3D: 'needs the 3D view, which this browser could not start',
     plantColumn: (id, sid = S.sid) => plantColumn(raw, sid, id),
     refreshAll: () => refresh(),
@@ -203,8 +206,8 @@ export function createDistillationLab(el, ctx) {
       switchNote.appendChild(note('info', `The lab switched the whole plant from scenario “${raw.scenarios[from]?.label ?? from}” to “${raw.scenarios[S.sid]?.label ?? S.sid}” ${S.switchedFrom.why}. Every view of the twin now shows this scenario. `,
         button(`Switch back to ${raw.scenarios[from]?.label ?? from}`, { cls: 'dl-btn--primary dl-btn--small', onclick: () => { const f = from; S.switchedFrom = null; ctx.setState({ scenario: f }); toast(`Scenario switched back to ${raw.scenarios[f]?.label ?? f}.`); } })));
     }
-    show3d.disabled = !c?.active || !ctx.scene;
-    show3d.title = !ctx.scene ? 'Show in 3D needs the 3D view, which this browser could not start'
+    show3d.disabled = !c?.active || !has3D();
+    show3d.title = !has3D() ? 'Show in 3D needs the 3D view, which this browser could not start'
       : !c?.active ? `${c?.label ?? 'This column'} carries no flow in this scenario: nothing to show in 3D`
         : 'Select this column in the plant, fly the camera to it and cut it open';
     cutBox.disabled = show3d.disabled;
@@ -277,7 +280,7 @@ export function createDistillationLab(el, ctx) {
     const patch = { selection: { type, id } };
     if (type === 'unit' && cutaway) patch.cutaway = true;
     ctx.setState(patch);
-    if (focus && ctx.scene) bus.emit('camera:focus', { type, id });
+    if (focus && has3D()) bus.emit('camera:focus', { type, id });
   }
 
   function switchScenario(sid, why = '') {
@@ -288,18 +291,11 @@ export function createDistillationLab(el, ctx) {
     toast(`Scenario switched from ${raw.scenarios[from]?.label ?? from} to ${raw.scenarios[sid]?.label ?? sid}.`, 'info');
   }
 
-  /** The lab's only copy path: clipboardWrite (dl_ui.js), then a toast, or a copy-by-hand dialog. */
+  /** The lab's only copy path: the shell's copyText; on failure it has already offered the text to copy by hand. */
   function copy(what, text) {
-    const done = () => toast(`Copied the ${what} to the clipboard (${text.length.toLocaleString('en-US')} characters).`, 'good');
-    const manual = () => {
-      const area = h('textarea', { class: 'dl-copyarea', readonly: true, rows: 12, 'aria-label': `The ${what}, to copy by hand` });
-      area.value = text;
-      if (ctx.ui?.openDialog) {
-        ctx.ui.openDialog({ title: `Copy the ${what}`, body: h('div', {}, h('p', { text: 'The browser did not allow writing to the clipboard. Select the text (Ctrl or ⌘ + A) and copy it.' }), area) });
-        requestAnimationFrame(() => { area.focus(); area.select(); });
-      } else toast('The browser did not allow writing to the clipboard.', 'warn');
-    };
-    clipboardWrite(text).then((ok) => (ok ? done() : manual()));
+    copyText(text, { title: `Copy the ${what}` }).then((ok) => {
+      if (ok) toast(`Copied the ${what} to the clipboard (${text.length.toLocaleString('en-US')} characters).`, 'good');
+    });
   }
 
   // ------------------------------------------------------------ bus

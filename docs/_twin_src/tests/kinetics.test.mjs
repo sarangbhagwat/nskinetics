@@ -32,7 +32,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as K from '../src/kinetics/index.js';
-import { loadReference } from './reference_io.mjs';
+import { loadReference, legacyRanges } from './reference_io.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.join(HERE, '..', 'data');
@@ -46,7 +46,7 @@ const REF = loadReference('kinetics_reference.json');
 // One RoadRunner run for every end of every input range of the fermentation lab, plus the
 // spike-threshold minimum and hard combinations (tests/make_range_audit_cases.mjs lists them,
 // tests/make_kinetics_reference.py --audit runs them).
-const AUDIT = loadReference('kinetics_range_audit.json');
+const AUDIT = legacyRanges(loadReference('kinetics_range_audit.json'));
 const PLANT = readJSON('plant_data.json');
 const FERM_REF = readJSON('fermentation_reference.json');
 

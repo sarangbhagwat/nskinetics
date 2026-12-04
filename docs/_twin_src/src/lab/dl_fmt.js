@@ -11,23 +11,15 @@
 //   sci(v, digits)      "1.0×10⁻⁴": "×10", superscript exponent, true minus sign
 //   parseNum(text)      accepts "0.5", "0,5", "1e-4", "1.0×10⁻⁴", "−2"; null if not a number
 //
-// The twin's shared formatter (src/ui/format.js) uses the same style; to use
-// it instead, replace the sci function below with
-//   export { sci } from '../ui/format.js';
-// (tests/dl.test.mjs checks that both give the same text).
+// sci is the twin's shared formatter (src/ui/format.js): sci(value, digits = 2),
+// digits significant, true minus, '0' for 0, '—' for a missing value.
 
 export const DASH = '—';
 const SUP = { '-': '⁻', '+': '', 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹' };
 const UNSUP = Object.fromEntries(Object.entries(SUP).filter(([k]) => k !== '+').map(([k, v]) => [v, k]));
 
-/** Scientific notation, `digits` significant figures: 1.0×10⁻⁴. */
-export function sci(v, digits = 2) {
-  if (typeof v !== 'number' || !Number.isFinite(v)) return DASH;
-  if (v === 0) return '0';
-  const [m, e] = v.toExponential(Math.max(0, digits - 1)).split('e');
-  const exp = [...String(Number(e))].map((c) => SUP[c] ?? c).join('');
-  return `${m.replace('-', '−')}×10${exp}`;
-}
+/** Scientific notation, `digits` significant figures: 1.0×10⁻⁴ (the twin's shared formatter). */
+export { sci } from '../ui/format.js';
 
 /** A power of ten for log-axis ticks: 1, 0.1, 10, else 10⁻⁴. */
 export function pow10(e) {

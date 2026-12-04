@@ -8,11 +8,13 @@
 // Distillation lab: small DOM helpers (formatting, slider rows, tables,
 // notes, glossary links). Styles: src/lab/distillation.css (prefix dl-).
 
-import { h, icon, nextId } from '../ui/dom.js';
+import { h, icon, nextId, copyText } from '../ui/dom.js';
 import { num } from '../ui/format.js';
 import { sci, parseNum, DASH } from './dl_fmt.js';
 
 export { h, icon };
+/** The lab copies only through the shell's copyText (clipboard, then execCommand, then its copy-by-hand dialog). */
+export { copyText };
 
 const NB = ' ';
 
@@ -148,20 +150,6 @@ export function sliderRow(opts) {
   row.get = () => value;
   row.setDisabled = (d) => { range.disabled = d; box.disabled = d; row.classList.toggle('is-disabled', d); };
   return row;
-}
-
-/**
- * Write text to the clipboard; resolves true on success, false otherwise, never
- * throws. The lab copies only through this function (and lab.copy, which adds
- * the toast and the copy-by-hand dialog). To use the twin's shared helper,
- * replace the body with: return copyText(text);
- */
-export async function clipboardWrite(text) {
-  try {
-    if (!navigator.clipboard?.writeText) return false;
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch { return false; }
 }
 
 /** Key-value rows: [[label, value, note?]] -> <dl>. */
