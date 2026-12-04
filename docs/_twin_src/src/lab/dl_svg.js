@@ -16,6 +16,7 @@
 // told apart by dash pattern and marker as well as by colour. Colours are
 // design tokens, so a theme change restyles without a re-render.
 
+import { sci, pow10 } from './dl_fmt.js';
 const NS = 'http://www.w3.org/2000/svg';
 
 /** Create an SVG element. attrs: plain attributes; `text` sets textContent; `class`. */
@@ -63,11 +64,11 @@ const logTicksOf = (a, b) => {
 export function tickLabel(v, log) {
   if (log) {
     const e = Math.round(Math.log10(v));
-    return e === 0 ? '1' : e === -1 ? '0.1' : `1e${e}`;
+    return pow10(e);
   }
   if (v === 0) return '0';
   const a = Math.abs(v);
-  if (a >= 1000 || a < 1e-3) return v.toExponential(0);
+  if (a >= 1000 || a < 1e-3) return sci(v, 1);
   return String(Number(v.toPrecision(4)));
 }
 
@@ -576,7 +577,7 @@ export function txyChart(container) {
 export function fmtc(v) {
   if (v == null || !Number.isFinite(v)) return '—';
   const a = Math.abs(v);
-  if (a !== 0 && a < 1e-3) return v.toExponential(1);
+  if (a !== 0 && a < 1e-3) return sci(v, 2);
   if (a >= 0.99995 && a < 1) return v.toFixed(5);
   if (a >= 0.9995 && a < 1) return v.toFixed(4);
   return Number(v.toPrecision(3)).toString();

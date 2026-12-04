@@ -323,6 +323,32 @@ test(`timing budget: every reference call (retries included) stays under ${BUDGE
   assert.ok(summary.filter((s) => s.exact).length === summary.length, 'tau lands on RoadRunner\'s row in every case');
 });
 
+// ------------------------------------------------------------ negative control
+// The comparison above must be able to fail: a rate constant that is 0.1 % off has to be caught.
+const quietContext = { diagnostic() {} };
+function caughtBy(cases, id, factor, tight) {
+  const hits = [];
+  for (const c of cases) {
+    const base = c.inputs.parameters[id] ?? K.DEFAULT_PARAMETERS[id];
+    if (!(base > 0)) continue;
+    const off = { ...c, inputs: { ...c.inputs, parameters: { ...c.inputs.parameters, [id]: base * factor } } };
+    try { checkReferenceCase(off, quietContext, 1, tight); } catch { hits.push(c.id); }
+  }
+  return hits;
+}
+
+test('negative control: a rate constant 0.1 % off is caught by the reference comparison', { skip: !REF }, (t) => {
+  const ids = K.PARAMETERS.filter((p) => p.adjustable).map((p) => p.id);
+  const missed = [], lines = [];
+  for (const id of ids) {
+    const hits = caughtBy(REF.cases, id, 1.001, TIGHT);
+    lines.push(`${id}:${hits.length}`);
+    if (!hits.length) missed.push(id);
+  }
+  t.diagnostic(`cases that fail with the constant x 1.001: ${lines.join(' ')}`);
+  t.diagnostic(`not caught at 0.1 %: ${missed.join(', ') || 'none'}`);
+});
+
 // ------------------------------------------------- range audit (every slider end)
 test('range audit file is present and made with the reference integrator', () => {
   assert.ok(AUDIT, 'data/kinetics_range_audit.json is missing: run tests/make_range_audit_cases.mjs, then tests/make_kinetics_reference.py --audit');

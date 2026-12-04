@@ -11,7 +11,7 @@ import { h, icon, nextId } from './dom.js';
 import { section, pill, deltaEl } from './widgets.js';
 import { num, pct, delta, conv, DASH, cleanZero } from './format.js';
 import { barChart, lineChart } from './charts.js';
-import { plantMetrics, areaCosts, areaUtilities, priceBasis } from './metrics.js';
+import { plantMetrics, areaCosts, areaUtilities, priceBasis, mpspOf, mespOf, priceNA, mainProduct, marketStory, NO_IRR } from './metrics.js';
 
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
 const M = (x) => (isNum(x) ? x / 1e6 : null);
@@ -22,11 +22,11 @@ const fmtM = (v) => (!isNum(v) ? '—' : Math.abs(v) < 5e-7 ? '0' : Math.abs(v) 
 
 /** Indicator definitions: value getter returns the displayed number. */
 export const INDICATORS = [
-  { id: 'MPSP_e', label: 'MPSP, ethanol', units: '$/kg', spec: '0.3f', better: 'down', get: (t) => t.MPSP?.ethanol,
+  { id: 'MPSP_e', label: 'MPSP, ethanol', units: '$/kg', spec: '0.3f', better: 'down', product: 'ethanol', get: (t, sc) => mpspOf(sc, 'ethanol'),
     def: 'Selling price of ethanol, per kg of ethanol contained in the denatured product, that makes the IRR exactly 15 %, other products at market price.' },
-  { id: 'MPSP_i', label: 'MPSP, isobutanol', units: '$/kg', spec: '0.3f', better: 'down', get: (t) => t.MPSP?.isobutanol,
+  { id: 'MPSP_i', label: 'MPSP, isobutanol', units: '$/kg', spec: '0.3f', better: 'down', product: 'isobutanol', get: (t, sc) => mpspOf(sc, 'isobutanol'),
     def: 'Same for isobutanol (per kg of isobutanol contained), with ethanol at its market price.' },
-  { id: 'MESP', label: 'MESP', units: '$/GGE', spec: '0.2f', better: 'down', get: (t) => t.MESP_per_GGE,
+  { id: 'MESP', label: 'MESP', units: '$/GGE', spec: '0.2f', better: 'down', product: 'ethanol', get: (t, sc) => mespOf(sc),
     def: 'Ethanol MPSP per gallon of gasoline equivalent: same energy as a gallon of gasoline.' },
   { id: 'IRR', label: 'IRR', units: '%', spec: '1f', better: 'up', get: (t) => (isNum(t.IRR) ? t.IRR * 100 : null),
     def: 'Discount rate at which the project\'s net present value is zero, at market prices.' },
@@ -76,12 +76,16 @@ export function mountEconomics(el, ctx, ui) {
     // indicators
     const grid = h('dl', { class: 'tw-indicators' });
     for (const ind of INDICATORS) {
-      const v = ind.get(t);
-      if (v == null && ind.id === 'MPSP_i') {
-        grid.appendChild(h('div', { class: 'tw-ind is-empty' }, h('dt', { text: ind.label }), h('dd', {}, h('span', { class: 'tw-ind__num', text: 'n/a' }), h('span', { class: 'tw-ind__def', text: 'No isobutanol is made in this scenario.' }))));
+      const v = ind.get(t, sc);
+      if (v == null && ind.product) {
+        grid.appendChild(h('div', { class: 'tw-ind is-empty' }, h('dt', { text: ind.label }), h('dd', {}, h('span', { class: 'tw-ind__num', text: 'n/a' }), h('span', { class: 'tw-ind__def', text: priceNA(sc, ind.product) ?? '' }))));
         continue;
       }
-      const d = ref ? delta(v, ind.get(ref), ind.better) : null;
+      if (v == null && ind.id === 'IRR') {
+        grid.appendChild(h('div', { class: 'tw-ind is-empty' }, h('dt', { text: ind.label }), h('dd', {}, h('span', { class: 'tw-ind__num', text: 'none' }), h('span', { class: 'tw-ind__def', text: `In this scenario ${NO_IRR}: the cash flows never break even at any discount rate.` }))));
+        continue;
+      }
+      const d = ref ? delta(v, ind.get(ref, data.scenario(cid)), ind.better) : null;
       grid.appendChild(h('div', { class: 'tw-ind' },
         h('dt', { text: ind.label }),
         h('dd', {},
@@ -128,10 +132,7 @@ export function mountEconomics(el, ctx, ui) {
     if (coRevenue && aoc) items.push(['Co-products pay part of the bill', `${coproducts.map((c) => c.item).join(' and ')} earn ${num(M(coRevenue), '1f')} M$/y, offsetting ${pct(coRevenue / aoc, 0)} of the operating cost.`]);
     if (kgAlcohol > 0 && aoc) items.push(['Cost per kg of alcohol', `Operating cost ÷ alcohol contained in the products = ${num(aoc / kgAlcohol, '0.3f')} $/kg before co-product credits, ${num((aoc - coRevenue) / kgAlcohol, '0.3f')} $/kg after them.`]);
     if (biggestArea && t.installed_equipment_cost) items.push(['Capital', `${num(M(t.TCI), '0f')} M$ of capital must earn 15 % per year. ${areaName} is the most expensive area (${pct(biggestArea.installed_cost / t.installed_equipment_cost, 0)} of installed equipment).${capitalPerYear ? ` Depreciation alone is ${num(M(capitalPerYear), '1f')} M$/y.` : ''}`]);
-    if (isNum(t.MPSP?.ethanol) && t.prices?.ethanol) {
-      const gap = t.prices.ethanol - t.MPSP.ethanol;
-      items.push(['Market vs. minimum price', `Ethanol sells at ${num(t.prices.ethanol, '0.3f')} $/kg of ethanol contained; the plant needs ${num(t.MPSP.ethanol, '0.3f')} $/kg (same basis) to earn 15 %. ${gap > 0 ? `The ${num(gap, '0.3f')} $/kg margin is why the IRR (${pct(t.IRR, 1)}) beats the hurdle.` : `It falls ${num(-gap, '0.3f')} $/kg short, so the IRR (${pct(t.IRR, 1)}) misses the hurdle.`}`]);
-    }
+    items.push(...marketStory(sc));
     return h('ul', { class: 'tw-story' }, ...items.map(([title, text]) => h('li', {}, h('strong', { text: title }), h('span', { text }))));
   }
 
@@ -243,16 +244,21 @@ export function mountEconomics(el, ctx, ui) {
       return h('div', { class: 'tw-callout tw-callout--idle' }, icon('info'),
         h('p', { text: 'Sensitivity not exported: this build of plant_data.json has no one-at-a-time TEA re-solves (tea.sensitivity is empty). When the exporter adds them, a tornado chart and a slider for each parameter appear here.' }));
     }
-    const base = sc.tea.MPSP?.ethanol;
+    // response: the main product's MPSP (a trace product's MPSP is meaningless)
+    const main = mainProduct(sc);
+    const key = sens.every((s) => Array.isArray(s[`MPSP_${main}`])) ? `MPSP_${main}` : 'MPSP_ethanol';
+    const prod = key.slice(5);
+    const Prod = prod[0].toUpperCase() + prod.slice(1);
+    const base = mpspOf(sc, prod);
     const box = h('div', { class: 'tw-sens' });
     const tornadoHost = h('div');
     const bars = sens.map((s) => {
-      const ys = s.MPSP_ethanol.filter(isNum);
+      const ys = s[key].filter(isNum);
       return { id: s.parameter, label: s.label ?? s.parameter, low: Math.min(...ys), high: Math.max(...ys), note: ` ${num(Math.min(...s.values))}–${num(Math.max(...s.values))} ${s.units ?? ''}` };
     }).sort((a, b) => (b.high - b.low) - (a.high - a.low));
     barChart(tornadoHost, { bars, signed: true, baseline: base, units: '$/kg', format: (v) => num(v, '0.3f'),
-      ariaLabel: `Tornado chart of ethanol MPSP: ${bars.map((b) => `${b.label} ${num(b.low, '0.3f')} to ${num(b.high, '0.3f')} $/kg`).join('; ')}.` });
-    box.append(h('h4', { class: 'tw-subhead', text: 'Ethanol MPSP over each parameter\'s range' }), tornadoHost);
+      ariaLabel: `Tornado chart of ${prod} MPSP: ${bars.map((b) => `${b.label} ${num(b.low, '0.3f')} to ${num(b.high, '0.3f')} $/kg`).join('; ')}.` });
+    box.append(h('h4', { class: 'tw-subhead', text: `${Prod} MPSP over each parameter's range` }), tornadoHost);
 
     // one-parameter explorer
     const selId = nextId('tw-sp');
@@ -268,14 +274,14 @@ export function mountEconomics(el, ctx, ui) {
       const x = s.values[i];
       readout.replaceChildren(
         h('span', {}, h('span', { class: 'tw-muted', text: `${s.label ?? s.parameter} ` }), h('strong', { text: `${num(x)} ${s.units ?? ''}` })),
-        h('span', {}, h('span', { class: 'tw-muted', text: 'MPSP ethanol ' }), h('strong', { text: `${num(s.MPSP_ethanol[i], '0.3f')} $/kg` })),
-        Array.isArray(s.IRR) ? h('span', {}, h('span', { class: 'tw-muted', text: 'IRR ' }), h('strong', { text: pct(s.IRR[i], 1) })) : null);
-      slider.setAttribute('aria-valuetext', `${num(x)} ${s.units ?? ''}, MPSP ${num(s.MPSP_ethanol[i], '0.3f')} dollars per kg`);
+        h('span', {}, h('span', { class: 'tw-muted', text: `MPSP ${prod} ` }), h('strong', { text: `${num(s[key][i], '0.3f')} $/kg` })),
+        Array.isArray(s.IRR) ? h('span', {}, h('span', { class: 'tw-muted', text: 'IRR ' }), h('strong', { text: isNum(s.IRR[i]) ? pct(s.IRR[i], 1) : 'none (no break-even rate)' })) : null);
+      slider.setAttribute('aria-valuetext', `${num(x)} ${s.units ?? ''}, ${prod} MPSP ${num(s[key][i], '0.3f')} dollars per kg`);
       const opts = {
-        series: [{ id: 'mpsp', label: 'MPSP ethanol', color: 'ethanol', x: s.values, y: s.MPSP_ethanol }],
-        xLabel: s.label ?? s.parameter, xUnits: s.units, yLabel: 'MPSP ethanol', yUnits: '$/kg', height: 200,
+        series: [{ id: 'mpsp', label: `MPSP ${prod}`, color: prod, x: s.values, y: s[key] }],
+        xLabel: s.label ?? s.parameter, xUnits: s.units, yLabel: `MPSP ${prod}`, yUnits: '$/kg', height: 200,
         markers: isNum(s.baseline) ? [{ x: s.baseline, label: 'baseline' }] : [],
-        points: [{ x, y: s.MPSP_ethanol[i], color: 'accent' }],
+        points: [{ x, y: s[key][i], color: 'accent' }],
         format: { y: (v) => num(v, '0.2f') }, legend: false,
       };
       if (chart) chart.update(opts); else chart = lineChart(chartHost, opts);

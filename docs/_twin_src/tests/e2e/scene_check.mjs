@@ -40,7 +40,15 @@
 //   8. the home view fills the free viewport at several window sizes and the
 //      compass and scale bar stay inside the canvas;
 //   9. the documented API of this round answers (pipe legend with cues,
-//      drawing notes, close-up / isolate, fermentor playback label).
+//      drawing notes, close-up / isolate, fermentor playback label);
+//  10. at the home view, the pixels that change when a unit gets selected
+//      (its lit body and its outline) pick that unit, at least 95 % of them
+//      for every unit;
+//  11. robustness: the frame loop sleeps while nothing moves and wakes for
+//      the flow animation; a theme change is announced with
+//      `scene:theme-applied` once the pipe colours are those of the new
+//      theme; without WebGL the scene throws one clear error and leaves
+//      nothing in the viewport.
 // Exit code 0 when everything passes, 1 otherwise.
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -442,6 +450,104 @@ try {
     if ([...document.querySelectorAll('.tws-play')].some((el) => el.style.display !== 'none' && el.offsetParent !== null && /Lab run/.test(el.textContent))) out.push('the playback label stays after the run');
     return out;`);
   check('API of this round: pipe legend with cues, drawing notes, close-up / isolate, playback label', api.length === 0, api.join('; '));
+
+  // ------------------------------------------- 10. what is seen is picked
+  // The pixels that change when a unit gets selected are the pixels a user
+  // reads as "that unit" (its lit body and its outline): they must pick it.
+  await inPage('C.setState({scenario: C.data.defaultScenario ?? C.data.scenarioIds[0], overlay: "none", selection: null, hover: null}); await S.debug.whenIdle(); S.home({duration: 0}); S.renderOnce();');
+  const seen = await inPage(`
+    const gl = S.debug.renderer.domElement, rect = gl.getBoundingClientRect();
+    const W = Math.round(rect.width), H = Math.round(rect.height);
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    const g = cv.getContext('2d', {willReadFrequently: true});
+    const grab = () => { S.renderOnce(); g.drawImage(gl, 0, 0, W, H); return g.getImageData(0, 0, W, H).data; };
+    const flow = C.state.flowAnimation, labels = C.state.labels;
+    C.setState({flowAnimation: false, labels: false, selection: null});
+    const base = grab().slice();
+    const out = {units: 0, samples: 0, own: 0, poor: []};
+    for (const u of S.listUnits().filter((u) => u.active)) {
+      C.setState({selection: {type: 'unit', id: u.id}});
+      const im = grab(), px = [];
+      for (let i = 0; i < W * H; i++) { const k = 4 * i; if (Math.abs(im[k] - base[k]) + Math.abs(im[k + 1] - base[k + 1]) + Math.abs(im[k + 2] - base[k + 2]) > 24) px.push(i); }
+      if (px.length < 12) continue;
+      let n = 0, own = 0;
+      for (let j = 0; j < px.length; j += Math.max(1, Math.floor(px.length / 60))) {
+        const hit = S.pick(rect.left + (px[j] % W) + 0.5, rect.top + Math.floor(px[j] / W) + 0.5);
+        n += 1; if (hit && hit.type === 'unit' && hit.id === u.id) own += 1;
+      }
+      out.units += 1; out.samples += n; out.own += own;
+      if (own < 0.95 * n) out.poor.push(u.id + ' ' + own + '/' + n);
+    }
+    C.setState({selection: null, flowAnimation: flow, labels});
+    S.renderOnce();
+    return out;`);
+  check(`home view: the pixels a selected unit shows pick that unit, at least 95 % for each of ${seen.units} units (${(100 * seen.own / Math.max(1, seen.samples)).toFixed(1)} % of ${seen.samples} samples)`,
+    seen.units > 20 && seen.poor.length === 0, brief(seen.poor));
+
+  // --------------------------------------------------------- 11. robustness
+  const robust = await inPage(`
+    const out = [];
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    // (a) the frame loop sleeps while nothing moves, and wakes for the flow animation
+    const flow = C.state.flowAnimation;
+    C.setState({flowAnimation: false, hover: null});
+    S.home({duration: 0}); S.renderOnce();
+    await wait(700);                                            // let the damping of the controls settle
+    const raf = window.requestAnimationFrame;
+    let calls = 0;
+    window.requestAnimationFrame = (fn) => { calls += 1; return raf.call(window, fn); };
+    await wait(1500);
+    const idle = calls;
+    C.setState({flowAnimation: true});
+    await wait(1000);
+    const running = calls - idle;
+    window.requestAnimationFrame = raf;
+    C.setState({flowAnimation: flow});
+    if (idle > 4) out.push('the idle scene asked for ' + idle + ' animation frames in 1.5 s');
+    if (!C.state.reducedMotion && running < 5) out.push('the flow animation asked for only ' + running + ' frames in 1 s');
+    // (b) a theme change is announced once the scene has taken the new colours
+    const was = S.debug.theme(), other = was === 'dark' ? 'light' : 'dark', setting = C.state.theme;
+    const before = JSON.stringify(S.pipeLegend().map((e) => e.color));
+    let told = null;
+    const off = C.bus.on('scene:theme-applied', (e) => { told = {theme: e?.theme, colors: JSON.stringify(S.pipeLegend().map((x) => x.color))}; });
+    C.setState({theme: other});
+    for (let i = 0; i < 40 && !told; i++) await wait(50);
+    off?.();
+    if (!told) out.push('no scene:theme-applied event after a theme change');
+    else if (told.theme !== other || told.colors === before) out.push('scene:theme-applied came before the pipe colours changed');
+    await S.debug.whenIdle();
+    C.setState({theme: setting});
+    await wait(100);
+    await S.debug.whenIdle();
+    if (S.debug.theme() !== was) out.push('the theme did not come back');
+    S.renderOnce();
+    return out;`);
+  check('robustness: the frame loop sleeps when idle and wakes for the flow animation; scene:theme-applied follows a theme change', robust.length === 0, robust.join('; '));
+
+  // (c) no WebGL: one clear error, nothing half-built in the viewport, the rest of the page lives
+  {
+    const ctx2 = await browser.newContext({ viewport: { width: 1000, height: 700 } });
+    const p2 = await ctx2.newPage();
+    const said = [];
+    p2.on('console', (m) => said.push(m.text()));
+    p2.on('pageerror', (e) => said.push(e.message));
+    await p2.addInitScript(() => {
+      try { localStorage.setItem('tw.welcome.dismissed', 'true'); } catch { /* no storage */ }
+      const get = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function getContext(type, ...rest) { return /webgl/i.test(type) ? null : get.call(this, type, ...rest); };
+    });
+    await p2.goto(`${pathToFileURL(path.resolve(htmlPath)).href}#bar=0`);
+    await p2.waitForFunction(() => !document.getElementById('twin-boot') || document.querySelector('.tws-canvas'), null, { timeout: 60000 }).catch(() => {});
+    await p2.waitForTimeout(1500);
+    const left = await p2.evaluate(() => ({ canvas: document.querySelectorAll('canvas.tws-canvas').length, parts: document.querySelectorAll('.tws-msg, .tws-labels').length, scene: !!window.__twinScene }));
+    const clear = said.filter((t) => /WebGL is not available/.test(t)).length;
+    const noWebGL = [];
+    if (!clear) noWebGL.push(`no "WebGL is not available" error (${brief(said, 2)})`);
+    if (left.canvas || left.parts) noWebGL.push(`${left.canvas} canvas and ${left.parts} other scene elements left in the page`);
+    if (left.scene) noWebGL.push('a scene object exists without WebGL');
+    check('without WebGL the scene throws "WebGL is not available" and leaves nothing in the viewport', noWebGL.length === 0, noWebGL.join('; '));
+    await ctx2.close();
+  }
 
   check('no console or page errors during the whole run', errors.length === 0, brief(errors, 4));
 } catch (err) {

@@ -12,7 +12,7 @@
 
 import { lineChart } from '../ui/charts.js';
 import { mccabeChart, legendList, miniHeight } from './dl_svg.js';
-import { h, button, segmented, sliderRow, note, comp, wt, MW, sig, degC, units, kmolh, term, details, DASH } from './dl_ui.js';
+import { h, button, segmented, sliderRow, note, comp, wt, MW, sig, degC, units, kmolh, term, details, DASH, sci } from './dl_ui.js';
 import { designColumn, stageTable, totalReflux, minimumStagesSummary, COUNTING, STATUS, sig as gsig0 } from './dl_mt.js';
 
 const gsig = (v, ...a) => (v == null || !Number.isFinite(v) ? DASH : gsig0(v, ...a));
@@ -24,7 +24,7 @@ const VIEWS = [['full', 'Full'], ['bottoms', 'Feed & bottoms', 'Zoom on the stri
 const LKCOLOR = { Ethanol: 'var(--c-ethanol)', Isobutanol: 'var(--c-isobutanol)', Water: 'var(--c-water)' };
 
 /** Number-box format that the box can parse back: 4 significant figures, e-notation when tiny. */
-const plain = (v) => (Math.abs(v) < 1e-3 && v !== 0 ? v.toExponential(3).replace(/\.?0+e/, 'e') : String(Number(v.toPrecision(Math.abs(v) > 0.999 ? 6 : 4))));
+const plain = (v) => (Math.abs(v) < 1e-3 && v !== 0 ? sci(v, 3) : String(Number(v.toPrecision(Math.abs(v) > 0.999 ? 6 : 4))));
 
 export function createMTView(host, lab) {
   const { ctx, S } = lab;

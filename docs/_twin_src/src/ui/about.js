@@ -9,6 +9,11 @@
 // cite, keyboard shortcuts, licence.
 import { h } from './dom.js';
 import { section, kv, pill } from './widgets.js';
+
+/** Exporter notes in plain words: no raw "null" for a missing value. */
+export function plainNote(t) {
+  return String(t).replace(/the IRR is null where the cash flow has no internal rate of return/g, 'no rate of return can be computed where the cash flows never break even').replace(/the IRR is null where/g, 'no rate of return can be computed where').replace(/\bis null\b/g, 'is missing');
+}
 import { num } from './format.js';
 
 /** Keyboard help, by where the keys act: [group, [[keys, action]]]. Keys separated by two spaces render as separate <kbd>. */
@@ -99,7 +104,7 @@ export function mountAbout(el, ctx) {
       h('h4', { class: 'tw-subhead', text: 'What this build contains' }),
       kv(availability.map(([k, v]) => [k, /not exported/.test(v) ? pill(v, 'neutral') : v])),
       m.unit_conventions ? h('p', { class: 'tw-note', text: m.unit_conventions }) : null), { id: 'prov' }),
-    section(`Notes and caveats (${(m.notes ?? []).length})`, h('ol', { class: 'tw-list tw-list--num' }, ...(m.notes ?? []).map((n) => h('li', { text: n }))), { id: 'notes' }),
+    section(`Notes and caveats (${(m.notes ?? []).length})`, h('ol', { class: 'tw-list tw-list--num' }, ...(m.notes ?? []).map((n) => h('li', { text: plainNote(n) }))), { id: 'notes' }),
     (m.warnings?.length || m.excluded?.length) ? section('Warnings from the export', h('ul', { class: 'tw-list' },
       ...(m.warnings ?? []).map((w) => h('li', { text: typeof w === 'string' ? w : JSON.stringify(w) })),
       ...(m.excluded ?? []).map((x) => h('li', { text: `Excluded: ${typeof x === 'string' ? x : `${x.scenario ?? x.id}: ${x.reason ?? ''}`}` }))), { id: 'warn' }) : null,

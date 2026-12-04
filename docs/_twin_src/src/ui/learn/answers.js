@@ -12,6 +12,7 @@
 //                                 -> {verdict, value, message, factor?}
 //
 // Verdicts: 'correct' | 'close' | 'sign' | 'units' | 'offset' | 'high' | 'low'.
+import { sci } from '../format.js';
 
 const SUPERSCRIPT = { '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9', '⁻': '-', '⁺': '+' };
 
@@ -90,9 +91,9 @@ const FACTORS = [
 
 const withinRel = (x, target, tol) => target !== 0 && Math.abs(x / target - 1) <= tol;
 
-/** Significant-figure text of a ratio, for messages ("1000", "3600", "0.001"). */
+/** Significant-figure text of a ratio, for messages ("1000", "3600", "3.6×10⁶", "1/1000"). */
 function factorText(f) {
-  if (f >= 1) return f >= 1e5 ? f.toExponential().replace(/e\+?(-?\d+)/, '×10^$1') : String(Math.round(f * 100) / 100);
+  if (f >= 1) return f >= 1e5 ? sci(f, 2) : String(Math.round(f * 100) / 100);
   return `1/${factorText(1 / f)}`;
 }
 
@@ -170,8 +171,18 @@ function checkOne(x, expected, tol, opt) {
   };
 }
 
-/** Relative tolerance as text: 0.01 -> "±1 %", 0.005 -> "±0.5 %". */
-export function toleranceText(tol) {
+/**
+ * The tolerance as the student reads it. It is relative to the expected
+ * answer: 0.01 -> "±1 %", 0.005 -> "±0.5 %". A percentage of 0 means nothing,
+ * so when the expected answer is 0 the tolerance is the absolute band that
+ * `checkAnswer` uses, in the answer's units: (0.01, 0, 'kg/h') -> "±0.01 kg/h".
+ */
+export function toleranceText(tol, expected = null, units = '') {
+  if (expected === 0) {
+    const a = Math.abs(tol);
+    const n = a !== 0 && (a < 1e-3 || a >= 1e6) ? sci(a, 2) : String(Number(a.toPrecision(2)));
+    return `±${n}${units && units !== '-' ? ` ${units}` : ''}`;
+  }
   const p = tol * 100;
   return `±${Number(p.toPrecision(2))} %`;
 }

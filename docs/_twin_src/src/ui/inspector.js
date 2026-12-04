@@ -486,6 +486,10 @@ export function createInspector(el, ctx, ui, { close }) {
       }
     }
     if (extra?.stages) wrap.appendChild(stageProfile(extra));
+    if (extra?.mccabe_thiele_valid === false) {
+      wrap.appendChild(h('p', { class: 'tw-note tw-note--warn tw-note--icon' }, icon('warning'),
+        h('span', { text: `McCabe–Thiele construction only partly valid${extra.mccabe_thiele_reason ? `: ${extra.mccabe_thiele_reason}` : ''}.` })));
+    }
     const xs = xrows.filter((r) => !(Array.isArray(r.value) && r.value.length > 12));
     if (xs.length) {
       wrap.appendChild(section(`Simulation results (${xs.length})`, kv(xs.map(extraKv), 'tw-kv--dense'), { open: u.kind === 'distillation_column' || !designRows.length, level: 4 }));

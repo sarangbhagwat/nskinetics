@@ -9,7 +9,8 @@
 // notes, glossary links). Styles: src/lab/distillation.css (prefix dl-).
 
 import { h, icon, nextId } from '../ui/dom.js';
-import { num, sci, DASH } from '../ui/format.js';
+import { num } from '../ui/format.js';
+import { sci, parseNum, DASH } from './dl_fmt.js';
 
 export { h, icon };
 
@@ -49,7 +50,7 @@ export const degC = (K, d = 1) => (K == null || !Number.isFinite(K) ? DASH : `${
 export const units = (v, u, d = 3) => (v == null || !Number.isFinite(v) ? DASH : `${sig(v, d)}${NB}${u}`);
 export const kgh = (v) => (v == null || !Number.isFinite(v) ? DASH : `${num(v, v >= 100 ? '0f' : 'sig3')}${NB}kg/h`);
 export const kmolh = (v) => (v == null || !Number.isFinite(v) ? DASH : `${sig(v, 4)}${NB}kmol/h`);
-export { DASH };
+export { DASH, sci, parseNum };
 
 /** Button. */
 export function button(text, { icon: ic, cls = '', title, onclick, pressed, label, disabled, 'aria-describedby': describedBy } = {}) {
@@ -95,9 +96,12 @@ export function sliderRow(opts) {
   const mark = h('span', { class: 'dl-range__plant', 'aria-hidden': 'true', title: 'plant value' });
   const wrap = h('div', { class: 'dl-range__wrap' }, range, mark);
   const help = opts.help ? h('span', { class: 'dl-slider__help', text: opts.help }) : null;
+  const msgId = `${id}-msg`;
+  const msg = h('span', { class: 'dl-slider__msg', id: msgId, role: 'status', 'aria-live': 'polite' });
+  box.setAttribute('aria-describedby', msgId);
   const row = h('div', { class: 'dl-slider' },
     h('label', { for: id, class: 'dl-slider__label' }, h('span', { text: opts.label }), opts.unit ? h('small', { text: opts.unit }) : null),
-    wrap, box, help);
+    wrap, box, help, msg);
   let value = opts.value;
   function show(v, fromBox = false) {
     value = v;
@@ -112,29 +116,51 @@ export function sliderRow(opts) {
     mark.hidden = false;
     mark.style.left = `calc(${(t * 100).toFixed(2)}% + ${(8 - 16 * t).toFixed(1)}px)`;
   }
-  range.addEventListener('input', () => { const v = fromPos(Number(range.value)); show(v); opts.onInput(v); });
+  const say = (text, bad = false) => {
+    msg.textContent = text;
+    box.classList.toggle('is-bad', bad);
+    box.setAttribute('aria-invalid', String(bad));
+  };
+  range.addEventListener('input', () => { const v = fromPos(Number(range.value)); say(''); show(v); opts.onInput(v); });
+  // Typed values: a decimal comma counts as a point; text that is not a number
+  // is reported and, on leaving the box, replaced by the last valid value;
+  // numbers outside the slider's range are held to it, with a message.
   const commit = () => {
-    const v = (opts.parse ?? parseNum)(box.value);
-    if (v == null || !Number.isFinite(v)) { box.classList.add('is-bad'); return; }
-    box.classList.remove('is-bad');
-    show(v, true);
+    const typed = parseNum(box.value);
+    if (typed == null) {
+      say(`“${box.value.trim().slice(0, 24)}” is not a number: type e.g. ${opts.fmt(value)}. The value stays at ${opts.fmt(value)}.`, true);
+      return false;
+    }
+    const v = Math.min(opts.max, Math.max(opts.min, typed));
+    say(v !== typed ? `Held to the range ${opts.fmt(opts.min)} to ${opts.fmt(opts.max)}: ${opts.fmt(v)}.` : '');
+    show(v);
     opts.onInput(v);
+    return true;
   };
   box.addEventListener('change', commit);
-  box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } });
+  box.addEventListener('blur', () => { if (parseNum(box.value) == null) { box.value = opts.fmt(value); box.classList.remove('is-bad'); box.setAttribute('aria-invalid', 'false'); } });
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); box.select(); } });
   show(opts.value);
   setPlant(opts.plant);
-  row.set = (v) => show(v);
+  row.set = (v) => { say(''); show(v); };
   row.setPlant = setPlant;
   row.get = () => value;
   row.setDisabled = (d) => { range.disabled = d; box.disabled = d; row.classList.toggle('is-disabled', d); };
   return row;
 }
-export function parseNum(s) {
-  const t = String(s).trim().replace(/−/g, '-').replace(/×10\^?/, 'e').replace(/,/g, '');
-  if (!t) return null;
-  const v = Number(t);
-  return Number.isFinite(v) ? v : null;
+
+/**
+ * Write text to the clipboard; resolves true on success, false otherwise, never
+ * throws. The lab copies only through this function (and lab.copy, which adds
+ * the toast and the copy-by-hand dialog). To use the twin's shared helper,
+ * replace the body with: return copyText(text);
+ */
+export async function clipboardWrite(text) {
+  try {
+    if (!navigator.clipboard?.writeText) return false;
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch { return false; }
 }
 
 /** Key-value rows: [[label, value, note?]] -> <dl>. */

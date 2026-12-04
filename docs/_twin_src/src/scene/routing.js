@@ -324,6 +324,8 @@ function laneOrder(ch, affinity) {
  * @param {Set<string>} [args.solids]   streams of conveyed solids
  * @param {Map} [args.channelUse] filled with channel id -> {spans: [[lo, hi], ...], tiers}: the stretches of each pipe way
  *                               that carry pipe in this scenario (the scene only builds steel there)
+ * @param {{has(key: string): boolean, log(text: string): void}} [args.trace]  developer aid for a Node run of the
+ *   router: says why a stream (key = stream id, `id:ways`, `id:<lane>`) found no free run. Never set by the scene.
  * @returns {Map<string, {id, points, mode, terminal}>}
  */
 export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08, gas = new Set(), intakes = new Set(), small = new Set(),
@@ -623,7 +625,7 @@ export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08,
           if (!all && !free(path, [e.unit, null])) {
             if (trace?.has(`${s.id}:ways`)) {
               const i = firstHit(s.id, r, path, [e.unit, null]);
-              console.log(`  way ${vi}/${k} of ${e.unit}: ${path[i - 1].p.map((q) => q.toFixed(2))} -> ${path[i].p.map((q) => q.toFixed(2))} hits ${describe(space.hit(s.id, path[i - 1].p, path[i].p, r, path[i].own, i === 1 ? e.unit : null))}`);
+              trace.log(`  way ${vi}/${k} of ${e.unit}: ${path[i - 1].p.map((q) => q.toFixed(2))} -> ${path[i].p.map((q) => q.toFixed(2))} hits ${describe(space.hit(s.id, path[i - 1].p, path[i].p, r, path[i].own, i === 1 ? e.unit : null))}`);
             }
             continue;
           }
@@ -661,7 +663,7 @@ export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08,
                 if (force || free(tagAll(pts, 'C', null))) { found = { w, x, pts: pts.slice(1) }; break search; }
                 if (trace?.has(`${s.id}:${lane}`)) {
                   const path = tagAll(pts, 'C', null), i = firstHit(s.id, r, path);
-                  console.log(`  j ${j} cx ${w.cx.toFixed(2)}: ${path[i - 1].p.map((q) => q.toFixed(2))} -> ${path[i].p.map((q) => q.toFixed(2))} hits ${describe(space.hit(s.id, path[i - 1].p, path[i].p, r, null))}`);
+                  trace.log(`  j ${j} cx ${w.cx.toFixed(2)}: ${path[i - 1].p.map((q) => q.toFixed(2))} -> ${path[i].p.map((q) => q.toFixed(2))} hits ${describe(space.hit(s.id, path[i - 1].p, path[i].p, r, null))}`);
                 }
               }
             }
@@ -707,7 +709,7 @@ export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08,
         let from = start, h = head;
         if (i === 0) {
           h = connect(waysS, headCache, lane, legs[0].ch, pass);
-          if (!h) { if (trace?.has(s.id)) console.log(`${s.id} lane ${lane} (y ${g.y}, c ${g.c.toFixed(2)}): no way onto it`); continue; }
+          if (!h) { if (trace?.has(s.id)) trace.log(`${s.id} lane ${lane} (y ${g.y}, c ${g.c.toFixed(2)}): no way onto it`); continue; }
           from = [h.x, g.y, g.c];
         } else {
           const [P, Q] = corner(i, geoms[i - 1], g);
@@ -723,7 +725,7 @@ export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08,
           end = [t.x, g.y, g.c];
         } else end = [job.xEnd, g.y, g.c];
         if (!free([{ p: from }, { p: end, own: null }])) {
-          if (trace?.has(s.id)) console.log(`${s.id} lane ${lane} (y ${g.y}, c ${g.c.toFixed(2)}): run ${from.map((v) => v.toFixed(1))} -> ${end.map((v) => v.toFixed(1))} hits ${describe(space.hit(s.id, from, end, r, null))}`);
+          if (trace?.has(s.id)) trace.log(`${s.id} lane ${lane} (y ${g.y}, c ${g.c.toFixed(2)}): run ${from.map((v) => v.toFixed(1))} -> ${end.map((v) => v.toFixed(1))} hits ${describe(space.hit(s.id, from, end, r, null))}`);
           continue;
         }
         const path = assemble(geoms.slice(0, last + 1), h, t);
@@ -752,7 +754,7 @@ export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08,
       const i = firstHit(s.id, r, path, stubs);
       const it = i < 0 ? null : space.hit(s.id, path[i - 1].p, path[i].p, r, path[i].own, i === 1 ? stubs[0] : i === path.length - 1 ? stubs[1] : null);
       best = { n: countHits(s.id, r, path, stubs), path, geoms: gs, tag: i < 0 ? '' : path[i].tag, against: describe(it), at: i < 0 ? null : path[i].p };
-      if (trace?.has(s.id)) console.log(`${s.id}: no free run. ways out ${waysS.length}, ways in ${waysD?.length ?? '-'}, budget left ${budget}, legs ${legs.map((l) => l.ch.id)}`);
+      if (trace?.has(s.id)) trace.log(`${s.id}: no free run. ways out ${waysS.length}, ways in ${waysD?.length ?? '-'}, budget left ${budget}, legs ${legs.map((l) => l.ch.id)}`);
       if (!final) {
         // Pipes laid earlier that stand in the nozzle's own way out (or in): they are taken up and laid again after this one.
         const inWay = new Set();
@@ -802,7 +804,7 @@ export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08,
     // take up what blocks this nozzle, lay this pipe, then the others again
     taken.set(job.s.id, n + 1);
     rips += 1;
-    if (trace?.has(job.s.id)) console.log(`${job.s.id}: taking up ${inWay}`);
+    if (trace?.has(job.s.id)) trace.log(`${job.s.id}: taking up ${inWay}`);
     for (const id of inWay) { space.removePath(id); routes.delete(id); }
     queue.unshift(job, ...inWay.map((id) => jobOf.get(id)));
   }

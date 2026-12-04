@@ -10,7 +10,7 @@
 // of the class-specific `extra` results. Pure: every function takes the raw
 // data object (data.raw) and a scenario id; unit-tested in tests/ui.test.mjs.
 
-import { agentName } from './format.js';
+import { agentName, num, pct } from './format.js';
 
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
 const sum = (a) => a.reduce((s, x) => s + (isNum(x) ? x : 0), 0);
@@ -394,6 +394,66 @@ export function areaSummary(raw, areaId, scId) {
 // `spec` is the display number format; `filters` the placeholder conversions.
 const R = (sc) => sc?.fermentation?.results ?? {};
 const tea = (sc) => sc?.tea ?? {};
+
+// ------------------------------------------------------ product prices
+// A scenario lists in validation.trace_products the alcohols it makes only in
+// traces; their minimum selling prices (and the MESP, an ethanol price) are
+// numerically defined but meaningless, so they are never shown as numbers.
+export const TRACE_NOTE = 'trace product here; its selling price is not meaningful';
+export const PRODUCTS = ['ethanol', 'isobutanol'];
+export const traceProducts = (sc) => (Array.isArray(sc?.validation?.trace_products) ? sc.validation.trace_products : []);
+export const isTrace = (sc, product) => traceProducts(sc).includes(product);
+/** The scenario's main product: the first alcohol that is made and is not a trace product. */
+export function mainProduct(sc) {
+  return PRODUCTS.find((p) => !isTrace(sc, p) && (tea(sc).production?.[p] ?? 0) > 0) ?? 'ethanol';
+}
+/** Minimum product selling price of a product, $/kg contained, or null (trace or not made). */
+export function mpspOf(sc, product) {
+  if (isTrace(sc, product)) return null;
+  const v = tea(sc).MPSP?.[product];
+  return isNum(v) ? v : null;
+}
+/** MESP ($/GGE), an ethanol price: null when ethanol is a trace product. */
+export const mespOf = (sc) => (isTrace(sc, 'ethanol') || !isNum(tea(sc).MESP_per_GGE) ? null : tea(sc).MESP_per_GGE);
+/** Why a product's price is not shown, as a sentence, or null when it is shown. */
+export function priceNA(sc, product) {
+  const P = product[0].toUpperCase() + product.slice(1);
+  if (isTrace(sc, product)) return `${P} is a ${TRACE_NOTE}.`;
+  if (!isNum(tea(sc).MPSP?.[product])) return `No ${product} is made in this scenario, so it has no selling price.`;
+  return null;
+}
+export const NO_IRR = 'no positive rate of return exists at market prices';
+
+/**
+ * The price part of the Economics narrative, built on the scenario's main
+ * product: [[title, sentence], ...]. Never quotes a trace product's price and
+ * never puts a missing value inside a sentence.
+ */
+export function marketStory(sc) {
+  const t = tea(sc);
+  const items = [];
+  const main = mainProduct(sc);
+  const Main = main[0].toUpperCase() + main.slice(1);
+  const mp = mpspOf(sc, main);
+  const market = t.prices?.[main];
+  if (isNum(mp) && isNum(market)) {
+    const gap = market - mp;
+    const irr = isNum(t.IRR) ? `the IRR (${pct(t.IRR, 1)})` : null;
+    const verdict = gap > 0
+      ? `The ${num(gap, '0.3f')} $/kg margin is why ${irr ?? 'the return'} beats the hurdle.`
+      : irr ? `It falls ${num(-gap, '0.3f')} $/kg short, so ${irr} misses the hurdle.`
+        : `It falls ${num(-gap, '0.3f')} $/kg short, and ${NO_IRR}.`;
+    items.push(['Market vs. minimum price', `${Main} sells at ${num(market, '0.3f')} $/kg of ${main} contained; the plant needs ${num(mp, '0.3f')} $/kg (same basis) to earn 15 %. ${verdict}`]);
+  } else if (!isNum(t.IRR)) {
+    items.push(['Return', `At market prices ${NO_IRR}.`]);
+  }
+  const traces = PRODUCTS.filter((p) => p !== main && isTrace(sc, p) && (t.production?.[p] ?? 0) > 0);
+  if (traces.length) {
+    items.push(['Trace products', traces.map((p) => `${priceNA(sc, p)} Only ${num(t.production[p], 'sig3')} kg/h is made, so its minimum price is left out.`).join(' ')]);
+  }
+  return items;
+}
+
 export const KPIS = [
   { id: 'ethanol', label: 'Ethanol', group: 'Production', units: 'kt/y', filters: ['kt/y'], spec: 'sig3', better: 'up',
     get: (sc) => tea(sc).production?.ethanol,
@@ -402,13 +462,13 @@ export const KPIS = [
     get: (sc) => tea(sc).production?.isobutanol,
     def: 'Isobutanol product leaving storage, kilotonnes per year. Zero for the ethanol-only strain.' },
   { id: 'mpsp_etoh', label: 'MPSP ethanol', group: 'Price', units: '$/kg', spec: '0.3f', better: 'down',
-    get: (sc) => tea(sc).MPSP?.ethanol,
+    product: 'ethanol', get: (sc) => mpspOf(sc, 'ethanol'),
     def: 'Minimum product selling price of ethanol, per kg of ethanol contained in the (denatured) product: the price that gives a 15 % IRR with every other product at its market price.' },
   { id: 'mpsp_ibo', label: 'MPSP isobutanol', group: 'Price', units: '$/kg', spec: '0.3f', better: 'down',
-    get: (sc) => tea(sc).MPSP?.isobutanol,
+    product: 'isobutanol', get: (sc) => mpspOf(sc, 'isobutanol'),
     def: 'Minimum selling price of isobutanol, per kg of isobutanol contained in the product, at a 15 % IRR with ethanol at its market price. Empty when the plant makes no isobutanol.' },
   { id: 'mesp', label: 'MESP', group: 'Price', units: '$/GGE', spec: '0.2f', better: 'down',
-    get: (sc) => tea(sc).MESP_per_GGE,
+    product: 'ethanol', get: mespOf,
     def: 'Minimum ethanol selling price per gallon of gasoline equivalent (same energy as one gallon of gasoline).' },
   { id: 'irr', label: 'IRR', group: 'Return', units: '%', spec: '1f', better: 'up', scale: 100,
     get: (sc) => tea(sc).IRR,
@@ -460,9 +520,9 @@ export function compareGroups(raw) {
       { id: 'p_etoh', label: 'Ethanol', units: 'kt/y', spec: 'sig3', better: 'up', get: (sc) => kty(P(sc).ethanol) },
       { id: 'p_ibo', label: 'Isobutanol', units: 'kt/y', spec: 'sig3', better: 'up', get: (sc) => kty(P(sc).isobutanol) },
       { id: 'p_ddgs', label: 'DDGS', units: 'kt/y', spec: 'sig3', better: null, get: (sc) => kty(P(sc).DDGS) },
-      { id: 'mpsp_etoh', label: 'MPSP EtOH', units: '$/kg', spec: '0.3f', better: 'down', get: (sc) => tea(sc).MPSP?.ethanol },
-      { id: 'mpsp_ibo', label: 'MPSP IBO', units: '$/kg', spec: '0.3f', better: 'down', get: (sc) => tea(sc).MPSP?.isobutanol },
-      { id: 'mesp', label: 'MESP', units: '$/GGE', spec: '0.2f', better: 'down', get: (sc) => tea(sc).MESP_per_GGE },
+      { id: 'mpsp_etoh', label: 'MPSP EtOH', units: '$/kg', spec: '0.3f', better: 'down', product: 'ethanol', get: (sc) => mpspOf(sc, 'ethanol') },
+      { id: 'mpsp_ibo', label: 'MPSP IBO', units: '$/kg', spec: '0.3f', better: 'down', product: 'isobutanol', get: (sc) => mpspOf(sc, 'isobutanol') },
+      { id: 'mesp', label: 'MESP', units: '$/GGE', spec: '0.2f', better: 'down', product: 'ethanol', get: mespOf },
       { id: 'irr', label: 'IRR', units: '%', spec: '1f', better: 'up', get: (sc) => (isNum(tea(sc).IRR) ? tea(sc).IRR * 100 : null) },
       { id: 'npv', label: 'NPV', units: 'M$', spec: '1f', better: 'up', get: (sc) => M(tea(sc).NPV) },
     ] },
@@ -503,6 +563,7 @@ const Q = {
   kWm3: { units: 'kW/m³' }, U: { units: 'kW/(m²·K)' },
 };
 const EXTRA = {
+  mccabe_thiele_valid: ['McCabe–Thiele construction valid', Q.n],
   T: ['Temperature', Q.K], P: ['Pressure', Q.Pa], T_in: ['Inlet temperature', Q.K], T_out: ['Outlet temperature', Q.K],
   P_in: ['Inlet pressure', Q.Pa], P_out: ['Outlet pressure', Q.Pa], T_bottoms: ['Bottoms temperature', Q.K],
   T_distillate: ['Distillate temperature', Q.K], T_min_approach: ['Minimum approach ΔT', Q.dK], LMTD: ['Log-mean ΔT', Q.dK],
@@ -551,7 +612,8 @@ const EXTRA = {
   new_process_exchangers: ['New process-process exchangers', Q.n], new_utility_exchangers: ['New utility exchangers', Q.n],
   integrated_units: ['Integrated units', Q.n], LHK: ['Light / heavy key', Q.n],
 };
-const HIDDEN_EXTRA = new Set(['stages', 'flow_units', 'bypassed', 'heat_utilities_counted_twice']);
+// mccabe_thiele_reason is shown as a note with the stage profile (inspector design view)
+const HIDDEN_EXTRA = new Set(['stages', 'flow_units', 'bypassed', 'heat_utilities_counted_twice', 'mccabe_thiele_reason']);
 
 /**
  * Readable rows of a unit's `extra`: [{key, label, value, units, raw}].
@@ -565,13 +627,13 @@ export function extraRows(extra) {
     // views (stage chart, distillation lab); a key-value row cannot show them
     if (typeof raw === 'object' && !Array.isArray(raw)) continue;
     if (Array.isArray(raw) && raw.some((v) => v != null && typeof v === 'object')) continue;
-    let label; let q;
+    let label; let q; let auto = false;
     const m = /^(distillate|bottoms|aqueous|organic|product)_([wx])_(.+)$/.exec(key);
     if (EXTRA[key]) [label, q] = EXTRA[key];
     else if (m) {
       label = `${m[3]} in ${m[1]}`;
       q = m[2] === 'x' ? Q.x : Q.w;
-    } else { label = key.replace(/_/g, ' '); q = Q.n; }
+    } else { label = key.replace(/_/g, ' '); q = Q.n; auto = true; }
     let units = q.units;
     if (key === 'flow' && extra.flow_units) units = extra.flow_units.replace('hr', 'h');
     const convert = (v) => {
@@ -582,7 +644,7 @@ export function extraRows(extra) {
       return v;
     };
     const value = Array.isArray(raw) ? raw.map(convert) : convert(raw);
-    rows.push({ key, label: label.charAt(0).toUpperCase() + label.slice(1), value, units, pct: !!q.pct, raw });
+    rows.push({ key, label: label.charAt(0).toUpperCase() + label.slice(1), value, units, pct: !!q.pct, raw, auto });
   }
   return rows;
 }

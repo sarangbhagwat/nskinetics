@@ -66,12 +66,21 @@ export async function createScene(container, ctx) {
   canvas.tabIndex = 0;
   canvas.setAttribute('role', 'application');
   canvas.setAttribute('aria-label', '3D view of the plant. Drag to orbit, scroll to zoom. Keyboard: arrow keys orbit, plus and minus zoom, F frames the selection, H or Home shows the whole plant, Escape clears the selection.');
+  // No WebGL (switched off, blocked, or no graphics driver): one clear error
+  // before anything is put into the container. The shell keeps the other
+  // workspaces and says that the 3D view is unavailable.
+  const noWebGL = (cause) => Object.assign(new Error('WebGL is not available', { cause }), { code: 'NO_WEBGL' });
   let renderer;
   try {
+    // three.js needs WebGL 2; ask on a throwaway canvas so that a refusal is not logged as an error
+    const probe = document.createElement('canvas').getContext('webgl2');
+    if (!probe) throw new Error('this browser gave no WebGL 2 context');
+    probe.getExtension('WEBGL_lose_context')?.loseContext();
     renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
     if (!renderer.getContext()) throw new Error('no context');
   } catch (err) {
-    throw new Error('WebGL is not available in this browser or is disabled', { cause: err });
+    try { renderer?.dispose(); } catch { /* nothing to free */ }
+    throw noWebGL(err);
   }
   if (getComputedStyle(container).position === 'static') container.style.position = 'relative';
   container.appendChild(canvas);
@@ -88,8 +97,16 @@ export async function createScene(container, ctx) {
   let palette = THEMES[themeName];
   let disposed = false, contextLost = false;
   let dirty = true, labelsDirty = true;
-  const invalidate = () => { dirty = true; };
-  const invalidateAll = () => { dirty = true; labelsDirty = true; };
+  // The frame loop sleeps while nothing moves and nothing is dirty; whatever
+  // changes the picture goes through invalidate(), which wakes it.
+  let raf = 0, looping = false, last = 0;
+  const wake = () => {
+    if (raf || !looping || disposed) return;
+    last = performance.now();
+    raf = requestAnimationFrame(frame);
+  };
+  const invalidate = () => { dirty = true; wake(); };
+  const invalidateAll = () => { dirty = true; labelsDirty = true; wake(); };
 
   const rig = new CameraRig(canvas, { onChange: invalidateAll, reducedMotion: () => !!state.reducedMotion });
   const env = new Environment(renderer, scene);
@@ -119,7 +136,6 @@ export async function createScene(container, ctx) {
   busy(true);
   // let the status line paint before the work starts (the timeout covers a hidden tab, where no frame comes)
   await new Promise((resolve) => { requestAnimationFrame(() => resolve()); setTimeout(resolve, 80); });
-  if (disposed) return null;
   const buildStats = {};
   let t = performance.now();
   // outlines computed at build time (tools/gen_envelopes.mjs); what the table lacks is measured now
@@ -127,7 +143,6 @@ export async function createScene(container, ctx) {
   const sizes = await plant.measureEnvelopes(yieldNow);
   buildStats.measureMs = performance.now() - t;
   buildStats.envelopes = envelopeStats();
-  if (disposed) return null;
   const layout = computeLayout(data, sizes);
   plant.setLayout(layout);
   plant.palette = palette;
@@ -143,7 +158,6 @@ export async function createScene(container, ctx) {
     return yieldNow();
   });
   buildStats.equipmentMs = performance.now() - t;
-  if (disposed) return null;
 
   // What kind of thing each stream is wherever it flows (must not depend on
   // the scenario, or the plot plan would change with it): a gas (vents go up
@@ -292,7 +306,7 @@ export async function createScene(container, ctx) {
     for (const x of tags) pins.add(`tag:${x.id}`);
     if (highlight.active) for (const id of highlight.units) pins.add(`unit:${id}`);
     labels.setPinned(pins);
-    labelsDirty = true; dirty = true;
+    invalidateAll();
   }
 
   /** Outline the selected, hovered and highlighted units (after anything that may have rebuilt them). */
@@ -540,7 +554,7 @@ export async function createScene(container, ctx) {
     invalidateAll();
   }
 
-  let time = 0, last = performance.now(), lastRender = 0, fps = 0, frameMs = 0, raf = 0;
+  let time = 0, lastRender = 0, fps = 0, frameMs = 0;
   const lastInfo = { drawCalls: 0, triangles: 0 };
   const flowRunning = () => !!state.flowAnimation && !state.reducedMotion && !document.hidden && (pipes.hasFlow || plant.animated.length > 0);
 
@@ -566,7 +580,7 @@ export async function createScene(container, ctx) {
   }
 
   function frame(now) {
-    raf = requestAnimationFrame(frame);
+    raf = 0;
     const real = Math.max(0, (now - last) / 1000);
     const dt = Math.min(0.1, real);
     last = now;
@@ -575,8 +589,9 @@ export async function createScene(container, ctx) {
     const animating = flowRunning();
     if (animating) { time += dt; plant.update(dt, time, true); }
     if (moving) labelsDirty = true;
-    if (!sized || contextLost) return;
-    if (!(dirty || moving || animating)) { lastRender = 0; return; }
+    if (!sized || contextLost) return;                                        // resize() / the restored context wake the loop
+    if (!(dirty || moving || animating)) { lastRender = 0; return; }          // asleep until the next invalidate()
+    raf = requestAnimationFrame(frame);
     // only the flow animation is running: half rate is plenty and halves the GPU load
     if (animating && !moving && !dirty && now - lastRender < 30) return;
     render(now);
@@ -650,12 +665,12 @@ export async function createScene(container, ctx) {
         box = new THREE.Box3(pos.clone().add(new THREE.Vector3(-2, -0.5, -2)), pos.clone().add(new THREE.Vector3(2, 0.5, 2)));
       }
       labels.set('play', [{ id, text: playbackText(frame), sub: '', pos, box, size: 10, progress }]);
-      labelsDirty = true;
+      invalidateAll();
     } else if (playback) {
       playback = null;
       applyCutaway();
       labels.set('play', []);
-      labelsDirty = true;
+      invalidateAll();
     }
     if (shown || id) invalidate();
   });
@@ -672,6 +687,8 @@ export async function createScene(container, ctx) {
     labels.setTheme(name);
     restyle();
     invalidateAll();
+    // the pipe colours of pipeLegend() are those of the new theme from here on
+    bus.emit('scene:theme-applied', { theme: name });
     // Colours the library bakes for the theme at build time (liquids coloured from the composition) only
     // change with a rebuild: make the equipment afresh in the background, a few units per frame.
     switching = switching.then(async () => {
@@ -793,7 +810,8 @@ export async function createScene(container, ctx) {
   resize();
   buildStats.totalMs = performance.now() - t0;
   busy(false);
-  raf = requestAnimationFrame(frame);
+  looping = true;
+  wake();
 
   // ------------------------------------------------------------ test hooks
   const _v = new THREE.Vector3();
@@ -806,26 +824,26 @@ export async function createScene(container, ctx) {
   }
   /** First of the sample points at which a pick really returns the target. */
   function screenPosition(type, id, samples) {
-    let first = null;
-    for (const p of samples) {
-      const c = toClient(p);
-      first ??= c;
+    // A pointer reports whole pixels: test whole pixels, and return the one that was tested.
+    const picks = (x, y) => { const hit = picker.pick(x, y, 5); return !!hit && hit.type === type && hit.id === id; };
+    const pts = samples.map(toClient);
+    for (const c of pts) {
       if (!c.inView) continue;
-      // the same tolerance as a mouse click, and one pixel around it for the rounding of a real pointer
-      const ok = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dy]) => {
-        const hit = picker.pick(c.x + dx, c.y + dy, 5);
-        return hit && hit.type === type && hit.id === id;
-      });
-      if (ok) return { x: Math.round(c.x), y: Math.round(c.y), visible: true };
+      const x = Math.round(c.x), y = Math.round(c.y);
+      // robust: the pixel and its four neighbours all pick the target
+      if ([[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dy]) => picks(x + dx, y + dy))) return { x, y, visible: true };
     }
-    // a thin pipe among others on a rack, seen from afar, is only a pixel wide: the exact point still picks it
-    for (const p of samples) {
-      const c = toClient(p);
+    // A thin pipe among others on a rack, seen from afar, is a pixel or two wide: the
+    // pixel on it still picks it, its neighbours may belong to the next pipe.
+    for (const c of pts) {
       if (!c.inView) continue;
-      const hit = picker.pick(c.x, c.y, 5);
-      if (hit && hit.type === type && hit.id === id) return { x: c.x, y: c.y, visible: true, fine: true };
+      const x = Math.round(c.x), y = Math.round(c.y);
+      for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+        if (picks(x + dx, y + dy)) return { x: x + dx, y: y + dy, visible: true, fine: true };
+      }
     }
-    return first ? { x: first.x, y: first.y, visible: false } : null;
+    const first = pts[0];
+    return first ? { x: Math.round(first.x), y: Math.round(first.y), visible: false } : null;
   }
 
   const api = {

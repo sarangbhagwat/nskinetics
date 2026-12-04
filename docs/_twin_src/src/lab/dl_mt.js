@@ -31,6 +31,7 @@
 //   At most 100 steps per section (BioSTEAM raises "stages > 100").
 
 import { alphaOf } from './dl_eq.js';
+import { sci, DASH } from './dl_fmt.js';
 
 export const MAX_STEPS_PER_SECTION = 100;
 export const Q_NUDGE = 1e-4;
@@ -401,9 +402,9 @@ export function stageAlphas(eq, st) {
 }
 
 function g(v, d = 3) {
-  if (v == null || !Number.isFinite(v)) return String(v);
+  if (v == null || !Number.isFinite(v)) return DASH;
   const a = Math.abs(v);
-  if (a !== 0 && (a < 1e-3 || a >= 1e5)) return v.toExponential(d - 1);
+  if (a !== 0 && (a < 1e-3 || a >= 1e5)) return sci(v, d);
   return Number(v.toPrecision(d)).toString();
 }
 export { g as sig };

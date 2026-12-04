@@ -475,3 +475,59 @@ test('phase oddities: liquid water above its boiling point is flagged', async ()
   const flagged = Object.entries(A).filter(([, x]) => phaseOddity(x)).map(([k]) => k);
   assert.ok(flagged.length < 15, `flagged ${flagged}`);
 });
+
+// ------------------------------------------------- batch 4 (robustness)
+test('W1: no trace-product price is a number anywhere; narratives name the main product', async () => {
+  const M = await import('../src/ui/metrics.js');
+  const hours = raw.meta.operating_hours;
+  const priceCols = compareGroups(raw).flatMap((g) => g.cols).filter((c) => c.product);
+  assert.deepEqual(priceCols.map((c) => c.id).sort(), ['mesp', 'mpsp_etoh', 'mpsp_ibo']);
+  const priceKpis = KPIS.filter((k) => k.product);
+  assert.deepEqual(priceKpis.map((k) => k.id).sort(), ['mesp', 'mpsp_etoh', 'mpsp_ibo']);
+  const ec = await import('../src/ui/economics.js').catch(() => null); // DOM-free import
+  const inds = ec ? ec.INDICATORS.filter((i) => i.product) : [];
+  let traceSeen = 0;
+  for (const id of ids) {
+    const sc = data.scenario(id);
+    const trace = M.traceProducts(sc);
+    for (const p of trace) {
+      traceSeen++;
+      assert.equal(M.mpspOf(sc, p), null, `${id} ${p}`);
+      assert.match(M.priceNA(sc, p), /trace product here; its selling price is not meaningful/);
+      for (const c of [...priceCols, ...priceKpis].filter((x) => x.product === p)) {
+        assert.equal(c.get(sc), null, `${id} ${c.id}`);
+        if (c.filters || c.scale) assert.equal(kpiValue(c, sc, hours), null);
+      }
+      for (const i of inds.filter((x) => x.product === p)) assert.equal(i.get(sc.tea, sc), null, `${id} ${i.id}`);
+    }
+    const main = M.mainProduct(sc);
+    assert.ok(!trace.includes(main), `${id}: main product ${main} is a trace product`);
+    assert.ok(Number.isFinite(M.mpspOf(sc, main)), `${id}: main MPSP`);
+    const story = M.marketStory(sc);
+    const text = story.map(([a, b]) => `${a} ${b}`).join(' ');
+    assert.match(story[0][1], new RegExp(`^${main[0].toUpperCase()}${main.slice(1)} sells at`), id);
+    for (const p of trace) {
+      const v = sc.tea.MPSP?.[p];
+      if (Number.isFinite(v)) assert.ok(!text.includes(num(v, '0.3f')), `${id}: ${p} MPSP quoted`);
+    }
+    assert.ok(!/—|\bnull\b|undefined|NaN/.test(text), `${id}: ${text}`);
+    if (!Number.isFinite(sc.tea.IRR)) assert.match(text, /no positive rate of return exists at market prices/);
+  }
+  assert.equal(traceSeen, 8, 'trace products in the data');
+  assert.equal(inds.length, 3, 'economics indicators importable without a DOM');
+  assert.equal(M.mainProduct(data.scenario('opt_IBO_yield')), 'isobutanol');
+  assert.match(M.marketStory(data.scenario('opt_IBO_yield'))[0][1], /needs 1\.853 \$\/kg/);
+});
+
+test('W2: every extra shown in the inspector has an explicit label (no raw keys)', () => {
+  const auto = new Set();
+  for (const id of ids) {
+    for (const [uid, st] of Object.entries(raw.scenarios[id].units)) {
+      for (const r of extraRows(st.extra)) if (r.auto) auto.add(`${uid}.${r.key}`);
+    }
+  }
+  assert.deepEqual([...auto], []);
+  const d = extraRows(raw.scenarios.B.units.D201.extra);
+  assert.ok(d.some((r) => r.label === 'McCabe–Thiele construction valid'));
+  assert.ok(!d.some((r) => r.key === 'mccabe_thiele_reason'));
+});

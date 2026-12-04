@@ -8,7 +8,6 @@
 // The Exercises workspace: catalogue with filters and progress, the player
 // for numeric and multiple-choice exercises, and the instructor's answer key.
 import { COURSES } from '../../content/units.js';
-import { fmt } from '../../content/placeholders.js';
 import { parseAnswer, checkAnswer, toleranceText } from './answers.js';
 import {
   exerciseView, pickScenario, answerText, answerKeyRow, answerKeyTSV, answerKeyMarkdown,
@@ -388,7 +387,7 @@ export function mountExercises(el, rt) {
       h('div', { class: 'lrn-answer__row' },
         h('div', { class: 'lrn-inputwrap' }, input, units ? h('span', { class: 'lrn-inputwrap__unit', 'aria-hidden': 'true', text: units }) : null),
         button({ label: 'Check', kind: 'primary', type: 'submit', class: 'lrn-check' })),
-      h('p', { class: 'lrn-help', id: 'lrn-answer-help', text: `Accepted within ${toleranceText(view.tolerance)}. Decimal point or comma; 1.2e3 and 1.2×10^3 both work.` })));
+      h('p', { class: 'lrn-help', id: 'lrn-answer-help', text: `Accepted within ${toleranceText(view.tolerance, view.answer, view.units)}. Decimal point or comma; 1.2e3 and 1.2×10^3 both work.` })));
     } else {
       const name = `lrn-choice-${ex.id}`;
       frag.push(h('form', {
@@ -482,7 +481,7 @@ export function mountExercises(el, rt) {
         : view.steps.map((s) => h('p', null, rt.rich(s))),
       type === 'numeric'
         ? h('p', { class: 'lrn-sol__answer' }, 'Answer: ', h('strong', { class: 'lrn-num', text: `${answerText(view.answer)}${units ? ` ${units}` : ''}` }),
-          h('span', { class: 'lrn-muted', text: ` (accepted within ${toleranceText(view.tolerance)})` }))
+          h('span', { class: 'lrn-muted', text: ` (accepted within ${toleranceText(view.tolerance, view.answer, view.units)})` }))
         : h('p', { class: 'lrn-sol__answer' }, 'Answer: ', h('strong', { text: `${view.correct})` }), ' ', view.choices.find((x) => x.id === view.correct)?.text || ''));
   }
 
@@ -514,7 +513,7 @@ export function mountExercises(el, rt) {
     if (res.verdict === 'correct') {
       c.feedback = {
         verdict: 'correct', title: 'Correct.',
-        message: `The data give ${answerText(view.answer)}${units ? ` ${units}` : ''}; your ${fmt(res.value, 'sig4')} is within ${toleranceText(view.tolerance)}. Open the worked solution to compare your method.`,
+        message: `The data give ${answerText(view.answer)}${units ? ` ${units}` : ''}; your ${answerText(res.value)} is within ${toleranceText(view.tolerance, view.answer, view.units)}. Open the worked solution to compare your method.`,
       };
     } else {
       c.feedback = { verdict: res.verdict, message: res.message };

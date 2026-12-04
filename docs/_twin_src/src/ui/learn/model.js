@@ -17,6 +17,8 @@
 //   stopDwellMs(stop)                 auto-play time of a stop
 import { resolvePath, formatValue, fmt, extractPlaceholders } from '../../content/placeholders.js';
 import { renderLive, pathRef, exerciseRefs } from './text.js';
+import { toleranceText } from './answers.js';
+import { sci } from '../format.js';
 
 // ------------------------------------------------------------- progress
 const STORAGE_KEY = 'nskinetics.twin.learn.v1';
@@ -142,9 +144,16 @@ export function pickScenario(ex, scenarioIds, active) {
 
 const filtersOf = (spec) => String(spec || 'sig4').split('|').map((f) => f.trim()).filter(Boolean);
 
-/** Display text of an answer value: four significant figures, true minus sign. */
+/**
+ * Display text of an answer value: four significant figures, true minus sign.
+ * Very small and very large values are written the way the rest of the
+ * application writes them (src/ui/format.js `sci`): 1.234×10⁻⁷, not 0.0000001234.
+ */
 export function answerText(value) {
-  return Number.isFinite(value) ? fmt(value, 'sig4') : '';
+  if (!Number.isFinite(value)) return '';
+  const a = Math.abs(value);
+  if (a !== 0 && (a < 1e-3 || a >= 1e15)) return sci(value, 4);
+  return fmt(value, 'sig4');
 }
 
 /**
@@ -203,7 +212,7 @@ export function answerKeyRow(ex, data, scenarioIds, active) {
   } else {
     row.answer = answerText(view.answer);
     row.units = view.units === '-' ? '' : view.units;
-    row.tolerance = `±${Number((view.tolerance * 100).toPrecision(2))} %`;
+    row.tolerance = toleranceText(view.tolerance, view.answer, row.units);
   }
   row.solution = view.steps.join(' ');
   return row;

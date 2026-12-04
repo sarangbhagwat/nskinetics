@@ -106,7 +106,12 @@ export function createLegend(host, ctx, ui) {
           h('span', { text: ` (drawn uncoloured): ${total - n} of ${total} ${what}${scale.target === 'streams' ? ', for example no flow' : ', for example idle units or utility facilities'}.` }))));
     }
   }
-  for (const k of ['overlay', 'scenario', 'theme']) bus.on(`state:${k}`, render);
+  for (const k of ['overlay', 'scenario']) bus.on(`state:${k}`, render);
+  // the pipe swatches read the scene's theme colours, which the scene applies a
+  // microtask after state:theme: redraw on its signal (and, without a scene,
+  // on the next frame after the change)
+  bus.on('scene:theme-applied', render);
+  bus.on('state:theme', () => { if (!ctx.scene) requestAnimationFrame(render); });
   bus.on('ui:layout', ({ left = 0, right = 0 } = {}) => {
     if (userSet) return;
     const want = window.innerWidth < 900 || window.innerWidth - left - right < 560;

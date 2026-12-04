@@ -13,10 +13,11 @@
 import { listColumns, plantColumn, ethanolRectifier, decanterAnalysis, sieveAnalysis, isobutanolScenarios, estimatePerformance } from './dl_plant.js';
 import { designColumn, totalReflux, sig as g } from './dl_mt.js';
 import { massFrac } from './dl_eq.js';
+import { sci, DASH } from './dl_fmt.js';
 
 const pct = (v) => `${Math.round(v * 100)} %`;
 const C = (K) => `${(K - 273.15).toFixed(1)} °C`;
-const c3 = (v) => (Math.abs(v) < 1e-3 ? v.toExponential(1) : Number(v.toPrecision(3)).toString());
+const c3 = (v) => (v == null || !Number.isFinite(v) ? DASH : Math.abs(v) < 1e-3 && v !== 0 ? sci(v, 2) : Number(v.toPrecision(3)).toString());
 const wtp = (w) => `${(w * 100).toFixed(w > 0.995 ? 2 : 1)} wt %`;
 const MWs = (kJh) => `${Number((kJh / 3.6e6).toPrecision(3))} MW`;
 

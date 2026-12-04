@@ -9,7 +9,7 @@
 import { h, icon, iconButton, nextId } from './dom.js';
 import { openPopover, deltaEl } from './widgets.js';
 import { jargonLine, num, delta } from './format.js';
-import { KPIS, kpiValue } from './metrics.js';
+import { KPIS, kpiValue, priceNA } from './metrics.js';
 import { OVERLAYS } from '../core/overlays.js';
 
 export const THEME_ORDER = ['auto', 'light', 'dark'];
@@ -91,16 +91,11 @@ export function createTopbar(el, ctx, ui) {
     const ref = cmpId2 ? data.scenario(cmpId2) : null;
     strip.replaceChildren();
     strip.classList.toggle('has-compare', !!ref);
-    const trace = sc.validation?.trace_products ?? [];
     for (const k of KPIS) {
       const v = kpiValue(k, sc, hours);
       const raw = k.get(sc);
-      let valTxt = v == null ? '—' : num(v, k.spec);
-      let note = '';
-      if (k.id === 'mpsp_ibo' && (v == null || (Array.isArray(trace) && trace.includes('isobutanol')))) {
-        valTxt = v == null ? 'n/a' : valTxt;
-        note = v == null ? 'No isobutanol is made in this scenario, so it has no selling price.' : 'Isobutanol is a trace product here; its MPSP is not meaningful.';
-      }
+      const note = k.product && v == null ? priceNA(sc, k.product) ?? '' : '';
+      const valTxt = v == null ? (k.product ? 'n/a' : '—') : num(v, k.spec);
       let tipExtra = '';
       if (k.filters?.includes('kt/y') && Number.isFinite(raw)) tipExtra = ` ${num(raw, '0f')} kg/h at ${num(hours, '0f')} h/y.`;
       const li = h('li', { class: `tw-kpi${v == null ? ' is-empty' : ''}`, tabindex: strip.children.length === kpiFocus ? '0' : '-1', 'data-i': String(strip.children.length),
