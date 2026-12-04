@@ -143,6 +143,8 @@ export function createDecanterView(host, lab) {
     const t = lab.raw.thermo.isobutanol_water, lle = t.lle, bin = dec.binodal;
     const T = S.decT ?? dec.T;
     const tie = bin.at(T);
+    // drop the binodal's LLE-solver outliers (57.5 and 85.0 °C in the exported data, see makeBinodal
+    // in dl_eq.js); the data file is untouched, the points are only drawn as hollow rings
     const keep = bin.T.map((_, i) => i).filter((i) => !bin.outliers.some((o) => o.index === i));
     const dewL = t.y.map((y, i) => [y, t.T[i]]).filter((p, i) => t.x[i] <= lle.x_aqueous);
     const dewR = t.y.map((y, i) => [y, t.T[i]]).filter((p, i) => t.x[i] >= lle.x_organic);

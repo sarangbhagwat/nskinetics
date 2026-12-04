@@ -89,7 +89,7 @@ export function createAzeotropeView(host, lab) {
         { id: 'nmin', label: 'Nmin (total reflux)', color: 'var(--text)', x: pts.map((p) => p.y_top), y: pts.map((p) => p.Nmin) },
         { id: 'n12', label: 'N at 1.2 × Rmin (pinch)', color: 'var(--accent)', dashed: true, x: pts.filter((p) => p.N12).map((p) => p.y_top), y: pts.filter((p) => p.N12).map((p) => p.N12) },
       ],
-      xLabel: 'distillate spec x_D (mole fraction ethanol)', yLabel: 'Stages', height: 200,
+      xLabel: 'distillate spec x_D (mole fraction ethanol)', yLabel: 'N (steps + 1)', height: 200,
       markers: [{ x: xD, label: 'plant' }, { x: az.x, label: 'azeotrope', color: 'var(--bad)' }],
       xDomain: [pts[0].y_top, az.x + (az.x - pts[0].y_top) * 0.04],
       legend: true, ariaLabel: 'Stages needed against the distillate specification approaching the azeotrope',
@@ -98,7 +98,7 @@ export function createAzeotropeView(host, lab) {
     if (!nChart) nChart = lineChart(nHost, nOpts); else nChart.update(nOpts);
     const last = pts[pts.length - 1];
     const first = pts[0];
-    nNote.textContent = `Computed live by stepping on the model curve (x_B, z_F and q of ${pc.unit.label} held). At x_D = ${comp(first.y_top)} even total reflux needs ${first.Nmin} stages; ${sig(last.gap, 1)} short of the azeotrope it needs ${last.Nmin}, and at 1.2 × the pinch reflux ${last.N12 ?? 'more than 400'}. At x_D = ${comp(az.x)} no number of stages suffices.`;
+    nNote.textContent = `Computed live by stepping on the model curve (x_B, z_F and q of ${pc.unit.label} held). Stage counts are BioSTEAM’s N (equilibrium steps + 1). At x_D = ${comp(first.y_top)} even total reflux needs N = ${first.Nmin}; ${sig(last.gap, 1)} short of the azeotrope it needs ${last.Nmin}, and at 1.2 × the pinch reflux ${last.N12 ?? 'more than 400'}. At x_D = ${comp(az.x)} no number of stages suffices.`;
 
     // sieves
     const sv = sieveAnalysis(raw, sid);

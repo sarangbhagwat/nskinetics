@@ -13,7 +13,7 @@
 import { lineChart } from '../ui/charts.js';
 import { mccabeChart, legendList } from './dl_svg.js';
 import { h, button, segmented, sliderRow, note, comp, wt, MW, sig, degC, units, kmolh, term, details, DASH } from './dl_ui.js';
-import { designColumn, stageTable, totalReflux, STATUS, sig as gsig0 } from './dl_mt.js';
+import { designColumn, stageTable, totalReflux, minimumStagesSummary, COUNTING, STATUS, sig as gsig0 } from './dl_mt.js';
 
 const gsig = (v, ...a) => (v == null || !Number.isFinite(v) ? DASH : gsig0(v, ...a));
 import { estimatePerformance } from './dl_plant.js';
@@ -247,14 +247,14 @@ export function createMTView(host, lab) {
     const [LK] = pc.LHK;
     const pE = pc.calibration.E;
     const rows = [
-      ['Theoretical stages N', String(e.theoretical_stages), d.N ?? DASH, 'BioSTEAM counts the staircase points: steps + 1'],
-      ['Actual trays', String(e.actual_stages), est?.Nactual ?? DASH, `efficiency ${Math.round(pE * 100)} % (N/actual ${Math.round(e.stage_efficiency * 100)} %)`],
-      ['Feed stage (from top)', String(e.theoretical_feed_stage), d.feed?.fromTop ?? DASH],
+      ['Theoretical stages N', String(e.theoretical_stages), d.N ?? DASH, `BioSTEAM’s count: ${e.theoretical_stages - 1} equilibrium steps + 1`],
+      ['Actual trays', String(e.actual_stages), est?.Nactual ?? DASH, `from N by BioSTEAM’s rule, efficiency ${Math.round(pE * 100)} % (N/actual ${Math.round(e.stage_efficiency * 100)} %)`],
+      ['Feed stage (from top)', String(e.theoretical_feed_stage), d.feed?.fromTop ?? DASH, 'on N’s count'],
       ['Reflux ratio R', gsig(mt.R), gsig(d.R)],
       ['Rmin used (BioSTEAM)', gsig(mt.Rmin), gsig(d.Rmin), pc.floorActive ? 'enforced floor' : 'q-line intersection'],
       ['R / Rmin', gsig(mt.k), d.k != null ? gsig(d.k) : DASH],
       ['Rmin, pinch check', pinchTxt(pc.design.Rmin_pinch), pinchTxt(d.Rmin_pinch), 'smallest R whose lines clear the curve'],
-      ['Nmin at total reflux', `${pc.plantTotalReflux?.N ?? DASH}`, ed ? `${c.trade?.Nmin ?? DASH}` : null, `Fenske ${sig(pc.plantTotalReflux?.fenske?.Nmin, 3)}${ed && c.trade?.fenske ? ` (yours ${sig(c.trade.fenske.Nmin, 3)})` : ''}`],
+      ['Nmin at total reflux', `${pc.plantTotalReflux?.N ?? DASH}`, ed ? `${c.trade?.Nmin ?? DASH}` : null, nminNote(minimumStagesSummary(pc.plantTotalReflux), ed ? minimumStagesSummary(c.trade?.totalReflux) : null)],
       ['Feed quality q', gsig(mt.q_feed ?? mt.q), gsig(d.spec.q)],
       [`Feed z_F (${LK})`, comp(mt.zf), comp(d.spec.zf)],
       ['Distillate x_D', `${comp(mt.y_top)} · ${wt(massFrac(mt.y_top, pc.MW[0], pc.MW[1]))}`, `${comp(d.spec.y_top)} · ${wt(massFrac(d.spec.y_top, pc.MW[0], pc.MW[1]))}`],
@@ -274,7 +274,14 @@ export function createMTView(host, lab) {
       h('table', { class: 'dl-table dl-table--readout' }, h('thead', {}, head), h('tbody', {}, body)),
       h('p', { class: 'dl-small dl-muted', text: ed
         ? 'Your design: stages, Rmin and feed stage are re-solved exactly as BioSTEAM would; duties, flows and size are estimates scaled from the plant (constant molar overflow, the plant’s latent heat per kmol condensed and its enthalpy balance).'
-        : `Mole fractions of ${LK} on the ${pc.LHK.join('+')} basis; mass fractions after the dot. Plant values as exported by BioSTEAM for scenario ${S.sid}.` }));
+        : `Mole fractions of ${LK} on the ${pc.LHK.join('+')} basis; mass fractions after the dot. Plant values as exported by BioSTEAM for scenario ${S.sid}.` }),
+      h('p', { class: 'dl-small dl-muted', text: COUNTING }));
+  }
+  /** Nmin on N's basis (steps + 1), with Fenske and fractional stepping converted to the same basis. */
+  function nminNote(p, y) {
+    if (!p) return 'same count as N (steps + 1)';
+    const one = (m) => `Fenske ${sig(m.fenskeAsN, 3)}, fractional stepping ${sig(m.stepsFrac + 1, 3)}`;
+    return `same count as N (steps + 1): ${p.steps} equilibrium steps + 1. On this basis ${one(p)}${y ? `; yours ${one(y)}` : ''}`;
   }
 
   function buildSliders() {
@@ -333,7 +340,7 @@ export function createMTView(host, lab) {
     if (isEdited() && kNow != null && c.design.N != null) ptsN.push({ x: kNow, y: c.design.N, label: 'you', color: 'var(--accent)' });
     const optsN = {
       series: [{ id: 'N', label: 'theoretical stages N', color: 'var(--text)', x: okN.map((p) => p.k), y: okN.map((p) => p.N) }],
-      xLabel: 'R / Rmin', yLabel: 'N', height: 170, xDomain: [Math.min(1, tr.kPinch > 0 ? tr.kPinch : 1) , 3],
+      xLabel: 'R / Rmin', yLabel: 'N (steps + 1)', height: 170, xDomain: [Math.min(1, tr.kPinch > 0 ? tr.kPinch : 1) , 3],
       markers, hlines: tr.Nmin && Number.isFinite(tr.Nmin) ? [{ y: tr.Nmin, color: 'var(--muted)' }] : [],
       points: ptsN, legend: false, ariaLabel: `Theoretical stages against R/Rmin for ${pc.unit.label}`,
       format: { x: (v) => v.toFixed(2), y: (v) => String(Math.round(v)) },
@@ -356,9 +363,9 @@ export function createMTView(host, lab) {
     const fen = tr.fenske;
     tradeNote.replaceChildren(
       flat
-        ? `For these specs N does not depend on reflux: the stripping section sets every step (R/Rmin is measured from the enforced Rmin = ${gsig(c.design.Rmin)}), so extra reflux only costs energy. The dotted line is the total-reflux minimum Nmin = ${tr.Nmin}. `
-        : `More reflux buys fewer stages at the price of duty: the condenser handles (R + 1)D and the reboiler must boil it back up. As R → Rmin, N grows without bound${tr.kPinch > 0 && Math.abs(tr.kPinch - 1) > 0.02 ? ` (here at the pinch, R/Rmin = ${gsig(tr.kPinch)})` : ''}; as R → ∞, N falls to the total-reflux minimum Nmin = ${tr.Nmin} (the dotted line, stepped between the curve and y = x). `,
-      `Fenske, Nmin = ln[(x_D/(1−x_D))((1−x_B)/x_B)] / ln α, with α = √(α_top · α_bottom) = √(${sig(fen.alphaTop, 3)} · ${sig(fen.alphaBottom, 3)}) gives ${sig(fen.Nmin, 3)}${Math.abs(fen.Nmin - tr.NminFrac) / tr.NminFrac > 0.15 ? ` — poor here, because α varies ${sig(fen.alphaBottom / fen.alphaTop, 2)}-fold along the column` : ''}. Duties are estimates.`);
+        ? `For these specs N does not depend on reflux: the stripping section sets every step (R/Rmin is measured from the enforced Rmin = ${gsig(c.design.Rmin)}), so extra reflux only costs energy. The dotted line is the total-reflux minimum Nmin = ${tr.Nmin} (N and Nmin are BioSTEAM’s count, equilibrium steps + 1). `
+        : `More reflux buys fewer stages at the price of duty: the condenser handles (R + 1)D and the reboiler must boil it back up. As R → Rmin, N grows without bound${tr.kPinch > 0 && Math.abs(tr.kPinch - 1) > 0.02 ? ` (here at the pinch, R/Rmin = ${gsig(tr.kPinch)})` : ''}; as R → ∞, N falls to the total-reflux minimum Nmin = ${tr.Nmin} (the dotted line, stepped between the curve and y = x; N and Nmin are BioSTEAM’s count, equilibrium steps + 1). `,
+      `Fenske, Nmin = ln[(x_D/(1−x_D))((1−x_B)/x_B)] / ln α, with α = √(α_top · α_bottom) = √(${sig(fen.alphaTop, 3)} · ${sig(fen.alphaBottom, 3)}) gives ${sig(fen.Nmin, 3)} equilibrium steps, i.e. ${sig(fen.Nmin + 1, 3)} on N’s count, against ${sig(tr.NminFrac + 1, 3)} by fractional stepping${Math.abs(fen.Nmin - tr.NminFrac) / tr.NminFrac > 0.15 ? ` — poor here, because α varies ${sig(fen.alphaBottom / fen.alphaTop, 2)}-fold along the column` : ''}. Duties are estimates.`);
   }
 
   function drawTable() {

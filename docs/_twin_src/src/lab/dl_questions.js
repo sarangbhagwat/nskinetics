@@ -42,7 +42,7 @@ export function buildQuestions(raw, sid) {
     const base = rect.design;
     out.push({
       id: 'reflux-margin', title: 'Less reflux, more trays',
-      prompt: `${rect.unit.label} runs at R/Rmin = ${g(k)} (R = ${g(rect.mt.R)}) with ${base.N} theoretical stages. Lower R/Rmin to ${k2}. How many more theoretical stages will it need, and what happens to the reboiler duty?`,
+      prompt: `${rect.unit.label} runs at R/Rmin = ${g(k)} (R = ${g(rect.mt.R)}) with N = ${base.N} theoretical stages (BioSTEAM’s count, equilibrium steps + 1, used for every N in these questions). Lower R/Rmin to ${k2}. How many more theoretical stages will it need, and what happens to the reboiler duty?`,
       answer: d.N != null
         ? `${d.N} stages instead of ${base.N} (+${d.N - base.N}), while the reboiler duty falls from ${MWs(rect.extra.reboiler_duty)} to about ${MWs(est.Qr)} (${pct((est.Qr - rect.extra.reboiler_duty) / rect.extra.reboiler_duty)}, estimate). Near minimum reflux the operating line hugs the equilibrium curve, so each stage gains little: the stage count rises steeply while the energy saving is only (R2 + 1)/(R1 + 1) = ${c3((d.R + 1) / (rect.mt.R + 1))} of the vapour flow. Designers settle at 1.1 to 1.5 × Rmin.`
         : `At R/Rmin = ${k2} the column cannot be stepped: ${d.messages.join(' ')}`,
@@ -70,7 +70,7 @@ export function buildQuestions(raw, sid) {
     out.push({
       id: 'fenske', title: 'Fenske or the staircase?',
       prompt: `At total reflux the operating lines coincide with y = x. Predict the minimum number of stages for ${rect.unit.label} (x_B = ${c3(rect.mt.x_bot)}, x_D = ${c3(rect.mt.y_top)}) with the Fenske equation and a geometric-mean α. Will stepping off on the real curve agree?`,
-      answer: `Fenske: α_top = ${c3(tr.fenske.alphaTop)}, α_bottom = ${c3(tr.fenske.alphaBottom)}, mean ${c3(tr.fenske.alphaMean)} → Nmin = ${c3(tr.fenske.Nmin)}. Stepping between the curve and y = x gives ${tr.N} points (${c3(tr.Nfrac)} stages with a fractional last step). Fenske assumes a constant α; here α falls ${c3(tr.fenske.alphaBottom / tr.fenske.alphaTop)}-fold from the bottom to the top, so the mean misrepresents both ends. For non-ideal pairs such as ethanol–water, step it off.`,
+      answer: `Fenske: α_top = ${c3(tr.fenske.alphaTop)}, α_bottom = ${c3(tr.fenske.alphaBottom)}, mean ${c3(tr.fenske.alphaMean)} → Nmin = ${c3(tr.fenske.Nmin)} equilibrium steps. Stepping between the curve and y = x gives ${tr.steps} steps (${c3(tr.Nfrac)} with a fractional last step); BioSTEAM’s count adds one, N = ${tr.N}, so compare Fenske with N − 1 (or Fenske + 1 = ${c3(tr.fenske.Nmin + 1)} with N). Fenske assumes a constant α; here α falls ${c3(tr.fenske.alphaBottom / tr.fenske.alphaTop)}-fold from the bottom to the top, so the mean misrepresents both ends. For non-ideal pairs such as ethanol–water, step it off.`,
       tryIt: { tab: 'mt', column: rect.id, edits: { k: 3.9 } },
     });
   }
@@ -83,7 +83,7 @@ export function buildQuestions(raw, sid) {
     out.push({
       id: 'azeotrope', title: 'More trays, more ethanol?',
       prompt: `${rect.unit.label} delivers ${wtp(massFrac(rect.mt.y_top, rect.MW[0], rect.MW[1]))} ethanol. Fuel ethanol needs above 99 wt %. Could a taller rectifier get there?`,
-      answer: `No. The model’s azeotrope is at x = ${c3(az)} (${wtp(massFrac(az, rect.MW[0], rect.MW[1]))}), where α = 1. Even at total reflux, x_D = ${c3(az - 1e-3)} needs ${near.N} stages and x_D = ${c3(az - 1e-5)} needs ${nearer.N === Infinity ? 'more than 4000' : nearer.N}; the azeotrope itself is never reached. ${sv ? `The plant stops at ${c3(rect.mt.y_top)} and lets ${sv.unit.label} adsorb the rest of the water: its product is ${wtp(sv.product.bin.w)}.` : ''}`,
+      answer: `No. The model’s azeotrope is at x = ${c3(az)} (${wtp(massFrac(az, rect.MW[0], rect.MW[1]))}), where α = 1. Even at total reflux, x_D = ${c3(az - 1e-3)} needs N = ${near.N} and x_D = ${c3(az - 1e-5)} needs ${nearer.N === Infinity ? 'more than 4000' : nearer.N}; the azeotrope itself is never reached. ${sv ? `The plant stops at ${c3(rect.mt.y_top)} and lets ${sv.unit.label} adsorb the rest of the water: its product is ${wtp(sv.product.bin.w)}.` : ''}`,
       tryIt: { tab: 'azeo' },
     });
   }

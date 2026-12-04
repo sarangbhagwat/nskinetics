@@ -29,7 +29,7 @@ import raw from '../data/plant_data.json' with { type: 'json' };
 import { makeEquilibrium, makeBinodal, interp, yFromAlpha } from '../src/lab/dl_eq.js';
 import {
   designColumn, rminIntersection, rminPinch, operatingLines, stepStages, feedStage, totalReflux,
-  actualStages, towerHeight, STATUS, stageTable, nudgeQ, validity,
+  actualStages, towerHeight, STATUS, stageTable, nudgeQ, validity, minimumStagesSummary, COUNTING,
 } from '../src/lab/dl_mt.js';
 import {
   listColumns, plantColumn, estimatePerformance, redesign, decanterAnalysis, sieveAnalysis,
@@ -317,6 +317,56 @@ test('predict-then-check questions: 5-8 per scenario, every number finite', asyn
     for (const q of qs) {
       assert.ok(q.prompt && q.answer, `${sid} ${q.id}: prompt and answer`);
       assert.doesNotMatch(q.prompt + q.answer, /NaN|undefined|Infinity|null/, `${sid} ${q.id}`);
+    }
+  }
+});
+
+test('stage counting: N is BioSTEAM\u2019s count (steps + 1); Fenske and fractional stepping are compared on one basis', () => {
+  assert.match(COUNTING, /steps \+ 1/);
+  for (const [sid, id] of designed) {
+    const pc = plantColumn(raw, sid, id);
+    const st = pc.us.extra.stages;
+    // the exported staircase has N points and N - 1 equilibrium steps
+    assert.equal(pc.design.N, pc.us.extra.theoretical_stages, `${sid} ${id}`);
+    assert.equal(st.x.length ?? st.length, pc.design.N, `${sid} ${id}: exported points = N`);
+    assert.equal(stageTable(pc.design).length, pc.design.N - 1, `${sid} ${id}: one table row per step`);
+    const tr = totalReflux(pc.eq, pc.spec);
+    if (tr.status !== 'ok') continue;
+    const m = minimumStagesSummary(tr);
+    assert.equal(m.N, m.steps + 1, `${sid} ${id}`);
+    assert.ok(m.stepsFrac <= m.steps && m.stepsFrac > m.steps - 1, `${sid} ${id}: fractional steps within the last step`);
+    assert.equal(m.fenskeAsN, m.fenske + 1);
+  }
+  // the reviewer's case: D202 in A, 11 (count) vs Fenske 10.3 (steps) -> 11.3 vs 10.64 on N's basis
+  const pc = plantColumn(raw, 'A', 'D202');
+  const m = minimumStagesSummary(totalReflux(pc.eq, pc.spec));
+  assert.equal(m.N, 11); assert.equal(m.steps, 10);
+  assert.ok(Math.abs(m.stepsFrac - 9.64) < 0.01, `fractional steps ${m.stepsFrac}`);
+  assert.ok(Math.abs(m.fenske - 10.3) < 0.05, `Fenske ${m.fenske}`);
+  // on one basis Fenske and the staircase differ by the constant-alpha error only (< 10 %), not by a count offset
+  assert.ok(Math.abs(m.fenskeAsN - (m.stepsFrac + 1)) / (m.stepsFrac + 1) < 0.1);
+});
+
+test('binodal: the two exported LLE outliers (57.5 and 85.0 \u00b0C) are dropped, leaving a smooth curve', () => {
+  const b = makeBinodal(raw.thermo);
+  assert.deepEqual(b.outliers.map((o) => Math.round((o.T - 273.15) * 10) / 10), [57.5, 85]);
+  // at the outlier temperatures at(T) follows the neighbours, not the outlier
+  for (const o of b.outliers) {
+    const t = b.at(o.T);
+    const i = o.index;
+    for (const key of ['x_aqueous', 'x_organic']) {
+      const v = raw.thermo.isobutanol_water.binodal[key], T = raw.thermo.isobutanol_water.binodal.T;
+      const lin = v[i - 1] + (o.T - T[i - 1]) / (T[i + 1] - T[i - 1]) * (v[i + 1] - v[i - 1]);
+      assert.ok(Math.abs((key === 'x_aqueous' ? t.x_aqueous : t.x_organic) - lin) < 1e-9, key);
+    }
+  }
+  // no kink left: second differences of the kept points stay small
+  const keep = b.T.map((_, i) => i).filter((i) => !b.outliers.some((o) => o.index === i));
+  for (const key of ['x_aqueous', 'x_organic']) {
+    for (let j = 1; j < keep.length - 1; j++) {
+      const [a, c, d] = [keep[j - 1], keep[j], keep[j + 1]];
+      const t = (b.T[c] - b.T[a]) / (b.T[d] - b.T[a]);
+      assert.ok(Math.abs(b[key][c] - (b[key][a] + t * (b[key][d] - b[key][a]))) <= 0.004, `${key} at ${b.T[c]}`);
     }
   }
 });

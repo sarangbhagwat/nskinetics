@@ -140,6 +140,13 @@ function findCrossing(y) {
  * composition departs from the straight line through its two neighbours by
  * more than `tol` (absolute mole fraction) on either branch is skipped by
  * `at(T)` and listed in `outliers`.
+ *
+ * In the exported data (thermo.isobutanol_water.binodal) two points are such
+ * outliers, at 330.65 K (57.5 °C) and 358.15 K (85.0 °C): they kink the
+ * binodal by up to several hundredths in mole fraction against their
+ * neighbours, which a smooth LLE curve cannot do. The data file is left as
+ * exported; the lab drops them from every drawn binodal and from `at(T)`
+ * (tie lines, lever rule, what-if) and shows them as hollow rings.
  */
 export function makeBinodal(thermo, { tol = 0.004 } = {}) {
   const b = thermo?.isobutanol_water?.binodal;

@@ -95,6 +95,8 @@ export function createPhaseView(host, lab) {
       // order the dew curve by y, splitting at the heteroazeotrope
       const dewL = dewPts.filter((p, i) => ibw.x[i] <= lle.x_aqueous).sort((a, b) => a[0] - b[0]);
       const dewR = dewPts.filter((p, i) => ibw.x[i] >= lle.x_organic).sort((a, b) => a[0] - b[0]);
+      // drop the binodal's LLE-solver outliers (57.5 and 85.0 °C in the exported data, see makeBinodal
+      // in dl_eq.js); the data file is untouched, the points are only drawn as hollow rings
       const keep = bin ? bin.T.map((T, i) => i).filter((i) => !bin.outliers.some((o) => o.index === i)) : [];
       ib.update({
         species: ['isobutanol', 'water'], P: ibw.P,

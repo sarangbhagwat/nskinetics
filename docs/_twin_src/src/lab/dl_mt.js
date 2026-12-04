@@ -215,10 +215,27 @@ export function validity({ x }, { y_top, R }) {
   return { valid: true, reason: null, code: null };
 }
 
+/** The stage-counting convention, stated once and shown wherever counts sit side by side. */
+export const COUNTING = 'Stage counts: N is BioSTEAM\u2019s count, the points of the McCabe\u2013Thiele staircase = equilibrium steps + 1 (feed stage, actual trays and the N/actual efficiency are on this basis, as in the flowsheet). Fenske and the fractional stepping count equilibrium steps; next to N the lab adds 1 to put them on N\u2019s count.';
+
 /**
- * Minimum stages at total reflux: (a) stepping between the curve and y = x
- * (graphical; counted like BioSTEAM, reboiler point included), (b) Fenske
- * with the geometric mean of alpha at the two ends.
+ * Minimum stages at total reflux on both bases, for a readout:
+ * {N (BioSTEAM count), steps, stepsFrac, fenske (steps basis), fenskeAsN = fenske + 1}.
+ */
+export function minimumStagesSummary(tr) {
+  if (!tr || tr.status !== 'ok') return null;
+  return { N: tr.N, steps: tr.steps, stepsFrac: tr.Nfrac, fenske: tr.fenske.Nmin, fenskeAsN: tr.fenske.Nmin + 1 };
+}
+
+/**
+ * Minimum stages at total reflux: (a) stepping between the curve and y = x,
+ * (b) Fenske with the geometric mean of alpha at the two ends.
+ *
+ * Counting convention (one for the whole lab, see COUNTING):
+ *   N       BioSTEAM's count, the points of the staircase = equilibrium steps + 1
+ *   steps   equilibrium steps (each step is one theoretical stage, reboiler included)
+ *   Nfrac   steps with a fractional last step
+ *   fenske.Nmin  Fenske's minimum, which counts equilibrium steps (same basis as steps/Nfrac)
  */
 export function totalReflux(eq, { x_bot, y_top }, { maxSteps = 400 } = {}) {
   const x = [x_bot], y = [x_bot];
@@ -242,7 +259,7 @@ export function totalReflux(eq, { x_bot, y_top }, { maxSteps = 400 } = {}) {
   const aAvg = Math.sqrt(aTop * aBot);
   const sep = Math.log((y_top / (1 - y_top)) * ((1 - x_bot) / x_bot));
   const fenske = aAvg > 1 ? sep / Math.log(aAvg) : Infinity;
-  return { N: status === 'ok' ? x.length : Infinity, Nfrac: status === 'ok' ? frac : Infinity, stages: { x, y }, status,
+  return { N: status === 'ok' ? x.length : Infinity, steps: status === 'ok' ? x.length - 1 : Infinity, Nfrac: status === 'ok' ? frac : Infinity, stages: { x, y }, status,
     fenske: { Nmin: fenske, alphaTop: aTop, alphaBottom: aBot, alphaMean: aAvg } };
 }
 
