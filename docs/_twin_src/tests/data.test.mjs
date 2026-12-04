@@ -1,3 +1,10 @@
+// NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+// Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+//
+// This module is under the MIT open-source license. See
+// https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+// for license details.
+//
 // Integrity tests of data/plant_data.json (the output of export_plant_data.py).
 //
 //   cd docs/_twin_src && node --test tests/data.test.mjs
@@ -104,7 +111,15 @@ const THERMO_SPECIES = { ethanol_water: ['Ethanol', 'Water'], isobutanol_water: 
 const SURFACE_METRICS = ['tau', 'n_spikes', 'ethanol_titer', 'isobutanol_titer', 'ethanol_yield',
   'isobutanol_yield', 'ethanol_productivity', 'isobutanol_productivity', 'ethanol_production',
   'isobutanol_production', 'MPSP_ethanol', 'MPSP_isobutanol', 'IRR', 'NPV', 'TCI',
-  'installed_equipment_cost', 'AOC'];
+  'installed_equipment_cost', 'AOC', 'number_of_reactors', 'reactor_volume'];
+// the per-node fields of a surface that are not continuous
+const SURFACE_DISCRETE = ['n_spikes', 'number_of_reactors', 'changed_units'];
+// targets [g/L] and spike caps added to the grids near the baselines, and the
+// ends of the target axes, which stay where they were
+const SURFACE_REFINEMENT = {
+  A: { targets: [190, 205, 215, 226, 235, 245, 255], caps: [6, 8, 9], ends: [60, 400] },
+  opt_PI_TRY_informed: { targets: [175, 187, 200, 212], caps: [4, 6, 7], ends: [100, 320] },
+};
 
 function walk(value, path, visit) {
   visit(value, path);
@@ -796,8 +811,9 @@ test('feeding_surface: plant response to the feeding strategy', () => {
     const scn = data.scenarios[sid];
     assert.ok(scn, `${at}: not an exported scenario`);
     requireKeys(s, ['scenario', 'axes', 'axis_units', 'threshold_offset', 'threshold_conc',
-      'indexing', 'status', 'messages', 'metrics', 'units', 'definitions', 'baseline_point',
-      'counts', 'notes'], at);
+      'spike_conc', 'tau_max', 'tau_step', 'indexing', 'status', 'messages', 'metrics',
+      'changed_units', 'discrete', 'plant_states', 'units', 'definitions', 'baseline_point',
+      'counts', 'repeatability', 'simulation_seconds', 'passes', 'notes'], at);
     const targets = s.axes.target_conc;
     const caps = s.axes.max_n_spikes;
     assert.ok(targets.length >= 8 && increasing(targets), `${at}: target axis`);
@@ -890,6 +906,214 @@ test('feeding_surface: plant response to the feeding strategy', () => {
   }
 });
 
+test('feeding_surface: the discrete outcomes of every node', () => {
+  for (const [sid, s] of Object.entries(data.feeding_surface ?? {})) {
+    const at = `feeding_surface.${sid}`;
+    const scn = data.scenarios[sid];
+    const targets = s.axes.target_conc;
+    const caps = s.axes.max_n_spikes;
+    const ok = (i, j) => s.status[i][j] === 'ok';
+    const nodes = [];
+    targets.forEach((_, i) => caps.forEach((__, j) => nodes.push([i, j])));
+    // the per-node fields: the metric grids and every other member shaped like the grid
+    const shaped = (grid) => Array.isArray(grid) && grid.length === targets.length
+      && grid.every((row) => Array.isArray(row) && row.length === caps.length);
+    const fields = { ...s.metrics };
+    for (const [name, value] of Object.entries(s)) {
+      if (name !== 'status' && name !== 'metrics' && shaped(value)) fields[name] = value;
+    }
+    assert.ok(shaped(s.changed_units), `${at}.changed_units is not a grid`);
+    // `discrete` names every field that is not continuous, and only such fields
+    assert.ok(Array.isArray(s.discrete) && s.discrete.every((name) => typeof name === 'string'),
+      `${at}.discrete is not a list of names`);
+    assert.equal(new Set(s.discrete).size, s.discrete.length, `${at}.discrete repeats a name`);
+    for (const name of SURFACE_DISCRETE) assert.ok(s.discrete.includes(name), `${at}.discrete lacks ${name}`);
+    const steps = (value) => Number.isInteger(value) || typeof value === 'boolean' || Array.isArray(value);
+    for (const name of s.discrete) {
+      assert.ok(has(fields, name), `${at}.discrete: ${name} is not a per-node field`);
+      for (const [i, j] of nodes) {
+        const value = fields[name][i][j];
+        if (ok(i, j)) assert.ok(steps(value), `${at}.${name}[${i}][${j}] = ${JSON.stringify(value)} is not discrete`);
+        else assert.equal(value, null, `${at}.${name}[${i}][${j}] of a point that is not ok`);
+      }
+    }
+    for (const [name, grid] of Object.entries(fields)) {
+      const values = nodes.filter(([i, j]) => ok(i, j)).map(([i, j]) => grid[i][j]);
+      const notNumbers = values.some((value) => value !== null && typeof value !== 'number');
+      const counts = values.length > 0 && values.every((value) => Number.isInteger(value))
+        && ['-', '', undefined].includes(s.units[name]);
+      if (notNumbers || counts) {
+        assert.ok(s.discrete.includes(name), `${at}: ${name} is not continuous but discrete does not list it`);
+      }
+    }
+    assert.equal(typeof s.definitions.discrete, 'string');
+    assert.equal(typeof s.definitions.changed_units, 'string');
+    assert.equal(s.units.number_of_reactors, '-');
+    // the plant states: which units are switched off, in the order of the units array
+    const unitIds = units.map((u) => u.id);
+    const inOrder = (ids) => ids.every((id, k) => unitById.has(id)
+      && (k === 0 || unitIds.indexOf(id) > unitIds.indexOf(ids[k - 1])));
+    assert.ok(s.plant_states.length >= 1, `${at}: no plant state`);
+    const first = s.plant_states[0];
+    s.plant_states.forEach((state, k) => {
+      requireKeys(state, ['inactive_units', 'bypassed_units', 'changed_units', 'n_nodes'], `${at}.plant_states[${k}]`);
+      for (const key of ['inactive_units', 'bypassed_units', 'changed_units']) {
+        assert.ok(inOrder(state[key]), `${at}.plant_states[${k}].${key}: unknown unit or not in unit order`);
+      }
+      const differs = (key) => (id) => state[key].includes(id) !== first[key].includes(id);
+      assert.deepEqual(state.changed_units,
+        unitIds.filter((id) => differs('inactive_units')(id) || differs('bypassed_units')(id)),
+        `${at}.plant_states[${k}].changed_units`);
+    });
+    assert.equal(new Set(s.plant_states.map((state) => state.changed_units.join())).size, s.plant_states.length,
+      `${at}: two plant states change the same units`);
+    // (state 0 is the baseline strategy: the units the scenario itself has switched off)
+    assert.deepEqual(first.changed_units, []);
+    assert.deepEqual(first.inactive_units, unitIds.filter((id) => scn.units[id].active === false),
+      `${at}: plant_states[0].inactive_units is not the scenario's`);
+    assert.deepEqual(first.bypassed_units, unitIds.filter((id) => scn.units[id].extra?.bypassed === true),
+      `${at}: plant_states[0].bypassed_units is not the scenario's`);
+    // every ok node: integers, a known plant state, tau on the kinetic model's output grid
+    const V406 = scn.units.V406;
+    const tally = s.plant_states.map(() => 0);
+    assert.ok(close(s.tau_step, s.tau_max / 999, 1e-5), `${at}.tau_step ${s.tau_step}`);
+    for (const [i, j] of nodes) {
+      const here = `${at} [${i}][${j}]`;
+      const reactors = s.metrics.number_of_reactors[i][j];
+      const changed = s.changed_units[i][j];
+      if (!ok(i, j)) {
+        assert.equal(reactors, null, `${here}: number_of_reactors of a point that is not ok`);
+        assert.equal(changed, null, `${here}: changed_units of a point that is not ok`);
+        continue;
+      }
+      assert.ok(Number.isInteger(reactors) && reactors >= 1, `${here}: number_of_reactors ${reactors}`);
+      const spikes = s.metrics.n_spikes[i][j];
+      assert.ok(Number.isInteger(spikes) && spikes >= 0 && spikes <= caps[j], `${here}: n_spikes ${spikes}`);
+      const volume = s.metrics.reactor_volume[i][j];
+      assert.ok(volume > 0 && volume <= V406.extra.V_max * (1 + 1e-6), `${here}: reactor_volume ${volume}`);
+      assert.ok(Array.isArray(changed), `${here}: changed_units is not a list`);
+      const k = s.plant_states.findIndex((state) => state.changed_units.join() === changed.join());
+      assert.ok(k >= 0, `${here}: changed_units ${changed} is not one of plant_states`);
+      tally[k] += 1;
+      const rows = s.metrics.tau[i][j] / s.tau_step;
+      assert.ok(Math.abs(rows - Math.round(rows)) < 5e-3, `${here}: tau ${s.metrics.tau[i][j]} is off the tau_step grid`);
+    }
+    assert.deepEqual(tally, s.plant_states.map((state) => state.n_nodes), `${at}: plant_states n_nodes`);
+    // a strategy that fires no spike leaves the spike-feed evaporator without flow
+    for (const [i, j] of nodes) {
+      if (!ok(i, j) || s.metrics.n_spikes[i][j] > 0 || !unitById.has('F302')) continue;
+      const state = s.plant_states.find((p) => p.changed_units.join() === s.changed_units[i][j].join());
+      assert.ok(state.inactive_units.includes('F302'), `${at} [${i}][${j}]: no spike fired but F302 is active`);
+    }
+    // the baseline node is the scenario's own fermentor design
+    const bp = s.baseline_point;
+    const [i0, j0] = bp.index;
+    assert.deepEqual(bp.changed_units, [], `${at}.baseline_point.changed_units`);
+    assert.deepEqual(s.changed_units[i0][j0], [], `${at}: the baseline node changes units`);
+    for (const reactors of [bp.metrics.number_of_reactors, s.metrics.number_of_reactors[i0][j0]]) {
+      assert.equal(reactors, V406.design['Number of reactors'][0], `${at}: baseline number_of_reactors`);
+      assert.equal(reactors, V406.extra.number_of_reactors);
+    }
+    for (const volume of [bp.metrics.reactor_volume, s.metrics.reactor_volume[i0][j0]]) {
+      assert.ok(close(volume, V406.design['Reactor volume'][0], 2e-3),
+        `${at}: baseline reactor_volume ${volume} vs V406 ${V406.design['Reactor volume'][0]}`);
+    }
+    assert.equal(s.metrics.n_spikes[i0][j0], scn.fermentation.results.n_spikes);
+  }
+});
+
+test('feeding_surface: the grids are refined near the baselines, pass by pass', () => {
+  for (const [sid, s] of Object.entries(data.feeding_surface ?? {})) {
+    const at = `feeding_surface.${sid}`;
+    const scn = data.scenarios[sid];
+    const targets = s.axes.target_conc;
+    const caps = s.axes.max_n_spikes;
+    assert.ok(targets.includes(scn.feeding.target_conc), `${at}: the baseline target is not on the grid`);
+    assert.ok(caps.includes(scn.feeding.max_n_spikes), `${at}: the baseline cap is not on the grid`);
+    const refinement = SURFACE_REFINEMENT[sid];
+    if (refinement) {
+      assert.deepEqual([targets[0], targets.at(-1)], refinement.ends, `${at}: the ends of the target axis moved`);
+      for (const target of refinement.targets) {
+        assert.ok(targets.includes(target), `${at}: target ${target} g/L is not on the grid`);
+      }
+      for (const cap of refinement.caps) assert.ok(caps.includes(cap), `${at}: cap ${cap} is not on the grid`);
+      // (every added node was simulated and converged)
+      targets.forEach((target, i) => caps.forEach((cap, j) => {
+        if (!refinement.targets.includes(target) && !refinement.caps.includes(cap)) return;
+        assert.equal(s.status[i][j], 'ok', `${at}: added node target ${target}, cap ${cap} is ${s.status[i][j]}`);
+      }));
+    }
+    // the passes: every node of the grid was simulated by exactly one of them
+    assert.ok(Array.isArray(s.passes) && s.passes.length >= 1, `${at}.passes`);
+    assert.equal(typeof s.definitions.passes, 'string');
+    const seen = new Set();
+    const bp = s.baseline_point;
+    s.passes.forEach((pass, n) => {
+      const here = `${at}.passes[${n}]`;
+      requireKeys(pass, ['pass', 'target_conc', 'later_target_conc', 'max_n_spikes', 'n_nodes', 'counts',
+        'simulation_seconds', 'baseline_first', 'baseline_last'], here);
+      assert.equal(pass.pass, n + 1, here);
+      assert.equal(pass.n_nodes, pass.target_conc.length * pass.max_n_spikes.length, here);
+      assert.equal(pass.counts.ok + pass.counts.failed + pass.counts.not_run, pass.n_nodes, here);
+      assert.ok(pass.later_target_conc.every((target) => pass.target_conc.includes(target)), here);
+      for (const target of pass.target_conc) {
+        for (const cap of pass.max_n_spikes) {
+          assert.ok(targets.includes(target) && caps.includes(cap), `${here}: node ${target}, ${cap} is off the grid`);
+          assert.ok(!seen.has(`${target},${cap}`), `${here}: node ${target}, ${cap} was simulated twice`);
+          seen.add(`${target},${cap}`);
+        }
+      }
+      // each pass simulated the baseline strategy first and last: alike to the recycle tolerance
+      for (const again of [pass.baseline_first, pass.baseline_last]) {
+        for (const [metric, value] of Object.entries(again ?? {})) {
+          if (value === null) assert.equal(bp.metrics[metric], null, `${here}: baseline ${metric}`);
+          else {
+            assert.ok(close(bp.metrics[metric], value, 5e-4, metric === 'NPV' ? 5e-4 * bp.metrics.TCI : 1e-6),
+              `${here}: baseline ${metric} ${value} vs ${bp.metrics[metric]}`);
+          }
+        }
+      }
+    });
+    assert.equal(seen.size, targets.length * caps.length, `${at}: nodes that no pass simulated`);
+    // repeatability: how far apart the simulations of one strategy are (a cap that does
+    // not bind gives the same strategy at several nodes)
+    const rep = s.repeatability;
+    requireKeys(rep, ['n_groups', 'n_simulations', 'relative_spread'], `${at}.repeatability`);
+    assert.equal(typeof s.definitions.repeatability, 'string');
+    assert.ok(rep.n_groups >= 1 && rep.n_simulations >= 2 * rep.n_groups, `${at}.repeatability counts`);
+    const continuous = Object.keys(s.metrics).filter((name) => !s.discrete.includes(name));
+    assert.deepEqual(Object.keys(rep.relative_spread).sort(), [...continuous].sort(), `${at}.repeatability metrics`);
+    for (const metric of continuous) {
+      const stated = rep.relative_spread[metric];
+      assert.ok(isNumber(stated) && stated >= 0, `${at}.repeatability.relative_spread.${metric}`);
+      let worst = 0;
+      targets.forEach((_, i) => {
+        const same = new Map();   // spikes fired -> values of the nodes of this target
+        caps.forEach((__, j) => {
+          const value = s.metrics[metric][i][j];
+          if (s.status[i][j] !== 'ok' || value === null) return;
+          const fired = s.metrics.n_spikes[i][j];
+          same.set(fired, [...(same.get(fired) ?? []), value]);
+        });
+        for (const values of same.values()) {
+          const lo = Math.min(...values), hi = Math.max(...values);
+          if (hi > lo) worst = Math.max(worst, (hi - lo) / Math.max(Math.abs(hi), Math.abs(lo)));
+        }
+      });
+      // (the stated spread also counts the baseline simulations of the passes; 6 digits are stored)
+      assert.ok(worst <= stated * (1 + 1e-4) + 1e-9, `${at}: ${metric} repeats to ${worst}, stated ${stated}`);
+    }
+    // (the noise floor of the prices is far below the response the surface shows)
+    for (const metric of ['MPSP_ethanol', 'MPSP_isobutanol', 'TCI', 'AOC']) {
+      assert.ok(rep.relative_spread[metric] < 5e-3, `${at}: ${metric} repeats only to ${rep.relative_spread[metric]}`);
+    }
+    for (const metric of ['tau', 'ethanol_titer', 'isobutanol_titer']) {
+      assert.ok(rep.relative_spread[metric] < 1e-9, `${at}: the kinetics are deterministic, ${metric} is not`);
+    }
+    assert.ok(close(s.passes.reduce((sum, pass) => sum + pass.simulation_seconds, 0), s.simulation_seconds, 1e-6, 0.11));
+  }
+});
+
 test('documented headline numbers', () => {
   const A = data.scenarios.A;
   if (A) {
@@ -916,35 +1140,117 @@ test('documented headline numbers', () => {
 
 test('fermentation reference trajectories (if exported)', { skip: !existsSync(referencePath) }, () => {
   const reference = JSON.parse(readFileSync(referencePath, 'utf8'));
+  requireKeys(reference, ['generated', 'versions', 'description', 'sparse_row_step', 'scenarios',
+    'sparse_scenarios'], 'reference');
+  assert.ok(Number.isInteger(reference.sparse_row_step) && reference.sparse_row_step >= 1);
+  assert.ok(Object.keys(reference.scenarios).length >= 1, 'no scenario with its whole output');
   for (const sid of scenarioIds) {
-    const ref = reference.scenarios[sid];
-    assert.ok(ref, `reference for scenario ${sid}`);
-    const f = data.scenarios[sid].fermentation;
-    assert.equal(ref.rows.length, f.n_full);
+    // every row of the output (scenarios) or a sample of its rows (sparse_scenarios)
+    const full = reference.scenarios[sid];
+    const sparse = reference.sparse_scenarios[sid];
+    assert.ok(Boolean(full) !== Boolean(sparse), `${sid}: in one of scenarios and sparse_scenarios`);
+    const ref = full ?? sparse;
+    const scn = data.scenarios[sid];
+    const f = scn.fermentation;
+    const nRows = full ? ref.rows.length : ref.n_rows;
+    assert.equal(nRows, f.n_full);
+    const rowIndices = full ? ref.rows.map((_, row) => row) : ref.row_indices;
+    assert.equal(ref.rows.length, rowIndices.length, `${sid}: one row per row index`);
+    assert.ok(rowIndices.every(Number.isInteger) && increasing(rowIndices), `${sid}: row indices`);
+    assert.ok(rowIndices[0] === 0 && rowIndices.at(-1) === nRows - 1, `${sid}: first and last row`);
     assert.ok(ref.rows.every((row) => row.length === ref.columns.length && row.every(isNumber)));
     const col = (name) => ref.columns.indexOf(name);
     assert.ok(col('time') === 0 && col('[s_glu]') > 0 && col('[s_EtOH]') > 0);
-    const results = data.scenarios[sid].fermentation.results;
-    assert.ok(close(ref.rows[ref.tau_index][col('time')], results.tau, 1e-5));
-    assert.ok(close(ref.rows[ref.tau_index][col('[s_EtOH]')], results.ethanol_titer, 1e-5, 1e-9));
+    const rowAt = new Map(rowIndices.map((row, k) => [row, ref.rows[k]]));
+    // (the output is equally spaced in time)
+    for (const [row, values] of rowAt) {
+      assert.ok(close(values[0], row * f.events.tau_max / (nRows - 1), 1e-5, 1e-9), `${sid}: time of row ${row}`);
+    }
+    assert.ok(rowAt.has(ref.tau_index) && rowAt.has(ref.tau_index_stop_aeration), `${sid}: tau and aeration rows`);
+    assert.deepEqual(ref.events, f.events);
+    assert.deepEqual(ref.results, f.results);
+    const results = f.results;
+    assert.ok(close(rowAt.get(ref.tau_index)[col('time')], results.tau, 1e-5));
+    assert.ok(close(rowAt.get(ref.tau_index)[col('[s_EtOH]')], results.ethanol_titer, 1e-5, 1e-9));
+    // [min, max] of a column over the whole output
+    let range;
+    if (full) {
+      // (the inputs of the run are repeated for the consumers of this file alone)
+      assert.deepEqual(ref.kinetics, scn.kinetics, `${sid}: kinetics differ from plant_data.json`);
+      assert.deepEqual(ref.feeding, scn.feeding, `${sid}: feeding differs from plant_data.json`);
+      range = (name) => {
+        const values = ref.rows.map((row) => row[col(name)]);
+        return [Math.min(...values), Math.max(...values)];
+      };
+    } else {
+      requireKeys(ref, ['events', 'results', 'columns', 'n_rows', 'row_indices', 'rows', 'column_range',
+        'downsampling_check_rows', 'tau_index', 'tau_index_stop_aeration'], `sparse reference ${sid}`);
+      for (const name of ref.columns) {
+        const [lo, hi] = ref.column_range[name];
+        assert.ok(lo <= hi && ref.rows.every((row) => row[col(name)] >= lo && row[col(name)] <= hi),
+          `${sid}: column_range of ${name}`);
+      }
+      range = (name) => ref.column_range[name];
+      // the sample: no stretch longer than the step, and both rows of every step of the counters
+      rowIndices.forEach((row, k) => {
+        if (k > 0) assert.ok(row - rowIndices[k - 1] <= reference.sparse_row_step, `${sid}: gap before row ${row}`);
+      });
+      assert.equal(rowAt.get(nRows - 1)[col('n_glu_spikes')], results.n_spikes, `${sid}: spikes of the last row`);
+      let steps = 0;
+      rowIndices.forEach((row, k) => {
+        if (k === 0) return;
+        const rise = ref.rows[k][col('n_glu_spikes')] - ref.rows[k - 1][col('n_glu_spikes')];
+        assert.ok(rise === 0 || (rise === 1 && row - rowIndices[k - 1] === 1),
+          `${sid}: the spike count steps between rows ${rowIndices[k - 1]} and ${row} that are not adjacent`);
+        steps += rise;
+        if (ref.rows[k][col('is_aerobic')] !== ref.rows[k - 1][col('is_aerobic')]) {
+          assert.equal(row - rowIndices[k - 1], 1, `${sid}: the aeration flag steps between rows that are not adjacent`);
+        }
+      });
+      assert.equal(steps, results.n_spikes, `${sid}: spike steps in the sample`);
+    }
     // the trajectory of plant_data.json is rows of this output ...
     const columns = { glucose: '[s_glu]', ethanol: '[s_EtOH]', isobutanol: '[s_IBO]', cells: '[x]' };
     assert.equal(f.downsampling.rows[f.t.findIndex((t) => close(t, results.tau, 1e-4))], ref.tau_index);
+    let shared = 0;
     f.downsampling.rows.forEach((row, k) => {
-      // (5 significant digits here, 8 in the reference)
-      assert.ok(close(f.t[k], ref.rows[row][0], 1e-4, 1e-9), `${sid}: t of row ${row}`);
+      const values = rowAt.get(row);
+      if (!values) return;   // (a row that the sample does not have)
+      shared += 1;
+      // (5 significant digits here, 6 in the reference)
+      assert.ok(close(f.t[k], values[0], 1e-4, 1e-9), `${sid}: t of row ${row}`);
       for (const [series, column] of Object.entries(columns)) {
-        assert.ok(close(f.series[series][k], ref.rows[row][col(column)], 1e-4, 1e-9),
+        assert.ok(close(f.series[series][k], values[col(column)], 1e-4, 1e-9),
           `${sid}: ${series} of row ${row}`);
       }
     });
-    // ... and straight lines between them reproduce all of it
-    const time = ref.rows.map((row) => row[0]);
+    assert.ok(full ? shared === f.downsampling.rows.length : shared >= 10, `${sid}: ${shared} rows in common`);
+    // ... and straight lines between them reproduce all of it: at every row of the
+    // output, or at the rows of the sample, which has the row where each series is
+    // furthest off (found by the exporter on the whole output)
+    // (straight lines over the row number: the output is equally spaced in time)
+    const offBy = (series, column, row) => Math.abs(
+      interp(f.downsampling.rows, f.series[series], row) - rowAt.get(row)[col(column)]);
     for (const [series, column] of Object.entries(columns)) {
-      const full = ref.rows.map((row) => row[col(column)]);
-      const range = Math.max(...full) - Math.min(...full);
-      const worst = Math.max(...full.map((v, k) => Math.abs(interp(f.t, f.series[series], time[k]) - v)));
-      assert.ok(worst <= 2e-3 * range + 1e-6, `${sid}: ${series} is off by ${worst} (range ${range})`);
+      const [lo, hi] = range(column);
+      const worst = Math.max(...rowIndices.map((row) => offBy(series, column, row)));
+      assert.ok(worst <= 2e-3 * (hi - lo) + 1e-6, `${sid}: ${series} is off by ${worst} (range ${hi - lo})`);
+    }
+    if (sparse) {
+      const checked = Object.entries(ref.downsampling_check_rows);
+      assert.ok(checked.length >= Object.keys(columns).length, `${sid}: check rows`);
+      for (const series of Object.keys(columns)) assert.ok(has(ref.downsampling_check_rows, series), `${sid}: no check row of ${series}`);
+      for (const [series, row] of checked) {
+        assert.ok(has(f.series, series) && rowAt.has(row), `${sid}: check row ${row} of ${series}`);
+        const column = f.seriesMeta[series].var;
+        assert.ok(col(column) > 0, `${sid}: ${series} has no column`);
+        const [lo, hi] = range(column);
+        const off = offBy(series, column, row);
+        assert.ok(off <= 2e-3 * (hi - lo) + 1e-6, `${sid}: ${series} is off by ${off} at its worst row ${row}`);
+        // (no other row of the sample is further off than the one found on the whole output)
+        const worst = Math.max(...rowIndices.map((other) => offBy(series, column, other)));
+        assert.ok(worst <= off + 1e-9 * Math.max(hi - lo, Math.abs(hi), 1e-9), `${sid}: ${series}: a sample row is further off than its check row`);
+      }
     }
   }
 });
