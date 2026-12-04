@@ -381,7 +381,16 @@ export function createUI(root, ctx) {
     const ws = workspaces.get(state.workspace);
     bottomNav.replaceChildren(
       btn(ws?.title ?? 'Workspaces', 'menu', panels.side.open, () => setPanel('side', !panels.side.open)),
-      btn('3D view', 'plant', !panels.side.open && !panels.insp.open, () => { panels.side.open = false; panels.insp.open = false; layout(); }),
+      (() => {
+        const b = btn('3D view', 'plant', !panels.side.open && !panels.insp.open, () => { panels.side.open = false; panels.insp.open = false; layout(); });
+        if (no3d) {
+          b.classList.add('is-off');
+          b.setAttribute('aria-label', '3D view: unavailable in this browser (WebGL is disabled or not supported). Shows why.');
+          b.dataset.tip = '3D view unavailable: WebGL is disabled or not supported';
+          b.querySelector('span:last-child').textContent = '3D: off';
+        }
+        return b;
+      })(),
       btn('Inspector', 'panelRight', panels.insp.open, () => userPanel('insp', !panels.insp.open)),
     );
   }
@@ -442,6 +451,9 @@ export function createUI(root, ctx) {
       viewport.setAttribute('aria-label', '3D view unavailable');
       const open = (re) => { const w = findWs(re); if (w) openWorkspace(w.id); };
       viewport.appendChild(h('div', { class: 'tw-no3d-panel', role: 'note' },
+        // phone with a panel open: the strip above the sheet is one line; it opens the full note
+        h('button', { type: 'button', class: 'tw-no3d-panel__line', on: { click: () => { panels.side.open = false; panels.insp.open = false; layout(); } } },
+          icon('warning'), h('span', { text: '3D view unavailable (WebGL is off)' }), h('span', { class: 'tw-no3d-panel__more', text: 'Why?' })),
         icon('warning', 'tw-no3d-panel__icon'),
         h('h2', { class: 'tw-no3d-panel__title', text: '3D view unavailable' }),
         h('p', { text: 'WebGL is disabled or not supported in this browser, so the 3D plant cannot be drawn. Everything else works: the tours, labs, exercises, glossary, economics and stream tables, and the inspector for every unit, stream and area.' }),
