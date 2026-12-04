@@ -127,7 +127,9 @@ export function mountStreams(el, ctx, ui) {
     dl.addEventListener('pointerdown', prepareDownload);
     dl.addEventListener('focus', prepareDownload);
     dl.addEventListener('keydown', (e) => { if (e.key === 'Enter') prepareDownload(); });
-    dl.addEventListener('click', (e) => { if (!lastUrl && !prepareDownload()) e.preventDefault(); });
+    // always rebuild on click: a programmatic click (assistive technology) comes
+    // without pointerdown, focus or Enter and must not reuse an older scenario's file
+    dl.addEventListener('click', (e) => { if (!prepareDownload()) e.preventDefault(); });
   }
   async function doCopy(sep) {
     const text = exportText(sep);

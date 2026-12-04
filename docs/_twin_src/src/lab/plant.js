@@ -98,6 +98,29 @@ export function exportedBattery(unitState) {
 }
 
 /**
+ * The fermentor battery of a simulated plant of the feeding surface, in the
+ * shape of `sizeBattery`: the node's own number of fermentors, vessel size
+ * and batch time (flowsheet results), and what follows from them by the
+ * sizing arithmetic run backwards: V = F·(τ + τ₀) ÷ (N − 1) ÷ f gives the
+ * broth flow F, and with it the filling time and the cycle.
+ *
+ * @param {object} exported  exportedBattery(...) of the scenario (τ₀, f, V_max are the design's)
+ * @param {object} values    node values (nodeValues): number_of_reactors, reactor_volume, tau
+ * @returns {object|null} null when the node does not carry the three numbers
+ */
+export function nodeBattery(exported, values) {
+  const N = values?.number_of_reactors, V = values?.reactor_volume, tau = values?.tau;
+  if (!exported || !isNum(N) || !isNum(V) || !isNum(tau) || !(N > 1) || !(V > 0) || !(tau > 0)) return null;
+  const working_volume = V * exported.V_wf;
+  const F_vol = working_volume * (N - 1) / (tau + exported.tau_0);
+  const loading_time = working_volume / F_vol;
+  return {
+    N, reactor_volume: V, working_volume, loading_time, batch_time: tau + exported.tau_0 + loading_time,
+    total_working_volume: working_volume * N, F_vol, tau, tau_0: exported.tau_0, V_wf: exported.V_wf, V_max: exported.V_max,
+  };
+}
+
+/**
  * Glucose added per litre of water at harvest, g/L: all the sugar of the
  * batch (charge plus spikes) over its final water volume. Equals titer/yield
  * for any product, because the yield of V406 is titer*volume / glucose added.
@@ -128,9 +151,14 @@ export function glucoseThroughput(scenario, unit) {
  * V406 (kg/h) and c the sugar loading (kg per m3 of water). Against full
  * flowsheet simulations of 14 feeding strategies in two scenarios this flow
  * is within 0.7 % (4 % in one case where a third of the sugar is left
- * unfermented) and the number of fermentors is the same in all of them; it
- * remains an estimate, because the volume of the dissolved products and the
- * evaporator are not modelled. Without G the flow is scaled by c(plant)/c.
+ * unfermented). The number of fermentors is a ceiling of a number that the
+ * flow and the batch time move continuously, so it can come out one off where
+ * that number is close to a whole one: at the simulated plants of the shipped
+ * feeding surfaces the estimate has the flowsheet's count at all but a few
+ * (tests/lab.test.mjs counts them). It remains an estimate, because the
+ * volume of the dissolved products and the evaporator are not modelled, and
+ * the lab shows the simulated plant instead wherever there is one
+ * (nodeBattery). Without G the flow is scaled by c(plant)/c.
  *
  * @param {object} a
  * @param {object} a.exported      exportedBattery(...) of the scenario
@@ -438,6 +466,15 @@ export function relativeSpread(surface, metricId) {
   return isNum(v) && v > 0 ? v : 0;
 }
 
+/**
+ * Margin on the stated spread. The data's `relative_spread` is the largest
+ * spread seen among the repeated simulations that were made; one more
+ * simulation can fall a little outside it (a live run of A at (240, 2) was
+ * 1.2 times the stated spread from its node). A difference from the plant
+ * counts as a response only beyond twice the stated spread.
+ */
+export const REPEATABILITY_MARGIN = 2;
+
 /** What the panel says where a difference is inside the simulation noise. */
 export const WITHIN_REPEATABILITY = 'no measurable difference (within the simulation’s repeatability)';
 
@@ -447,9 +484,10 @@ export const WITHIN_REPEATABILITY = 'no measurable difference (within the simula
  *
  * `verdict` is 'better' or 'worse' only when the difference is larger than
  * BOTH floors; otherwise it is null and `within` says which floor it is under:
- * - 'repeatability': not larger than `spread` (a fraction, see relativeSpread)
- *   of the larger of the two values. Repeated simulations of one strategy
- *   differ by that much, so the difference is not a response of the plant;
+ * - 'repeatability': not larger than REPEATABILITY_MARGIN (2) times `spread`
+ *   (a fraction, see relativeSpread) of the larger of the two values. Repeated
+ *   simulations of one strategy differ by about that much, so the difference
+ *   is not a response of the plant;
  * - 'precision': it does not show at the printed precision;
  * - 'same': the two values are identical.
  */
@@ -457,7 +495,7 @@ export function verdict(metric, value, baseValue, spread = 0) {
   if (!isNum(value) || !isNum(baseValue)) return null;
   const d = (value - baseValue) * (metric.scale ?? 1);
   if (value === baseValue) return { delta: d, verdict: null, within: 'same' };
-  const noise = spread * Math.max(Math.abs(value), Math.abs(baseValue));
+  const noise = REPEATABILITY_MARGIN * spread * Math.max(Math.abs(value), Math.abs(baseValue));
   if (Math.abs(value - baseValue) <= noise) return { delta: d, verdict: null, within: 'repeatability' };
   if (Math.abs(d) <= 0.5 * 10 ** -metric.decimals) return { delta: d, verdict: null, within: 'precision' };
   return { delta: d, verdict: (d < 0) === !!metric.lowerIsBetter ? 'better' : 'worse', within: null };

@@ -120,7 +120,7 @@ export function createLab(el, ctx) {
   // ------------------------------------------------------------------ state
   const baseRuns = new Map();
   const S = {
-    scenarioId: null, scenario: null, edits: {}, resolved: null, run: null, baseRun: null,
+    scenarioId: null, scenario: null, edits: {}, resolved: null, run: null, baseRun: null, harvest: null,
     pins: [], hidden: new Set(MAIN_HIDDEN), fullRun: false, showPlant: true,
     tab: 'controls', detail: 'rates', pathMode: 'total', pathModeSet: false,
     wide: false, beforeExperiment: null, simMs: 0,
@@ -245,7 +245,7 @@ export function createLab(el, ctx) {
     plantData: () => data.raw, scenario: () => S.scenario, scenarioId: () => S.scenarioId,
     unitState: () => data.unitState(FERMENTOR, S.scenarioId), unit: () => data.unit(FERMENTOR),
     edits: () => S.edits, values: () => S.resolved?.values ?? {}, run: () => S.run, baseRun: () => S.baseRun,
-    minFont: () => chartLayout().minFont, inoculum: () => S.resolved?.inoculum ?? 'held',
+    minFont: () => chartLayout().minFont, inoculum: () => S.resolved?.inoculum ?? 'held', harvest: () => S.harvest,
     resetNonFeeding: () => {
       S.edits = Object.fromEntries(Object.entries(S.edits).filter(([k]) => k === 'feeding.target_conc' || k === 'feeding.max_n_spikes'));
       invalidate();
