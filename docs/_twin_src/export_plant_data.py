@@ -2215,7 +2215,7 @@ def run_worker(scenario, part_path, n_sims=2, pin_tolerance=0.02, sensitivity=Tr
                         f'{ID} MPSP not stable between simulations: '
                         f'{previous} -> {value}')
     if not math.isfinite(solution['IRR']):
-        col.warn(f'IRR is {solution["IRR"]} (no real root; written as null)')
+        col.warn(f'IRR is {solution["IRR"]} (the cash flows have no real rate of return; none is reported)')
 
     # ---- extraction
     topo = build_topology(system, sm.unit_groups, col)

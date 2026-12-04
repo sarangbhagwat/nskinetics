@@ -77,7 +77,8 @@ async function walk(page, label) {
     const t0 = Date.now();
     // A DOM click: Playwright's own click waits for the page to go quiet, which
     // a software-rendered 3D view may not do in time.
-    await page.evaluate((tab) => document.getElementById(tab).click(), id);
+    // Clicking the tab of the open workspace closes the panel, so skip that click.
+    await page.evaluate((tab) => { const t = document.getElementById(tab); if (!t.classList.contains('is-open')) t.click(); }, id);
     await page.waitForTimeout(350);
     const text = await page.evaluate((tab) => {
       const panel = document.getElementById(document.getElementById(tab).getAttribute('aria-controls'));
@@ -109,7 +110,7 @@ try {
       await page.selectOption('.tw-select--scenario', sc);
       await page.waitForTimeout(900);
       bad.push(...await walk(page, sc));
-      const kpi = await page.evaluate(() => document.querySelector('.tw-topbar')?.parentElement?.innerText ?? '');
+      const kpi = await page.evaluate(() => [...document.querySelectorAll('.tw-topbar, .tw-kpis')].map((e) => e.innerText).join('\n'));
       const m = kpi.match(BAD);
       if (m) bad.push(`${sc} top bar: "${kpi.slice(Math.max(0, m.index - 40), m.index + 30).replace(/\s+/g, ' ')}"`);
       // A selling price above 50 $/kg can only be a trace product's.
