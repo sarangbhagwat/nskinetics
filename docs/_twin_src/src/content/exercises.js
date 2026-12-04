@@ -67,6 +67,28 @@ function numeric(def) {
   };
 }
 
+/** Fresh-water inlets, the inspector's rule (src/ui/metrics.js plantMetrics):
+ * boundary inlets, liquid, >= 99 wt % water, not supplied by the process water center. */
+function freshWaterInlets(data, sc) {
+  const S = data.scenarios[sc];
+  return data.streams.filter((s) => !s.source && s.sink && !s.supplied_by).map((s) => ({ id: s.id, x: S.streams[s.id] }))
+    .filter(({ x }) => x && x.F_mass > 0 && x.phase === 'l' && (x.comp?.Water ?? 0) / x.F_mass >= 0.99)
+    .map(({ id, x }) => ({ id, water: x.comp.Water }))
+    .sort((a, b) => b.water - a.water);
+}
+
+/** BioSTEAM's tray rule: actual = ceil((f - 0.5)/E) + ceil((N - f + 0.5)/E), f from the top. */
+function actualTrays(N, f, E) {
+  return Math.ceil((f - 0.5) / E - 1e-9) + Math.ceil((N - f + 0.5) / E - 1e-9);
+}
+
+/** Middle of the interval of E that reproduces the actual tray count (as the distillation lab does). */
+function effectiveEfficiency(N, f, Na) {
+  const ok = [];
+  for (let i = 1; i <= 2000; i++) if (actualTrays(N, f, i / 2000) === Na) ok.push(i / 2000);
+  return ok.length ? 0.5 * (ok[0] + ok[ok.length - 1]) : N / Na;
+}
+
 const f3 = (x) => fmt(x, 'sig3');
 const f4 = (x) => fmt(x, 'sig4');
 const pct = (x, n = 1) => fmt(x, `%${n}`);
@@ -93,7 +115,7 @@ export const EXERCISES = [
         value: x,
         steps: [
           `Corn: ${f4(corn)} kg/h = ${f4(corn / 1000)} t/h.`,
-          `Ethanol per tonne = ${f4(eth)} / ${f4(corn / 1000)} = ${f3(x)} kg/t.`,
+          `Ethanol per tonne = ${f4(eth)} / ${f4(corn / 1000)} = ${fmt(x, '1f')} kg/t.`,
           'A US dry mill makes about 2.8–2.9 gal of ethanol per bushel (25.4 kg), i.e. roughly 330 kg/t; an engineered co-producer makes less ethanol because part of the sugar goes to isobutanol.',
         ],
       };
@@ -187,29 +209,38 @@ export const EXERCISES = [
 
   numeric({
     id: 'fresh-water-intensity',
-    title: 'Fresh water per kilogram of ethanol',
+    title: 'Fresh water per kilogram of alcohol',
     course: 'balances', level: 2,
-    scenario: 'A',
+    scenarios: ['A', 'B', 'opt_PI_TRY_informed'],
     focus: 'PWC901',
-    prompt: 'Add up the fresh water the plant takes in (process make-up, cooling-tower make-up and boiler make-up). How many kilograms of fresh water does it use per kilogram of fuel ethanol?',
+    prompt: 'Count as fresh water every liquid inlet to the plant that is at least 99 wt % water and is not supplied by the process water center (that water is recycled). How many kilograms of fresh water does the plant take in per kilogram of alcohol product (the denatured ethanol stream plus the isobutanol stream)? This is the "water intake" figure of the inspector. Then convert it to gallons of water per gallon of alcohol.',
     data: [
-      { label: 'Process make-up water', path: 'stream.makeup_water.F_mass', units: 'kg/h' },
       { label: 'Cooling-tower make-up', path: 'stream.cooling_tower_makeup_water.F_mass', units: 'kg/h' },
+      { label: 'Dilution water, initial-feed train', path: 'stream.dilution_water_1.F_mass', units: 'kg/h' },
+      { label: 'Fire water', path: 'stream.fire_water.F_mass', units: 'kg/h' },
+      { label: 'Process make-up water', path: 'stream.makeup_water.F_mass', units: 'kg/h' },
       { label: 'Boiler make-up', path: 'stream.boiler_makeup_water.F_mass', units: 'kg/h' },
-      { label: 'Fuel ethanol', path: 'stream.ethanol.F_mass', units: 'kg/h' },
+      { label: 'Fuel ethanol product (denatured)', path: 'tea.production.ethanol', units: 'kg/h' },
+      { label: 'Isobutanol product', path: 'tea.production.isobutanol', units: 'kg/h' },
     ],
-    hints: ['Sum the three make-up flows first.'],
+    given: ['Small water inlets (cleaning-in-place water, enzyme solutions, cooling-tower chemicals) add well under 1 %; the answer includes them.', 'Densities: water 0.998, ethanol 0.789, isobutanol 0.802 kg/L (take the denatured ethanol as 0.789).'],
+    hints: ['Add the water inlets, then divide by the two alcohol products together.', 'For gal/gal, convert each mass to a volume with its own density: the ratio is not the same as kg/kg.'],
     units: 'kg/kg', tolerance: 0.02,
-    calc: (v) => {
-      const a = v('stream.makeup_water.F_mass'), b = v('stream.cooling_tower_makeup_water.F_mass');
-      const c = v('stream.boiler_makeup_water.F_mass'), e = v('stream.ethanol.F_mass');
-      const x = (a + b + c) / e;
+    calc: (v, data, sc) => {
+      const inlets = freshWaterInlets(data, sc);
+      const w = inlets.reduce((a, x) => a + x.water, 0);
+      const e = v('tea.production.ethanol'), i = v('tea.production.isobutanol');
+      const x = w / (e + i);
+      const galRatio = (w / 0.998) / (e / 0.789 + i / 0.802);
+      const big = inlets.filter((s) => s.water >= 1000).map((s) => `${s.id} ${f4(s.water)}`).join(', ');
+      const small = inlets.filter((s) => s.water < 1000).reduce((a, s) => a + s.water, 0);
       return {
         value: x,
         steps: [
-          `Fresh water = ${f4(a)} + ${f4(b)} + ${f4(c)} = ${f4(a + b + c)} kg/h.`,
-          `Per kg of ethanol: ${f4(a + b + c)} / ${f4(e)} = ${f3(x)} kg/kg (about the same in gal/gal, since ethanol is 0.79 kg/L).`,
-          'Modern dry mills report roughly 2.5–3 gal of water per gal of ethanol, most of it evaporated in the cooling tower. The model\'s cooling tower evaporates a fixed 1 % of the circulating water, which likely underestimates evaporation (see the cooling-tower exercise).',
+          `Fresh water (kg/h): ${big}${small > 0 ? `, plus ${f3(small)} in small inlets` : ''}; total ${f4(w)} kg/h.`,
+          `Alcohol product: ${f4(e)} + ${f4(i)} = ${f4(e + i)} kg/h, so ${fmt(x, '2f')} kg of water per kg of alcohol.`,
+          `By volume: (${f4(w)}/0.998 L/h) / (${f4(e)}/0.789 + ${f4(i)}/0.802 L/h) = ${fmt(galRatio, '2f')} gal of water per gal of alcohol; the kg/kg figure is ${fmt(x / galRatio, '2f')} times larger because water is denser than the alcohols.`,
+          'Modern US dry mills report roughly 2.5–3 gal of water per gal of ethanol, most of it evaporated in the cooling tower. Two model features move this number: the cooling tower evaporates a fixed 1 % of the circulating water (likely an underestimate, see the cooling-tower exercise), and the dilution water of the fermentor feed is drawn fresh rather than from recycled process water.',
         ],
       };
     },
@@ -293,7 +324,7 @@ export const EXERCISES = [
         steps: [
           `CO₂ out: ${f4(c)} kg/h; ethanol out: ${f4(e)} kg/h.`,
           `Ratio: ${f4(c)} / ${f4(e)} = ${fmt(x, '3f')} kg/kg, against 0.955 from stoichiometry.`,
-          'A ratio above 0.955 means extra CO₂ from respiration during the aerobic stage and from pathways that make CO₂ without ethanol (for example acetate or isobutanol formation). Below 0.955 would point to CO₂ consumed elsewhere or to a balance error.',
+          'In the model the CO₂ is not computed from a reaction: the fermentor sets it to close the carbon balance, CO₂ = carbon in − carbon in every other outlet chemical (nskinetics/units/fermentation.py, _finalize_effluent). So the ratio above 0.955 measures all carbon the kinetics release as CO₂ without ethanol: respiration in the aerobic stage, the CO₂ of acetate and biomass formation, and any carbon the kinetic model does not assign to an outlet chemical.',
         ],
       };
     },
@@ -387,7 +418,7 @@ export const EXERCISES = [
           `Ethanol: ${fmt(ye, '4f')} / 0.5114 = ${pct(fe)} of the glucose.`,
           `Isobutanol: ${fmt(yi, '4f')} / 0.4114 = ${pct(fi)} of the glucose.`,
           `Together: ${fmt(x, '1f')} %. The rest built cells, by-products and CO₂ by respiration, or was not consumed.`,
-          'Isobutanol\'s maximum mass yield is lower because the pathway releases two CO₂ per glucose and the product has a higher energy content per kilogram.',
+          'Both pathways release two CO₂ per glucose and keep the other four carbons: ethanol as two C₂ molecules, isobutanol as one C₄ molecule plus one water. Carbon and electron yields are therefore the same (2/3 of the glucose carbon); only the mass yield differs, 0.411 against 0.511 g/g, because isobutanol (C₄H₁₀O, 74.12 g/mol) weighs less than two ethanols (92.14 g/mol): the water leaves the product.',
         ],
       };
     },
@@ -398,28 +429,78 @@ export const EXERCISES = [
     id: 'jet-cooker-steam',
     title: 'Jet-cooker energy balance',
     course: 'thermo', level: 2,
-    scenario: 'A',
+    scenarios: ['A', 'B', 'opt_PI_TRY_informed'],
     focus: 'E313',
-    prompt: 'The slurry is heated by direct steam injection. Estimate the heat absorbed by the slurry with a constant heat capacity, then find how much heat each kilogram of steam must have delivered.',
+    prompt: 'The jet cooker heats the slurry by condensing live steam into it, adiabatically: ṁ_slurry·c_p·(T_out − T_in) = ṁ_steam·(h_steam − h_water(T_out)). Use a composition-weighted heat capacity for the slurry and the model\'s own steam enthalpy to compute the steam flow needed, in t/h.',
     data: [
       { label: 'Slurry flow', path: 'stream.s15.F_mass', units: 'kg/h' },
+      { label: 'Water in the slurry', path: 'stream.s15.massfrac.Water', units: 'mass fraction', filters: '4f' },
       { label: 'Slurry inlet temperature', path: 'stream.s15.T', units: '°C', filters: 'C | 1f' },
       { label: 'Cooker outlet temperature', path: 'stream.s18.T', units: '°C', filters: 'C | 1f' },
-      { label: 'Steam flow', path: 'stream.steam.F_mass', units: 'kg/h' },
+      { label: 'Steam enthalpy (model, relative to liquid water at 25 °C)', path: 'stream.steam.H', units: 'kJ/h', filters: 'sig5' },
+      { label: 'Steam flow (for h_steam = H/ṁ)', path: 'stream.steam.F_mass', units: 'kg/h' },
     ],
-    given: ['c_p of the slurry ≈ 3.6 kJ/(kg K) (about 31 % solids)'],
-    hints: ['Q = m·c_p·ΔT for the slurry.', 'Heat per kg of steam = Q / steam flow.'],
-    units: 'kJ/kg', tolerance: 0.02,
+    given: [
+      'Mean c_p of liquid water between 25 °C and the outlet: 4.286 kJ/(kg K) (steam tables: h_f(210 °C) − h_f(25 °C) = 897.7 − 104.8 = 792.9 kJ/kg over 185 K)',
+      'c_p of the solids and oil (starch, fiber, protein, oil) ≈ 1.4 kJ/(kg K)',
+      'h_water(T_out) relative to liquid at 25 °C = 4.286 × (T_out − 25 °C)',
+    ],
+    hints: ['c_p,slurry = w·4.286 + (1 − w)·1.4 with w the water mass fraction.', 'h_steam = H/ṁ of the steam stream; subtract the enthalpy the condensate keeps at the outlet temperature.'],
+    units: 't/h', tolerance: 0.02,
     calc: (v) => {
-      const m = v('stream.s15.F_mass'), t1 = v('stream.s15.T'), t2 = v('stream.s18.T'), ms = v('stream.steam.F_mass');
-      const Q = m * 3.6 * (t2 - t1);
-      const x = Q / ms;
+      const m = v('stream.s15.F_mass'), w = v('stream.s15.massfrac.Water');
+      const t1 = v('stream.s15.T'), t2 = v('stream.s18.T');
+      const hs = v('stream.steam.H') / v('stream.steam.F_mass');
+      const cp = w * 4.286 + (1 - w) * 1.4;
+      const Q = m * cp * (t2 - t1);
+      const hl = 4.286 * (t2 - 298.15);
+      const x = Q / (hs - hl) / 1000;
+      const sim = v('stream.steam.F_mass') / 1000;
+      const xTables = Q / (2802.6 - 104.8 - hl) / 1000;
       return {
         value: x,
         steps: [
-          `Q = ${f4(m)} kg/h × 3.6 × ${fmt(t2 - t1, '1f')} K = ${f4(Q)} kJ/h (${f3(Q / 3.6e6)} MW).`,
-          `Per kg of steam: ${f4(Q)} / ${f4(ms)} = ${f4(x)} kJ/kg.`,
-          `Steam at ${fmt(v('stream.steam.T') - 273.15, '0f')} °C that condenses and cools to ${fmt(t2 - 273.15, '0f')} °C gives up about 1 950 kJ/kg: latent heat of about 1 825 kJ/kg at 31 bar plus about 120 kJ/kg of sensible heat. The difference from your estimate shows how sensitive such a balance is to the assumed c_p and inlet temperature; the simulation uses temperature-dependent heat capacities of every component.`,
+          `c_p = ${fmt(w, '4f')} × 4.286 + ${fmt(1 - w, '4f')} × 1.4 = ${fmt(cp, '3f')} kJ/(kg K).`,
+          `Heat absorbed by the slurry: ${f4(m)} × ${fmt(cp, '3f')} × ${fmt(t2 - t1, '1f')} K = ${f4(Q)} kJ/h (${f3(Q / 3.6e6)} MW).`,
+          `Steam gives up h_steam − h_water(T_out) = ${f4(hs)} − ${f4(hl)} = ${f4(hs - hl)} kJ/kg.`,
+          `Steam needed: ${f4(Q)} / ${f4(hs - hl)} = ${fmt(x, '2f')} t/h; the simulation uses ${fmt(sim, '2f')} t/h.`,
+          `Steam tables give a smaller h_steam for saturated steam at ${fmt(v('stream.steam.P') / 1e5, '1f')} bar: h_g = 2802.6 kJ/kg, i.e. ${f4(2802.6 - 104.8)} kJ/kg relative to liquid at 25 °C, ${pct(1 - (2802.6 - 104.8) / hs, 1)} below the model's value. With it the same balance needs ${fmt(xTables, '2f')} t/h. Property packages differ in latent heats and vapor enthalpies; check them against steam tables before trusting a utility balance.`,
+          'Model artefact: the cooker outlet is kept liquid at half the steam pressure, below the saturation pressure of water at the outlet temperature (about 19 bar at 210 °C). A real cooker holds the mash under pressure in a hold tube and flashes it afterwards.',
+        ],
+      };
+    },
+  }),
+
+  numeric({
+    id: 'electricity-balance',
+    title: 'How much natural gas is burned just for electricity?',
+    course: 'thermo', level: 2,
+    scenarios: ['A', 'B', 'opt_PI_TRY_informed'],
+    focus: 'BT801',
+    prompt: 'The boiler model computes electricity as W = η_TG·(η_B·Σ fuel LHV − Q_process steam) and adds natural gas until W equals the plant\'s electricity demand. Natural gas is the marginal fuel, so the gas burned only to make the electricity is the heat behind W divided by η_B·LHV. Compute it in t/h. Also check the turbine-condenser duty the rule implies.',
+    data: [
+      { label: 'Electricity produced W', path: 'unit.BT801.extra.electricity_produced', units: 'kW' },
+      { label: 'Plant electricity consumption', path: 'tea.electricity.consumed', units: 'kW' },
+      { label: 'Turbogenerator efficiency η_TG', path: 'unit.BT801.extra.turbogenerator_efficiency', units: '', filters: '2f' },
+      { label: 'Boiler efficiency η_B', path: 'unit.BT801.extra.boiler_efficiency', units: '', filters: '2f' },
+      { label: 'Natural gas to the boiler', path: 'unit.BT801.extra.natural_gas', units: 'kg/h' },
+    ],
+    given: ['LHV of methane = 50.0 MJ/kg', '1 kW = 3600 kJ/h'],
+    hints: ['Heat to the turbine = W/η_TG.', 'Gas = (W/η_TG)/(η_B·LHV); the turbine condenser takes (1 − η_TG) of the heat to the turbine.'],
+    units: 't/h', tolerance: 0.02,
+    calc: (v) => {
+      const W = v('unit.BT801.extra.electricity_produced'), etaT = v('unit.BT801.extra.turbogenerator_efficiency');
+      const etaB = v('unit.BT801.extra.boiler_efficiency');
+      const Qt = W * 3600 / etaT;
+      const x = Qt / (etaB * 50000) / 1000;
+      const cond = Qt * (1 - etaT);
+      return {
+        value: x,
+        steps: [
+          `Produced ${f4(W)} kW against ${f4(v('tea.electricity.consumed'))} kW consumed: net zero, as the rule forces.`,
+          `Heat to the turbine: ${f4(W)} × 3600 / ${fmt(etaT, '2f')} = ${f4(Qt)} kJ/h; the turbine condenser takes ${fmt(1 - etaT, '2f')} of it, ${f4(cond)} kJ/h (the data report ${f4(Math.abs(v('unit.BT801.extra.turbine_condenser_duty')))} kJ/h).`,
+          `Gas for power: ${f4(Qt)} / (${fmt(etaB, '2f')} × 50 000) = ${f4(x * 1000)} kg/h = ${fmt(x, '2f')} t/h of the ${fmt(v('unit.BT801.extra.natural_gas') / 1000, '2f')} t/h the boiler burns.`,
+          `Model idealisation: the rule turns the extra gas into electricity at η_B·η_TG = ${pct(etaB * etaT, 0)}, and the remaining 15 % of the turbine heat goes to a condenser. In a real plant, power beyond what the back-pressure expansion to process-steam pressure gives, W = η_s·ṁ·(h_in − h_out,s), must come from condensing steam, at roughly 30–40 % efficiency, so making all of the plant's power on site would cost more gas than this. Zero net electricity is a modelling rule, not a design result.`,
         ],
       };
     },
@@ -501,7 +582,7 @@ export const EXERCISES = [
         steps: [
           `w = ${fmt(x, '4f')}·74.12 / (${fmt(x, '4f')}·74.12 + ${fmt(1 - x, '4f')}·18.02) = ${fmt(w, '4f')}.`,
           `The data gives ${fmt(v('unit.U202.extra.organic_w_Isobutanol'), '4f')}: the small difference is the ethanol that also dissolves in the organic layer.`,
-          'Nearly half of the molecules in the "organic" layer are water, yet it is mostly isobutanol by mass. The drying column only has to remove that water, which is lighter than isobutanol on this side of the azeotrope.',
+          `The model's organic layer is ${pct(1 - x, 0)} water on a mole basis, yet mostly isobutanol by mass. Dortmund UNIFAC, which the model uses, gives an organic layer of about x_IBO ≈ 0.63–0.65 (≈ 87.5 wt % isobutanol). Measured data are about x_IBO ≈ 0.55 (16–17 wt % water at 20 °C), with about 8.5 wt % isobutanol in the aqueous layer: UNIFAC overpredicts the purity of the organic layer, so a real drying column has more water to remove.`,
         ],
       };
     },
@@ -590,7 +671,7 @@ export const EXERCISES = [
         steps: [
           `Q = ${f4(Q)} kW.`,
           `A = ${f4(Q)} / (${f3(U)} × ${f3(ft)} × ${f4(dT)}) = ${f4(x)} m².`,
-          `BioSTEAM\'s area is ${f4(v('unit.E402.extra.area'))} m². U comes from a heuristic (0.5 kW/m²/K for liquid–liquid, 1.0 when both sides change phase), not from film coefficients: a detailed design would compute it from the slurry\'s viscosity and the fouling it causes.`,
+          `BioSTEAM's area is ${f4(v('unit.E402.extra.area'))} m². U and F_t are not computed: the corn flowsheet (biorefineries/corn/systems.py) sets U = 0.9937 kW/(m² K) and F_t = 0.95 for E402 explicitly. A detailed design would compute U from the film coefficients, the slurry's viscosity and its fouling.`,
         ],
       };
     },
@@ -643,7 +724,7 @@ export const EXERCISES = [
         value: x,
         steps: [
           `OTR_max = ${f3(k)} h⁻¹ × ${f3(c)} mmol/L = ${f3(x)} mmol/(L h).`,
-          'Yeast respiring at about 8 mmol O₂ per g cells per hour would need this whole capacity at around 5 g/L of cells: oxygen transfer, not the yeast, then limits growth. Large bubble columns reach k_La of 100–300 h⁻¹; C* rises with pressure, which is the main reason to sparge at the bottom of a tall vessel.',
+          'Yeast respiring at about 8 mmol O₂ per g cells per hour would need this whole capacity at around 5 g/L of cells: oxygen transfer, not the yeast, then limits growth. Large bubble columns reach k_La of 100–300 h⁻¹. Air is sparged at the bottom mainly so that bubbles rise through the whole liquid: that maximises gas hold-up and bubble residence time (more interfacial area for longer). The higher hydrostatic pressure at the bottom raises C* only modestly and is a secondary effect.',
         ],
       };
     },
@@ -670,7 +751,7 @@ export const EXERCISES = [
         value: x,
         steps: [
           `L/G = ${f4(L)} / ${f4(G)} = ${fmt(x, '2f')}.`,
-          'The absorption factor A = L/(m·G) with m ≈ 1 for dilute ethanol in water (γ∞ ≈ 5–7, P_sat ≈ 0.15–0.2 bar at 30–35 °C) is about 2. With A = 2 and six stages, the Kremser equation gives a recovery of about 99 %.',
+          'The absorption factor A = L/(m·G) with m = γ∞·P_sat/P. For ethanol at 30–35 °C, P_sat ≈ 0.105–0.138 bar and γ∞ ≈ 5–7, so m ≈ 0.5–1 and A ≈ 2–4. For isobutanol (P_sat ≈ 0.02 bar, γ∞ ≈ 50) m ≈ 1 and A ≈ 2, the design case. With A = 2 and six stages the Kremser equation gives about 99 % recovery; the model itself captures 100 % (an idealised splitter).',
         ],
       };
     },
@@ -761,25 +842,30 @@ export const EXERCISES = [
 
   numeric({
     id: 'tray-efficiency',
-    title: 'Overall tray efficiency',
-    course: 'separations', level: 1,
-    scenario: 'A',
+    title: 'Theoretical stages, actual trays and tray efficiency',
+    course: 'separations', level: 2,
+    scenarios: ['A', 'B', 'opt_PI_TRY_informed'],
     focus: 'D201',
-    prompt: 'What overall tray efficiency does the beer-column design assume?',
+    prompt: 'What is the overall ratio of theoretical stages to actual trays, N/N_actual, of the beer column? Then explain why this ratio is not exactly the tray efficiency the design used.',
     data: [
-      { label: 'Theoretical stages', path: 'unit.D201.design.Theoretical stages', units: '', filters: '0f' },
-      { label: 'Actual stages', path: 'unit.D201.design.Actual stages', units: '', filters: '0f' },
+      { label: 'Theoretical stages N', path: 'unit.D201.design.Theoretical stages', units: '', filters: '0f' },
+      { label: 'Theoretical feed stage (from the top)', path: 'unit.D201.design.Theoretical feed stage', units: '', filters: '0f' },
+      { label: 'Actual trays', path: 'unit.D201.design.Actual stages', units: '', filters: '0f' },
     ],
-    hints: ['E_o = theoretical stages / actual stages.'],
+    hints: ['Divide N by the actual trays.', 'BioSTEAM converts each section separately and rounds each up: N_actual = ceil((f − 0.5)/E) + ceil((N − f + 0.5)/E).'],
     units: '%', tolerance: 0.01,
     calc: (v) => {
-      const a = v('unit.D201.design.Theoretical stages'), b = v('unit.D201.design.Actual stages');
-      const x = 100 * a / b;
+      const N = v('unit.D201.design.Theoretical stages'), f = v('unit.D201.design.Theoretical feed stage');
+      const Na = v('unit.D201.design.Actual stages');
+      const x = 100 * N / Na;
+      const E = effectiveEfficiency(N, f, Na);
       return {
         value: x,
         steps: [
-          `E_o = ${fmt(a, '0f')} / ${fmt(b, '0f')} = ${fmt(x, '0f')} %.`,
-          'BioSTEAM estimates E_o from the O\'Connell correlation (viscosity times relative volatility of the feed). Beer columns also need extra trays and wide spacing to tolerate solids and foaming.',
+          `N/N_actual = ${fmt(N, '0f')} / ${fmt(Na, '0f')} = ${fmt(x, '1f')} %.`,
+          'Two conventions make this ratio smaller than the efficiency BioSTEAM used. First, N counts the points of the McCabe–Thiele staircase, which is one more than the number of equilibrium steps (Fenske-type counts compare with N − 1). Second, BioSTEAM splits the column at the feed and rounds each section up separately: N_actual = ceil((f − 0.5)/E_rect) + ceil((N − f + 0.5)/E_strip), with E from the O\'Connell correlation for each section.',
+          `A single efficiency that reproduces ${fmt(Na, '0f')} trays with that rule is E ≈ ${pct(E, 0)}; the distillation lab reports the same two numbers (efficiency ${pct(E, 0)}, N/actual ${pct(N / Na, 0)}).`,
+          'Beer columns also need wide tray spacing and fouling-tolerant trays because of the solids, which the efficiency does not capture.',
         ],
       };
     },

@@ -312,6 +312,51 @@ test('data: exercise answers are finite, solutions reproduce them, all texts res
   assert.deepEqual(bad, []);
 });
 
+test('review fixes: no "Idle:" prefixes, no "(s)" plurals, no osmotic story as the model\'s reason', () => {
+  for (const [id, info] of Object.entries(UNIT_INFO)) {
+    if (info.inactive) assert.ok(!/^Idle\b/.test(info.inactive), `${id}.inactive starts with Idle`);
+  }
+  for (const { where, text } of allContentStrings()) {
+    assert.ok(!/\w\(s\)/.test(text), `${where}: "(s)" plural`);
+  }
+  const stories = allContentStrings().filter(({ text }) => /osmotic/i.test(text) && /spike|fed-batch|charge/i.test(text));
+  for (const { where, text } of stories) assert.ok(/not model|leaves out|no substrate|does not capture/i.test(text), `${where}: osmotic stress must be flagged as not modelled`);
+});
+
+const REVIEWED = ['fresh-water-intensity', 'jet-cooker-steam', 'tray-efficiency', 'electricity-balance'];
+
+test('data: corrected exercises agree with the model in A, B and opt_PI_TRY_informed', { skip: NO_DATA }, async () => {
+  ran.add('review');
+  const { plantMetrics } = await import('../src/ui/metrics.js');
+  const { effectiveEfficiency } = await import('../src/lab/dl_mt.js');
+  const ex = Object.fromEntries(EXERCISES.map((e) => [e.id, e]));
+  for (const id of REVIEWED) assert.deepEqual([...exerciseScenarios(ex[id])].sort(), [...TOUR_SCENARIOS].sort(), `${id} scenarios`);
+  for (const sc of TOUR_SCENARIOS) {
+    const S = DATA.scenarios[sc];
+    // 1. water intensity = the inspector KPI
+    const kpi = plantMetrics(DATA, sc).waterPerAlcohol;
+    const w = ex['fresh-water-intensity'].answer.compute(DATA, sc);
+    assert.ok(Math.abs(w / kpi - 1) < 1e-9, `${sc}: water ${w} vs KPI ${kpi}`);
+    // 2. jet cooker closes on the simulated steam flow
+    const steam = ex['jet-cooker-steam'].answer.compute(DATA, sc);
+    const sim = S.streams.steam.F_mass / 1000;
+    assert.ok(Math.abs(steam / sim - 1) < 0.01, `${sc}: jet-cooker steam ${steam} vs simulated ${sim}`);
+    // 3. tray efficiency: ratio as asked, model E as the lab shows it
+    const e = S.units.D201.extra;
+    assert.ok(Math.abs(ex['tray-efficiency'].answer.compute(DATA, sc) - 100 * e.theoretical_stages / e.actual_stages) < 1e-9);
+    const E = effectiveEfficiency(e.theoretical_stages, e.theoretical_feed_stage, e.actual_stages);
+    const steps = ex['tray-efficiency'].solve(DATA, sc).steps.join(' ');
+    assert.ok(steps.includes(`${Math.round(E * 100)}%`), `${sc}: tray steps should quote E = ${E}`);
+    // 4. electricity rule: condenser duty and net zero
+    const b = S.units.BT801.extra;
+    const cond = b.electricity_produced * 3600 / b.turbogenerator_efficiency * (1 - b.turbogenerator_efficiency);
+    assert.ok(Math.abs(cond / Math.abs(b.turbine_condenser_duty) - 1) < 0.005, `${sc}: condenser ${cond} vs ${b.turbine_condenser_duty}`);
+    assert.ok(Math.abs(S.tea.electricity.net) < 1, `${sc}: net electricity ${S.tea.electricity.net}`);
+    const gas = ex['electricity-balance'].answer.compute(DATA, sc);
+    assert.ok(gas > 0 && gas * 1000 < b.natural_gas, `${sc}: gas for power ${gas} t/h`);
+  }
+});
+
 test('report: data-dependent checks', () => {
   if (NO_DATA) {
     console.log(`# content: data-dependent checks SKIPPED (${NO_DATA})`);

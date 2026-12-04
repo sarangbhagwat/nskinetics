@@ -257,16 +257,16 @@ export const KIND_INFO = {
     title: 'Fed-batch fermentor',
     what: 'Large stirred tanks in which yeast turns glucose into ethanol (and, with an engineered pathway, isobutanol), CO₂ and more yeast. Several vessels run out of phase so that the plant around them sees continuous flows.',
     how: 'Each vessel is charged with sugar solution and yeast, aerated for a short growth stage, then run without air. In fed-batch mode concentrated glucose is added in spikes whenever the glucose falls to a threshold, restoring a target concentration; the batch ends when the glucose is used up. Cooling coils or an external loop remove the heat of fermentation; CO₂ leaves through the vent.',
-    principles: ['Cell growth and product formation follow rate laws: Monod-type substrate dependence with product inhibition (here, Lei et al. 2001 structured yeast model plus an engineered Ehrlich pathway).', 'Titer, rate (productivity) and yield are the three performance metrics; downstream cost depends on titer most.', 'Batch sizing: total volume = flow × (reaction + cleaning + loading time).', 'Oxygen transfer: OTR = k_La (C* − C) caps aerobic growth.', 'Heat removal: an exothermic reaction at 32 °C needs chilled water if cooling water is supplied warmer.'],
+    principles: ['Cell growth and product formation follow rate laws: Monod-type substrate dependence with inhibition by ethanol, acetate and isobutanol, acting on the active part of the biomass (here, Lei et al. 2001 structured yeast model plus an engineered isobutanol pathway: valine-biosynthesis enzymes followed by the Ehrlich steps). There is no substrate (sugar) inhibition.', 'Titer, rate (productivity) and yield are the three performance metrics; downstream cost depends on titer most.', 'Batch sizing: total volume = flow × (reaction + cleaning + loading time).', 'Oxygen transfer: OTR = k_La (C* − C) caps aerobic growth.', 'Heat removal: an exothermic reaction at 32 °C needs chilled water if cooling water is supplied warmer.'],
     equations: [
-      { label: 'Monod growth with product inhibition (shape used in the model)', plain: 'μ = μ_max · S/(K_S + S) · exp(−k_E·E) · exp(−k_I·I)', tex: '\\mu = \\mu_{max}\\frac{S}{K_S+S}e^{-k_E E}e^{-k_I I}', symbols: { 'μ': 'specific growth rate (1/h)', S: 'glucose (g/L)', 'K_S': 'half-saturation constant', 'E, I': 'ethanol and isobutanol (g/L)', 'k_E, k_I': 'inhibition constants (L/g)' } },
+      { label: 'Growth on glucose with product inhibition (the model\'s rate r7)', plain: 'r₇ = k₇ · S/(K₇ + S) · exp(−(k₇ᵢₑ·E + k₇ᵢₐ·A + k₇ᵢᵢ·I)) · a,  a = x · X_a ;  growth = 0.732 · r₇ (+ growth on acetate when aerobic)', tex: 'r_7 = k_7\\frac{S}{K_7+S}\\,e^{-(k_{7ie}E + k_{7ia}A + k_{7ii}I)}\\,a,\\quad a = x X_a', symbols: { 'r₇': 'glucose used for growth (g/L/h)', S: 'glucose (g/L)', 'K₇': 'half-saturation constant', 'E, A, I': 'ethanol, acetate and isobutanol (g/L)', 'k₇ᵢₑ, k₇ᵢₐ, k₇ᵢᵢ': 'inhibition constants (L/g)', a: 'active cells (g/L): total cells x times the active fraction X_a', '0.732': 'g cells per g glucose in the growth reaction' } },
       { label: 'Ethanol stoichiometry (theoretical yield)', plain: 'C₆H₁₂O₆ → 2 C₂H₅OH + 2 CO₂ ; Y_max = 2·46.07/180.16 = 0.511 g/g', tex: 'Y_{max} = \\frac{2\\cdot 46.07}{180.16} = 0.511', symbols: { 'Y_max': 'maximum ethanol yield on glucose (g/g)' } },
       { label: 'Titer, yield, productivity', plain: 'titer = P_final ; yield = P_final·V / glucose added ; productivity = titer / t_batch', symbols: { P: 'product concentration (g/L)', V: 'broth volume' } },
       { label: 'Fed-batch spike volume', plain: 'ΔV = V · (S_target − S) / (S_feed − S_target)', tex: '\\Delta V = V\\frac{S_{t}-S}{S_{f}-S_{t}}', symbols: { 'ΔV': 'feed volume added', 'S_target': 'target glucose', S: 'glucose at the trigger (the threshold)', 'S_feed': 'glucose in the spike feed' } },
       { label: 'Batch vessel sizing', plain: 'V_i = Q · (τ + τ₀) / ((N − 1) · f)', tex: 'V_i = \\frac{Q(\\tau+\\tau_0)}{(N-1)f}', symbols: { 'V_i': 'volume of one vessel', Q: 'broth flow (m³/h)', 'τ': 'reaction time', 'τ₀': 'cleaning and unloading time (3 h)', N: 'number of vessels', f: 'working-volume fraction (0.9)' } },
       { label: 'Oxygen transfer rate', plain: 'OTR = k_La · (C* − C_L)', tex: '\\mathrm{OTR} = k_La\\,(C^*-C_L)', symbols: { 'k_La': 'volumetric mass-transfer coefficient (1/h)', 'C*': 'O₂ saturation concentration', 'C_L': 'dissolved O₂' } },
     ],
-    lookFor: ['Liquid level rising with each glucose spike in the fermentation lab, and the bubbles stopping when aeration ends.', 'Number of vessels and vessel volume in the design results.', 'The fermentor uses chilled water, not cooling water.', 'How the vent carries CO₂ and some ethanol to the scrubber.'],
+    lookFor: ['Liquid level rising with each glucose spike in the fermentation lab, and the bubbles stopping when aeration ends.', 'Number of vessels and vessel volume in the design results.', 'Which utility the fermentor books: chilled water when its energy balance needs cooling (the physical case); see the unit notes for scenarios where the model books heating instead.', 'How the vent carries CO₂ and some ethanol to the scrubber.'],
     courses: ['reaction', 'balances', 'control', 'design'],
     misconceptions: ['A higher titer is not always better for the plant: if it costs too much time (productivity) or sugar (yield), vessel and feed costs rise.', 'Fed-batch does not raise the theoretical yield; it controls sugar and product concentrations over time.'],
     model: 'The RoadRunner kinetic model is integrated for every simulation; the batch time is the first glucose minimum. The plant sees one continuous-equivalent fermentor: flows are batch amounts divided by batch time.',
@@ -455,17 +455,18 @@ export const KIND_INFO = {
   },
   boiler_turbogenerator: {
     title: 'Boiler and turbogenerator (combined heat and power)',
-    what: 'Burns fuels to raise high-pressure steam, expands it through a turbine to generate electricity, and extracts lower-pressure steam for the process heaters.',
-    how: 'Fuel (wastewater biogas, cleaning residues and purchased natural gas) burns in the boiler; the steam drives a back-pressure or extraction turbine coupled to a generator. Flue gas is cleaned (baghouse, lime for SO₂) and ash is disposed of.',
+    what: 'Burns fuels to raise high-pressure steam, expands it through a turbine to generate electricity, and supplies lower-pressure steam to the process heaters.',
+    how: 'Fuel (wastewater biogas, cleaning residues and purchased natural gas) burns in the boiler; the steam drives a back-pressure or extraction turbine coupled to a generator, and part of it may be condensed after the turbine. Flue gas is cleaned (baghouse, lime for SO₂) and ash is disposed of.',
     principles: ['First-law efficiency: steam heat delivered = boiler efficiency × fuel heating value.', 'Rankine cycle: a turbine converts part of the steam\'s enthalpy drop into work.', 'Combined heat and power: generating electricity on the way down from boiler pressure to process-steam pressure is much more efficient than a condensing power plant.'],
     equations: [
-      { label: 'Boiler energy balance', plain: 'Q_steam = η_B · Σ ṁ_fuel · LHV', tex: 'Q_{steam} = \\eta_B\\sum \\dot m_{fuel}\\,\\mathrm{LHV}', symbols: { 'η_B': 'boiler efficiency (0.80 in the model)', LHV: 'lower heating value of each fuel' } },
-      { label: 'Turbine work', plain: 'W = η_T · ṁ_steam · (h_in − h_out,s)', symbols: { 'η_T': 'turbogenerator efficiency (0.85 in the model)', 'h_out,s': 'isentropic outlet enthalpy' } },
+      { label: 'Boiler energy balance', plain: 'Q_boiler = η_B · Σ ṁ_fuel · LHV', tex: 'Q_{boiler} = \\eta_B\\sum \\dot m_{fuel}\\,\\mathrm{LHV}', symbols: { 'η_B': 'boiler efficiency (0.80 in the model)', LHV: 'lower heating value of each fuel' } },
+      { label: 'Electricity, as the model computes it', plain: 'W = η_TG · (Q_boiler − Q_process steam) ; turbine condenser duty = (1 − η_TG) · (Q_boiler − Q_process steam)', tex: 'W = \\eta_{TG}\\,(Q_{boiler} - Q_{steam})', symbols: { 'η_TG': 'turbogenerator efficiency (0.85 in the model)', 'Q_process steam': 'heat of all the steam the process heaters use' } },
+      { label: 'Turbine work in a real CHP unit (not computed by the model)', plain: 'W = η_s · ṁ_steam · (h_in − h_out,s)', tex: 'W = \\eta_s\\,\\dot m\\,(h_{in}-h_{out,s})', symbols: { 'η_s': 'isentropic efficiency of the turbine', 'h_out,s': 'outlet enthalpy after an isentropic expansion to the extraction or exhaust pressure' } },
     ],
-    lookFor: ['Negative power: the turbogenerator produces electricity (power overlay).', 'Natural gas is bought only to close the gap between the process steam demand and the fuels the plant makes.', 'It is the single most expensive item of installed equipment.'],
+    lookFor: ['Negative power: the turbogenerator produces electricity (power overlay).', 'Net electricity of the plant is zero in every scenario: the model burns extra natural gas until the generator just covers the plant\'s demand.', 'It is the single most expensive item of installed equipment.'],
     courses: ['thermo', 'design'],
-    misconceptions: ["Electricity from a back-pressure turbine is not free: extracting more power leaves less enthalpy in the process steam, so more fuel is burnt."],
-    model: 'BioSTEAM\'s BoilerTurbogenerator: meets the plant steam demand from the fuels fed, buys natural gas for any shortfall, and generates electricity; the plant first covers its own electricity, the excess is sold.',
+    misconceptions: ['Electricity from a back-pressure turbine is not free: extracting more power leaves less enthalpy in the process steam, so more fuel is burnt.', 'Zero net electricity here is not a design result: it is a modelling rule (the generator is forced to match the demand).'],
+    model: 'BioSTEAM\'s BoilerTurbogenerator, with the rule "satisfy the system electricity demand": heat available to the turbine = 0.80 × Σ(fuel LHV) − heat of the process steam; electricity = 0.85 × that heat, and the other 15 % goes to a turbine condenser on cooling water. If the plant\'s own fuels give too little electricity, natural gas is added until electricity produced equals electricity consumed, so net electricity is zero by construction. Steam flow is the boiler heat divided by a fixed 39 kJ/mol. A real CHP plant is designed from steam conditions and turbine isentropic efficiency, and would usually import or export some power.',
   },
   cooling_tower: {
     title: 'Cooling tower',
@@ -618,6 +619,7 @@ export const UNIT_INFO = {
       'The cooker condenses {{stream.steam.F_mass | t/h | 1f}} t/h of purchased high-pressure steam into {{stream.s15.F_mass | t/h | 1f}} t/h of slurry, heating it from {{stream.s15.T | C | 0f}} °C to {{stream.s18.T | C | 0f}} °C. The steam becomes part of the mash: the outlet is heavier by exactly the steam flow.',
       'This set point is inherited from the corn base model and is hotter than the 105–150 °C of industrial jet cookers; the steam (bought at {{stream.steam.price | 0.4f}} $/kg) costs {{stream.steam.cost | M$/y | 1f}} M$ per year. It is a good example of how one default parameter can carry a large operating cost.',
       'The steam is a purchased stream, not a boiler utility, so this duty does not appear in the boiler or the heat exchanger network.',
+      'Model artefact: the outlet is set to half the steam pressure ({{stream.s18.P | bar | 2f}} bar) and kept liquid at {{stream.s18.T | C | 0f}} °C, but water boils at about 19 bar at 210 °C. A real cooker holds the mash above its saturation pressure (in a hold tube) and flashes it afterwards; this outlet would partly flash at the model\'s pressure.',
     ],
   },
   V314: { role: 'Cooked-slurry surge tank: a few minutes of hold-up after the jet cooker.' },
@@ -704,7 +706,7 @@ export const UNIT_INFO = {
       'This batch reaches {{fermentation.results.ethanol_titer | 1f}} g/L ethanol and {{fermentation.results.isobutanol_titer | 1f}} g/L isobutanol (per litre of water) in τ = {{fermentation.results.tau | 1f}} h. Ethanol yield: {{fermentation.results.ethanol_yield | 3f}} g per g of glucose added, against the theoretical 0.511 g/g.',
       'Titer, rate and yield are outputs here, not inputs: they come from the strain\'s kinetics and the feeding policy, and they size everything downstream. The beer column boils the whole broth, so a lower titer means more water to heat per kilogram of product.',
       'Two-stage aeration: air is supplied only until the yeast reaches 5 g/L (or 25 h), ending at {{fermentation.events.aeration_end | 1f}} h. The short aerobic stage builds biomass quickly by respiration; the long anaerobic stage turns sugar into alcohol instead of CO₂ and more cells.',
-      { when: 'fedBatch', text: 'Fed-batch: {{fermentation.results.n_spikes | 0f}} glucose spikes restored the target {{feeding.target_conc | 0f}} g/L whenever glucose fell to {{feeding.threshold_conc | 0f}} g/L. Keeping glucose high but bounded avoids the osmotic stress of one huge initial charge while still ending at a high titer.' },
+      { when: 'fedBatch', text: 'Fed-batch: the batch fired {{fermentation.results.n_spikes | 0f}} of the allowed {{feeding.max_n_spikes | 0f}} glucose spikes, each restoring {{feeding.target_conc | 0f}} g/L when glucose fell to {{feeding.threshold_conc | 0f}} g/L. In this model the spikes are about sugar and volume: a {{kinetics.spike.feed_conc | 0f}} g/L feed adds sugar after the yeast has grown with little extra volume, so more sugar is fermented per litre of vessel. The kinetic model has no substrate or osmotic inhibition (glycolysis does not slow at high sugar), so it does not capture the real-world reason plants stage sugar: very high initial sugar stresses yeast osmotically.' },
       { when: 'batch', text: 'This scenario runs as a plain batch: all glucose is charged at the start ({{feeding.target_conc | 0f}} g/L).' },
       { when: 'fermentorCooled', text: 'Heat: the fermentation releases {{unit.V406.design.Reactor duty | abs | MW | 1f}} MW. Because the broth is at 32 °C, below BioSTEAM\'s cooling-water supply temperature (32.2 °C), chilled water is used, and the chiller\'s electricity is part of the fermentation cost.' },
       { when: 'fermentorHeated', text: 'Heat: in this scenario V406 books a net heating duty of {{unit.V406.design.Reactor duty | MW | 1f}} MW, as low-pressure steam. Real fermentation releases heat. The sign is a model artifact: {{scenario.mass_balance.unit_residuals.V406 | t/h | 1f}} t/h of the mass fed (consumed sugar) is not mapped to any outlet chemical, so its large negative heat of formation drops out of the energy balance. Read this duty with care.' },
@@ -749,15 +751,18 @@ export const UNIT_INFO = {
   },
   M201: {
     role: 'Rectifier feed mixer: beer-column distillate + molecular-sieve regenerate + decanter aqueous phase.',
-    notes: ['The two recycles (sieve regenerate and decanter water) both return here; the rectifier bottoms are their only water exit.'],
+    notes: [
+      { when: 'isobutanol', text: 'Two recycles return here, the sieve regenerate and the decanter aqueous layer; the rectifier bottoms are their only water exit.' },
+      { when: 'ethanolOnly', text: 'One recycle returns here, the sieve regenerate; the decanter is idle. The rectifier bottoms are its water exit.' },
+    ],
   },
   D202: {
-    role: 'Ethanol rectifier: concentrates ethanol overhead to near the azeotrope (80.8 mol %); water and isobutanol leave at the bottom.',
+    role: 'Ethanol rectifier: concentrates ethanol overhead to below the ethanol–water azeotrope; water (and, in the model, all isobutanol) leave at the bottom.',
     notes: [
       'Distillate vapor {{stream.D102_distillate.F_mass | t/h | 1f}} t/h at {{stream.D102_distillate.molfrac.Ethanol | %}} ethanol (mole basis) — deliberately below the ethanol–water azeotrope (about 89 mol % at 1 atm), which distillation cannot pass.',
-      'Reflux {{unit.D202.design.Reflux | 2f}} = 1.2 × {{unit.D202.design.Minimum reflux | 2f}}. The minimum is floored at 1.2 because near the azeotrope the ethanol–water equilibrium curve has a tangent pinch that a feed-line construction underestimates.',
+      'Reflux {{unit.D202.design.Reflux | 2f}} = 1.2 × {{unit.D202.design.Minimum reflux | 2f}}. BioSTEAM takes the minimum reflux where the q-line meets the equilibrium curve and raises it to an enforced floor of 1.2 set in the flowsheet; that floor is a modelling rule. The ethanol–water curve has a tangent pinch near the top: the distillation lab\'s pinch check computes the true minimum reflux from it, and it lies below the floor, so the column actually runs further above its true minimum than the factor 1.2 suggests.',
       '{{unit.D202.design.Theoretical stages | 0f}} theoretical stages, {{unit.D202.design.Actual stages | 0f}} trays; steam {{unit.D202.extra.reboiler_duty | MW | 1f}} MW, condenser {{unit.D202.extra.condenser_duty | abs | MW | 1f}} MW (partial condenser: only the reflux is condensed).',
-      { when: 'isobutanol', text: 'Isobutanol is a heavy non-key here: near the ethanol azeotrope its activity coefficient collapses and it goes to the bottoms, toward the isobutanol stripper.' },
+      { when: 'isobutanol', text: 'Model idealisation: isobutanol is a non-key here, and BioSTEAM sends non-keys entirely to the distillate or the bottoms by boiling point, so all of it ({{stream.D102_bottoms.comp.Isobutanol | t/h | 2f}} t/h) leaves in the bottoms. In a real rectifier it would not: in water-rich liquid isobutanol is far more volatile than water (α ≈ 26–30), while near the ethanol-rich top it is less volatile than ethanol. It therefore accumulates on the middle trays, which is why real beer stills take fusel-oil side draws, decant them and return the water.' },
     ],
   },
   H201: {
@@ -784,11 +789,11 @@ export const UNIT_INFO = {
   },
   M202: {
     role: 'Decanter feed mixer: stripper overhead + drying-column overhead (both near the heteroazeotrope).',
-    inactive: 'Idle: no isobutanol in this scenario.',
+    inactive: 'No isobutanol in this scenario.',
   },
   H203: {
     role: 'Cools the combined overheads to 40 °C for decanting; liquid–liquid solubility depends on temperature.',
-    inactive: 'Idle: no isobutanol in this scenario.',
+    inactive: 'No isobutanol in this scenario.',
   },
   U202: {
     role: 'Decanter: the condensed heteroazeotrope splits into an isobutanol-rich organic layer (to the drying column) and a water-rich layer (back to the rectifier).',
@@ -796,7 +801,7 @@ export const UNIT_INFO = {
       { when: 'isobutanol', text: 'Organic layer {{stream.S301_organic.F_mass | 0f}} kg/h at {{stream.S301_organic.massfrac.Isobutanol | %}} isobutanol; aqueous layer {{stream.S301_aqueous.F_mass | 0f}} kg/h at {{stream.S301_aqueous.massfrac.Isobutanol | %}} isobutanol.' },
       'Why it works: isobutanol and water are only partly miscible. Their minimum-boiling azeotrope (about 90 °C, 32.6 mol % isobutanol) condenses into two liquids, so the decanter jumps across the azeotrope that no column can cross. Each layer then lies on a different side of it, and each is distilled toward the pure component on its side.',
     ],
-    inactive: 'Idle: no isobutanol in this scenario.',
+    inactive: 'No isobutanol in this scenario.',
   },
   D204: {
     role: 'Drying column: on the isobutanol-rich side of the azeotrope water is the light key, so dry isobutanol leaves at the bottom and the azeotropic overhead returns to the decanter.',
@@ -804,11 +809,11 @@ export const UNIT_INFO = {
       { when: 'isobutanol', text: 'Product (bottoms) {{stream.D104_bottoms.F_mass | 0f}} kg/h at {{stream.D104_bottoms.massfrac.Isobutanol | %2}} isobutanol; overhead {{stream.D104_distillate.F_mass | 0f}} kg/h recycled; steam {{unit.D204.extra.reboiler_duty | MW | 2f}} MW.' },
       'The decanter plus the two columns form the classic heterogeneous-azeotropic scheme (the same one used to dry n-butanol): no entrainer or solvent is added.',
     ],
-    inactive: 'Idle: no isobutanol in this scenario.',
+    inactive: 'No isobutanol in this scenario.',
   },
   H204: {
     role: 'Cools the dry isobutanol product to 32 °C before storage.',
-    inactive: 'Idle: no isobutanol in this scenario.',
+    inactive: 'No isobutanol in this scenario.',
   },
   V514: {
     role: 'Isobutanol product tank (one week of storage).',
@@ -926,10 +931,11 @@ export const UNIT_INFO = {
   // ---- facilities --------------------------------------------------------
   M510: { role: 'Sends the corn-cleaning reject solids to the boiler as fuel.' },
   BT801: {
-    role: 'Boiler and turbogenerator: burns biogas, cleaning residues and purchased natural gas to raise the utility steam and generate electricity.',
+    role: 'Boiler and turbogenerator: burns purchased natural gas, wastewater biogas and cleaning residues to raise the utility steam and generate the plant\'s electricity.',
     notes: [
-      'Generates {{unit.BT801.design.Work | 0f}} kW of electricity; net of its own use (fans, pumps) it supplies {{unit.BT801.power | neg | 0f}} kW to the rest of the plant, which first covers its own demand and sells any excess.',
-      'Steam raised: {{unit.BT801.design.Flow rate | t/h | 1f}} t/h. Biogas from wastewater treatment supplies {{stream.biogas.F_mass | 0f}} kg/h of fuel; natural gas covers the rest.',
+      'Generates {{unit.BT801.extra.electricity_produced | 0f}} kW; the plant (including the boiler\'s own fans and pumps, {{unit.BT801.extra.electricity_consumed | 0f}} kW) consumes {{tea.electricity.consumed | 0f}} kW. Production equals consumption by construction: the model adds natural gas until it does (a modelling rule, not a design optimum).',
+      'Fuel: {{unit.BT801.extra.natural_gas | t/h | 2f}} t/h of natural gas and {{unit.BT801.extra.biogas | t/h | 2f}} t/h of biogas. Electricity = 0.85 × (0.80 × fuel heat − process-steam heat); the remaining 15 % of that heat, {{unit.BT801.extra.turbine_condenser_duty | abs | GJ/h | 1f}} GJ/h, goes to a turbine condenser on cooling water. See the electricity-balance exercise for how much gas is burned only for power.',
+      'Steam raised: {{unit.BT801.design.Flow rate | t/h | 1f}} t/h (boiler heat divided by a fixed 39 kJ/mol).',
       'Installed cost {{unit.BT801.installed_cost | M$ | 1f}} M$, the largest single item in the plant.',
     ],
   },
@@ -964,6 +970,17 @@ export const UNIT_INFO = {
 };
 
 const MX6_DDGS_OUTLET = 's73';
+
+// Pumps without a hand-written note get one built from their own results.
+const PUMP_IDS = ['P304', 'P302', 'P311', 'P308', 'P318', 'P320', 'P322', 'F301_P0', 'P404', 'F302_P0',
+  'P406', 'P407', 'PX', 'P301', 'P410', 'P602', 'P606', 'F302_P1', 'P512', 'P510', 'F301_P1'];
+for (const id of PUMP_IDS) {
+  const info = UNIT_INFO[id];
+  if (!info || info.notes?.length) continue;
+  info.notes = [
+    `Moves {{unit.${id}.extra.flow | sig3}} m³/h, inlet {{unit.${id}.extra.P_in | bar | 2f}} bar, outlet {{unit.${id}.extra.P_out | bar | 2f}} bar. Hydraulic power Q·Δp = {{unit.${id}.design.Ideal power | kW_from_hp | sig3}} kW; at a pump efficiency of {{unit.${id}.design.Efficiency | %0}} it draws {{unit.${id}.power | sig3}} kW. Modelling rule: when no pressure rise is specified (outlet pressure equal to inlet), BioSTEAM sizes the pump for a default rise of 1 atm; a real transfer pump is sized from the piping system curve (friction, elevation, control-valve drop).`,
+  ];
+}
 
 /**
  * Look up the content of a unit record of plant_data.json (`data.units[i]`).

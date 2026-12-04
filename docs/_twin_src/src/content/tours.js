@@ -132,7 +132,7 @@ export const TOURS = [
         highlight: { units: ['F302', 'M302', 'H302', 'V406'], streams: ['glucose_spike_feed'] },
         overlay: 'glucose',
         text: 'Whenever the glucose falls to the threshold ({{feeding.threshold_conc | 1f}} g/L), a spike of concentrated feed restores it to the target ({{feeding.target_conc | 1f}} g/L). This batch received {{fermentation.results.n_spikes | 0f}} spikes, the cap being {{feeding.max_n_spikes | 0f}}. Each spike adds volume: ΔV/V = (S_target − S_threshold)/(S_feed − S_target), so a rich spike feed keeps the vessels small.',
-        question: { prompt: 'Why is the threshold set only a few g/L below the target here?', answer: 'Small, frequent spikes keep the glucose almost constant near the target during the feeding phase: the yeast sees a steady, high sugar level without the larger osmotic shock of charging all the sugar at once.' },
+        question: { prompt: 'Why is the threshold set only a few g/L below the target here?', answer: 'Small, frequent spikes keep the glucose almost constant near the target, so each spike adds only a little volume of a concentrated feed and the total sugar per batch rises without diluting the broth. The model has no sugar (substrate or osmotic) inhibition, so in the model the choice is about sugar and volume management. In real yeast, very high sugar causes osmotic stress, a further reason to stage it that the model leaves out.' },
       },
       {
         title: 'Two-stage aeration',
@@ -179,7 +179,7 @@ export const TOURS = [
         title: 'What the optimizer chose',
         focus: { type: 'unit', id: 'V406' },
         scenario: 'opt_PI_TRY_informed',
-        text: 'This scenario freezes the most profitable strain-and-feeding design found by Bayesian optimization. It feeds {{fermentation.results.n_spikes | 0f}} spike(s) between {{feeding.threshold_conc | 0f}} and {{feeding.target_conc | 0f}} g/L and reaches {{fermentation.results.ethanol_titer | 1f}} g/L ethanol plus {{fermentation.results.isobutanol_titer | 1f}} g/L isobutanol in {{fermentation.results.tau | 1f}} h. Its MPSP of ethanol is {{tea.MPSP.ethanol | 3f}} $/kg against {{@A:tea.MPSP.ethanol | 3f}} $/kg for scenario A.',
+        text: 'This scenario freezes the most profitable strain-and-feeding design found by Bayesian optimization. It holds glucose between {{feeding.threshold_conc | 0f}} and {{feeding.target_conc | 0f}} g/L, firing {{fermentation.results.n_spikes | 0f}} of the allowed {{feeding.max_n_spikes | 0f}} spikes, and reaches {{fermentation.results.ethanol_titer | 1f}} g/L ethanol plus {{fermentation.results.isobutanol_titer | 1f}} g/L isobutanol in {{fermentation.results.tau | 1f}} h. Its MPSP of ethanol is {{tea.MPSP.ethanol | 3f}} $/kg against {{@A:tea.MPSP.ethanol | 3f}} $/kg for scenario A.',
       },
     ],
   },
@@ -218,7 +218,7 @@ export const TOURS = [
         title: 'Rectifier: up to the pinch',
         focus: { type: 'unit', id: 'D202' },
         highlight: { units: ['M201', 'D202'], streams: ['s87', 'D102_distillate', 'D102_bottoms'] },
-        text: 'The rectifier lifts the ethanol to {{stream.D102_distillate.molfrac.Ethanol | %1}} (mole basis). Near the top, the ethanol–water equilibrium curve bends toward the diagonal (it touches it at the azeotrope), so the minimum reflux comes from a tangent pinch. The model floors the minimum reflux at 1.2 and runs at 1.2 times the minimum: R = {{unit.D202.design.Reflux | 2f}}, with {{unit.D202.design.Theoretical stages | 0f}} stages.',
+        text: 'The rectifier lifts the ethanol to {{stream.D102_distillate.molfrac.Ethanol | %1}} (mole basis). BioSTEAM takes the minimum reflux where the q-line meets the equilibrium curve and raises it to an enforced floor of {{unit.D202.design.Minimum reflux | 2f}}; it runs at 1.2 times that: R = {{unit.D202.design.Reflux | 2f}}, with {{unit.D202.design.Theoretical stages | 0f}} stages. Near the top the ethanol–water curve bends toward the diagonal and has a tangent pinch. The distillation lab\'s pinch check computes the true minimum from it: it lies below the floor, so the column runs further above its true minimum than the factor 1.2 suggests.',
         question: { prompt: 'Why not set the rectifier distillate at 95 mol % ethanol?', answer: 'At 1 atm ethanol and water form a minimum-boiling azeotrope near 89 mol % (about 95.6 wt %) ethanol. Ordinary distillation cannot pass it, and the stages needed grow without bound as the azeotrope is approached.' },
       },
       {
@@ -233,10 +233,10 @@ export const TOURS = [
         text: 'Superheated vapor passes over 3A zeolite, whose pores admit water but not ethanol. The product is {{stream.MS201_ethanol_rich.massfrac.Ethanol | %1}} ethanol. Regenerating the beds releases a water-rich stream ({{stream.MS201_water_rich.F_mass | t/h | 1f}} t/h, still {{stream.MS201_water_rich.massfrac.Ethanol | %0}} ethanol) that is recycled to the rectifier.',
       },
       {
-        title: 'Two recycle loops',
+        title: 'A recycle loop',
         focus: { type: 'unit', id: 'M201' },
         highlight: { units: ['M201', 'D202', 'U201'], streams: ['MS201_water_rich', 'D101_distillate', 's87'] },
-        text: 'The rectifier feed ({{stream.s87.F_mass | t/h | 1f}} t/h) is larger than the beer-column distillate ({{stream.D101_distillate.F_mass | t/h | 1f}} t/h) because the sieve regenerate returns to it. Recycles raise internal flows and therefore column size and duty; the simulator converges them iteratively.',
+        text: 'The rectifier feed ({{stream.s87.F_mass | t/h | 1f}} t/h) is larger than the beer-column distillate ({{stream.D101_distillate.F_mass | t/h | 1f}} t/h) because the sieve regenerate returns to it. In this ethanol-only scenario that is the only recycle into the rectifier; with isobutanol the decanter\'s aqueous layer returns here too. Recycles raise internal flows and therefore column size and duty; the simulator converges them iteratively.',
         question: { prompt: 'Where does the water that enters the rectifier finally leave the plant?', answer: 'In the rectifier bottoms ({{stream.D102_bottoms.F_mass | t/h | 1f}} t/h), which pass through the idle isobutanol stripper to the process water center for reuse.' },
       },
       {
@@ -273,10 +273,10 @@ export const TOURS = [
         question: { prompt: 'Which property of the mixture, not of pure isobutanol, decides whether isobutanol leaves at the top or the bottom?', answer: 'Its relative volatility in the mixture, α = γ·P_sat(IBO) / (γ_w·P_sat(water)): the large infinite-dilution activity coefficient makes dilute isobutanol volatile.' },
       },
       {
-        title: 'Rectifier: isobutanol turns heavy',
+        title: 'Rectifier: where does isobutanol go?',
         focus: { type: 'unit', id: 'D202' },
         highlight: { units: ['M201', 'D202'], streams: ['D102_distillate', 'D102_bottoms'] },
-        text: 'In the ethanol-rich upper part of the rectifier, isobutanol\'s activity coefficient collapses and it behaves as the heavy component it is. It leaves with the water in the rectifier bottoms ({{stream.D102_bottoms.massfrac.Isobutanol | %1}} isobutanol by mass), while ethanol goes overhead to the sieves.',
+        text: 'In the model all of the isobutanol leaves with the water in the rectifier bottoms ({{stream.D102_bottoms.massfrac.Isobutanol | %1}} isobutanol by mass), while ethanol goes overhead to the sieves. That is a model idealisation: isobutanol is a non-key, and the column rule routes non-keys wholly by boiling point. In a real rectifier isobutanol is very volatile in the water-rich lower trays (α ≈ 26–30 to water) but less volatile than ethanol near the top, so it accumulates on the middle trays. Real plants therefore take a fusel-oil side draw there, decant it and return the water.',
       },
       {
         title: 'Stripper: back toward the azeotrope',
@@ -341,7 +341,7 @@ export const TOURS = [
         highlight: { units: ['E313'], streams: ['steam'] },
         overlay: 'temperature',
         text: 'The jet cooker uses {{stream.steam.F_mass | t/h | 1f}} t/h of high-pressure steam that the model buys as a stream rather than taking from the boiler. Its cost, {{stream.steam.cost | M$/y | 1f}} M$ per year, is a material cost, not a utility cost. The cooker heats the slurry to {{stream.s18.T | C | 0f}} °C, a hotter set point than industrial practice.',
-        question: { prompt: 'Estimate the heat delivered by this steam (kJ/h) using the slurry flow, a heat capacity of about 3.6 kJ/kg/K and the temperature rise.', answer: 'Q ≈ {{stream.s15.F_mass | sig3}} kg/h × 3.6 × ({{stream.s18.T | C | 0f}} − {{stream.s15.T | C | 0f}}) K. See the jet-cooker exercise for the full balance.' },
+        question: { prompt: 'How much heat does the slurry absorb, in MW?', answer: 'With a composition-weighted heat capacity of about 3.4 kJ/(kg K): {{stream.s15.F_mass | sig3}} kg/h × 3.4 × ({{stream.s18.T | C | 0f}} − {{stream.s15.T | C | 0f}}) K, divided by 3.6 × 10⁶ kJ/h per MW. The jet-cooker exercise closes the balance against the steam flow.' },
       },
       {
         title: 'Evaporators reuse their steam',
@@ -356,7 +356,7 @@ export const TOURS = [
         focus: { type: 'unit', id: 'CWP901' },
         highlight: { units: ['V406', 'K330', 'R701', 'CWP901'], streams: [] },
         overlay: 'power',
-        text: 'Cooling water arrives at about 32 °C, so it can neither cool the mash to 32 °C nor hold the fermentors there. The chilled-water package refrigerates {{unit.CWP901.design.Duty | abs | MW | 1f}} MW for {{unit.CWP901.power | 0f}} kW of electricity. The power overlay shows it as one of the largest electricity users.',
+        text: 'Cooling water arrives at about 32 °C, so it can neither cool the mash to 32 °C nor hold the fermentors there. The chilled-water package refrigerates {{unit.CWP901.design.Duty | abs | MW | 1f}} MW for {{unit.CWP901.power | 0f}} kW of electricity, one of the largest electricity users. Bookkeeping caveat: BioSTEAM lists the air compressor\'s chilled-water duty twice (and, where the fermentors are cooled, theirs too), so this duty and its electricity are overstated by those second entries.',
       },
       {
         title: 'All cold ends at the cooling tower',
@@ -367,8 +367,8 @@ export const TOURS = [
       {
         title: 'Heat recovery: the network',
         focus: { type: 'unit', id: 'HXN1001' },
-        text: 'Pinch analysis matches hot streams with cold ones across the whole plant at a minimum approach of 5 K. The resulting exchangers save {{unit.HXN1001.extra.heating_saved | MW | 1f}} MW of heating utility for {{unit.HXN1001.installed_cost | M$ | 2f}} M$ of installed exchangers.',
-        question: { prompt: 'Why can\'t the network recover all the heat that the condensers reject to cooling water?', answer: 'Most of that heat is available only at low temperature (condensers near 80–100 °C, evaporator condenser below 60 °C), below the temperature at which the plant needs heat (steam at 139 °C). Heat flows only downhill: above the pinch it is needed, below it there is a surplus.' },
+        text: 'Pinch analysis matches hot streams with cold ones across the whole plant at a minimum approach of 5 K. The resulting exchangers save {{unit.HXN1001.extra.heating_saved | MW | 1f}} MW of heating utility for {{unit.HXN1001.installed_cost | M$ | 2f}} M$ of installed exchangers. In the twin the network is a black box: it is one unit with a cost and utility credits, and its individual matches are not drawn.',
+        question: { prompt: 'Why can\'t the network recover all the heat that the condensers reject to cooling water?', answer: 'The big heat sinks are reboilers whose process side boils at about 100 °C or more (the beer column and rectifier bottoms), while most condenser heat is released at lower temperature (the beer-column and rectifier condensers near 80–95 °C, the evaporator\'s last-effect condenser well below that). With a 5 K minimum approach a hot stream can only heat a cold stream that is at least 5 K colder, so heat rejected below the pinch cannot serve the reboilers. Real plants raise the condensing temperature (pressure-staged or heat-pump columns) to recover more.' },
       },
       {
         title: 'Drying burns gas',
@@ -381,13 +381,13 @@ export const TOURS = [
         focus: { type: 'unit', id: 'BT801' },
         highlight: { units: ['BT801', 'M510', 'Upgrading'], streams: ['biogas', 'solids_to_boiler_turbogenerator'] },
         overlay: 'power',
-        text: 'The boiler raises {{unit.BT801.design.Flow rate | t/h | 0f}} t/h of steam. Its fuel is mostly purchased natural gas ({{unit.BT801.extra.natural_gas | t/h | 2f}} t/h), with biogas from wastewater treatment ({{unit.BT801.extra.biogas | t/h | 2f}} t/h) and a little corn-cleaning residue. On the way down to process-steam pressure the steam drives a turbine that generates {{unit.BT801.design.Work | 0f}} kW. This is combined heat and power: electricity made almost as a by-product of the process steam demand.',
+        text: 'The boiler raises {{unit.BT801.design.Flow rate | t/h | 0f}} t/h of steam. Its fuel is mostly purchased natural gas ({{unit.BT801.extra.natural_gas | t/h | 2f}} t/h), with biogas from wastewater treatment ({{unit.BT801.extra.biogas | t/h | 2f}} t/h) and a little corn-cleaning residue. The turbogenerator makes {{unit.BT801.extra.electricity_produced | 0f}} kW. Model rule: electricity = 0.85 × (0.80 × fuel heat − process-steam heat), and natural gas is added until that electricity exactly meets the plant\'s demand. Net electricity is therefore zero by construction, and part of the gas is burned only to make power (see the electricity-balance exercise). A real combined-heat-and-power plant is designed from steam conditions and turbine efficiency and usually imports or exports some power.',
       },
       {
         title: 'Electricity balance',
         focus: { type: 'unit', id: 'BT801' },
         overlay: 'power',
-        text: 'The turbogenerator makes {{tea.electricity.produced | 0f}} kW and the plant consumes {{tea.electricity.consumed | 0f}} kW. The biggest consumers are the chiller ({{unit.CWP901.power | 0f}} kW), the cooling tower ({{unit.CT901.power | 0f}} kW), the dryer ({{unit.D610.power | 0f}} kW) and the air compressor ({{unit.K330.power | 0f}} kW). The boiler is fired to cover the plant\'s own demand, buying natural gas if the plant\'s fuels fall short; only a surplus would be sold.',
+        text: 'The turbogenerator makes {{tea.electricity.produced | 0f}} kW and the plant consumes {{tea.electricity.consumed | 0f}} kW. The biggest consumers are the chiller ({{unit.CWP901.power | 0f}} kW), the cooling tower ({{unit.CT901.power | 0f}} kW), the dryer ({{unit.D610.power | 0f}} kW) and the air compressor ({{unit.K330.power | 0f}} kW). Production equals consumption in every scenario: that is the boiler model\'s rule (it buys natural gas until it does), not a design result.',
         question: { prompt: 'Why might buying natural gas to make your own electricity still make sense?', answer: 'Steam must be raised anyway for the process; passing it through a back-pressure turbine first turns part of its enthalpy into power at high efficiency (combined heat and power), usually cheaper than buying grid electricity.' },
       },
     ],
