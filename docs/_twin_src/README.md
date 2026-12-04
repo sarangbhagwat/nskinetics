@@ -34,7 +34,8 @@ tools, like `docs/_demo_src`.
 ```bash
 cd docs/_twin_src
 npm install            # three + esbuild (dev only; node_modules is gitignored)
-npm test               # node --test tests/
+npm test               # node --test tests/*.test.mjs
+npm run bench          # strict kinetics timing budgets (opt-in)
 npm run build          # -> ../source/_static/digital_twin.html
 ```
 
@@ -215,7 +216,7 @@ import ctx, { bus, state, setState, data, resolvedTheme } from '../core/app.js';
 - Other bus events (payloads are plain objects):
   - `camera:focus` `{type: 'unit'|'stream'|'area'|'pose'|'home', id?, pose?, duration?}` — ask the scene to move the camera.
   - `scene:highlight` `{units: [ids], streams: [ids]}` — emphasise a set (tours, exercises); empty arrays clear it.
-  - `fermentor:frame` `{t, tau, volumeFraction, glucose, ethanol, isobutanol, cells, aerated, spike, progress?, glucoseFraction?, ethanolFraction?, isobutanolFraction?, label?}` — emitted by the fermentation lab while a batch plays; the scene animates `V406` from it. `null` payload ends playback.
+  - `fermentor:frame` `{t, tau, volumeFraction, glucose, ethanol, isobutanol, cells, aerated, spike, progress?, glucoseFraction?, ethanolFraction?, isobutanolFraction?, cellsFraction?, label?}` — emitted by the fermentation lab while a batch plays; the scene animates `V406` from it. `null` payload ends playback.
   - `ui:toast` `{message, kind?}`.
 - `data.unit(id)`, `data.stream(id)`, `data.area(id)`, `data.scenario(id?)`,
   `data.unitState(unitId, scenarioId?)`, `data.streamState(streamId, scenarioId?)`,

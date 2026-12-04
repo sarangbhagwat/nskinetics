@@ -9,7 +9,7 @@
 // lives for the whole page, and the Tours workspace (catalogue and player).
 import { COURSES } from '../../content/units.js';
 import { stopView, stopDwellMs, tourPlan } from './model.js';
-import { h, icon, button, clear, section, roving, focusHeading, levelBadge } from './dom.js';
+import { h, icon, button, clear, section, roving, focusHeading, levelBadge, scrollWithin } from './dom.js';
 import { WORKSPACES } from './runtime.js';
 
 const TOUR_LEVELS = { 1: 'Introductory', 2: 'Intermediate', 3: 'Advanced' };
@@ -464,6 +464,8 @@ export function mountTours(el, rt) {
         answer.hidden = !open;
         reveal.setAttribute('aria-expanded', String(open));
         reveal.querySelector('.lrn-btn__label').textContent = open ? 'Hide the answer' : 'Reveal the answer';
+        // the answer opens below the button: bring it into the stop's scroll area
+        if (open) scrollWithin(answer, { block: 'nearest' });
       });
       els.question.append(h('div', { class: 'lrn-q' },
         h('div', { class: 'lrn-q__label', text: 'Check yourself' }),

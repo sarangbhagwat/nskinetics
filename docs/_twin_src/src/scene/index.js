@@ -403,8 +403,8 @@ export async function createScene(container, ctx) {
    * for turning little and for a 3/4 elevation.
    * @returns {{azimuth, polar, blockers: Set<string>}}
    */
-  function clearestView(box, { own, ownStreams, margin, minDistance, prefer, polars }) {
-    const samples = [];
+  function clearestView(box, { own, ownStreams, margin, minDistance, prefer, polars, points = null }) {
+    const samples = points ? [...points] : [];
     for (const id of own) {
       const e = plant.entries.get(id);
       if (!e) continue;
@@ -500,6 +500,13 @@ export async function createScene(container, ctx) {
       const own = new Set((area?.units ?? []).filter((id) => plant.entries.has(id)));
       const north = (box.min.z + box.max.z) / 2 < 0;
       view = clearestView(box, { own, ownStreams: null, ...opts, prefer: north ? -0.3 : Math.PI + 0.3, polars: [[0.9, 0], [0.7, 0.04]] });
+    }
+    else if (target.type === 'stream' && routes.has(target.id)) {
+      // a pipe is looked at from where the least of it hides behind equipment, steel or other pipes
+      const pts = routes.get(target.id).points, points = [];
+      const stride = Math.max(1, Math.ceil((pts.length - 1) / 12));
+      for (let i = 0; i + 1 < pts.length; i += stride) points.push(new THREE.Vector3((pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2, (pts[i][2] + pts[i + 1][2]) / 2));
+      view = clearestView(box, { own: new Set(), ownStreams: new Set([target.id]), ...opts, points, polars: [[0.95, 0], [0.7, 0.04], [0.45, 0.1]] });
     }
     if (view) { opts.azimuth = view.azimuth; opts.polar = view.polar; }
     setIsolation(isolate && target.type === 'unit' ? target.id : null, view?.blockers);
@@ -809,6 +816,13 @@ export async function createScene(container, ctx) {
         return hit && hit.type === type && hit.id === id;
       });
       if (ok) return { x: Math.round(c.x), y: Math.round(c.y), visible: true };
+    }
+    // a thin pipe among others on a rack, seen from afar, is only a pixel wide: the exact point still picks it
+    for (const p of samples) {
+      const c = toClient(p);
+      if (!c.inView) continue;
+      const hit = picker.pick(c.x, c.y, 5);
+      if (hit && hit.type === type && hit.id === id) return { x: c.x, y: c.y, visible: true, fine: true };
     }
     return first ? { x: first.x, y: first.y, visible: false } : null;
   }

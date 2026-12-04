@@ -210,13 +210,17 @@ export class Environment {
     this.decalMaterials = [];          // (area names are DOM labels: readable from every side)
     this.mSteel = this.track(new THREE.MeshStandardMaterial({ roughness: 0.65, metalness: 0.25 }));
     this.gBox = this.track(new THREE.BoxGeometry(1, 1, 1));
-    this.setSteel(null);
     const top = Y_EW + TIER_STEP + 0.45, zc = RACK_HALF - 0.15, bay = RACK_BAY;
     const m4 = new THREE.Matrix4();
 
-    // ---- lamps (night shift): heads on every third rack bent + pools of light on the ground
+    // ---- lamps (night shift): heads on every third bent of the main rack (where it stands) + pools of light on the ground
     const lamps = [];
-    for (let x = site.x0 + 3; x <= site.x1 - 3; x += bay * 3) { lamps.push([x, top + 0.2, -zc - 0.5], [x, top + 0.2, zc + 0.5]); }
+    const rackCh = layout.channels.find((c) => c.kind === 'rack');
+    for (let x = site.x0 + 3; x <= site.x1 - 3; x += bay * 3) {
+      if (rackCh && (x < rackCh.lo - bay || x > rackCh.hi + bay)) continue;
+      lamps.push([x, top + 0.2, -zc - 0.5], [x, top + 0.2, zc + 0.5]);
+    }
+    this.rackLamps = lamps.length;
     for (const p of pads) {
       const zOut = p.side < 0 ? p.z0 : p.z1;
       for (let x = p.x0 + 6; x < p.x1 - 3; x += 24) lamps.push([x, 9, zOut]);
@@ -234,6 +238,8 @@ export class Environment {
     this.lampGroup = new THREE.Group();
     this.lampGroup.add(heads, pool);
     this.group.add(this.lampGroup);
+    this.lampHeads = heads; this.lampAt = lamps;
+    this.setSteel(null);
 
     // ---- trucks (positions come from the pipe router)
     this.truckGroup = new THREE.Group();
@@ -305,6 +311,12 @@ export class Environment {
     // ---- battery-limit plates at the ends of the main rack
     const rack = layout.channels.find((c) => c.kind === 'rack');
     const tiers = Math.max(2, use?.get?.('rack')?.tiers ?? 2);
+    // the lamps of the main rack sit on its top beam, however many tiers it carries
+    if (this.lampHeads) {
+      const m4 = new THREE.Matrix4(), yTop = tierY('x', tiers - 1) + 0.5 + 0.35;
+      for (let i = 0; i < this.rackLamps; i++) this.lampHeads.setMatrixAt(i, m4.makeTranslation(this.lampAt[i][0], yTop, this.lampAt[i][2]));
+      this.lampHeads.instanceMatrix.needsUpdate = true;
+    }
     if (rack) for (const x of [rack.lo + 0.4, rack.hi - 0.4]) box(x + (x < 0 ? -0.5 : 0.5), tierY('x', tiers - 1) + 1.3, 0, 0.12, 0.9, 2 * RACK_HALF - 0.6, 8);
     // ---- totes and drums of the small chemical feeds
     for (const t of extras) {

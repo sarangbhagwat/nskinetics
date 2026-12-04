@@ -15,19 +15,32 @@
 // it needs Playwright with a Chromium (software WebGL is enough).
 //
 // What it asserts
-//   1. the page loads and the scene builds without console or page errors;
+//   1. the page loads and the scene builds without console or page errors,
+//      and the equipment library never falls back to a generic vessel;
 //   2. every unit of the data is in the scene, none as a fallback box, and in
-//      every scenario no two footprints overlap and each fits its plot slot;
+//      every scenario no two footprints overlap, each fits its plot slot, and
+//      every unit that does not run (inactive or bypassed) is drawn as a
+//      ghost while every unit that runs is not;
 //   3. in every scenario every stream with two ends has a pipe that starts at
 //      the source nozzle and ends at the sink nozzle, every one-ended stream
-//      ends in a terminal, facility units get no pipes, and the router's own
-//      test finds no pipe through a piece of equipment;
-//   4. a real mouse click on a unit's (and a pipe's) screen position selects
-//      it, and a click on empty ground clears the selection;
+//      ends in a terminal, facility units get no pipes; no pipe touches
+//      another pipe, a piece of equipment or the steel of a pipe way (the
+//      router's own 3D test AND an independent segment-distance test here),
+//      the router found a free run for every pipe, and the plot-plan rules
+//      hold (separation distances, bund, loading rack, control building);
+//   4. after focusing it, a real mouse click on EVERY unit selects it; every
+//      pipe has a visible point that picks it; a click on empty ground clears
+//      the selection; hovering sets the hover state;
 //   5. every scenario and every overlay switch runs without error and leaves
 //      a drawable frame;
 //   6. GPU memory (geometries, textures) is the same after N more scenario
-//      switches (default 30) as before them.
+//      switches (default 30) as before them;
+//   7. keyboard: with the canvas focused the arrow keys orbit, + and - zoom,
+//      H goes home, Esc clears the selection; elsewhere the keys do nothing;
+//   8. the home view fills the free viewport at several window sizes and the
+//      compass and scale bar stay inside the canvas;
+//   9. the documented API of this round answers (pipe legend with cues,
+//      drawing notes, close-up / isolate, fermentor playback label).
 // Exit code 0 when everything passes, 1 otherwise.
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -74,10 +87,15 @@ await page.addInitScript(() => {
     localStorage.setItem('tw.welcome.dismissed', 'true');
     localStorage.setItem('tw.panel.side', '{"open":false}');
     localStorage.setItem('tw.panel.inspector', '{"open":false}');
+    localStorage.setItem('tw.panel.inspector.user', 'false');
   } catch { /* storage unavailable: the harness has no welcome */ }
 });
 const errors = [];
-page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+const generic = [];              // "X failed, drawing a generic vessel" warnings of the equipment library
+page.on('console', (m) => {
+  if (m.type() === 'error') errors.push(`console: ${m.text()}`);
+  if (/failed, drawing a generic vessel/i.test(m.text())) generic.push(m.text().slice(0, 160));
+});
 page.on('pageerror', (e) => errors.push(`page: ${e.message}`));
 
 /** Run a function body in the page with S = scene API, C = shared context. */
@@ -114,8 +132,47 @@ try {
     const unitIds = new Set(units.map((u) => u.id));
     const out = {count: units.length, missing: C.data.units.filter((u) => !unitIds.has(u.id)).map((u) => u.id),
       fallback: units.filter((u) => u.fallback).map((u) => u.id), overlaps: [], outOfSlot: [], place: units.map((u) => [u.id, u.x, u.z, u.yaw]),
-      noPipe: [], badEnds: [], noTerminal: [], facilityPipes: [], clashes: S.debug.clashes().map((c) => c.stream + ' x ' + c.unit),
-      switchMs, issues: S.debug.issues().map((i) => i.unit + ': ' + i.message), active: units.filter((u) => u.active).length, flowing: streams.filter((s) => s.flowing).length, stats: S.stats()};
+      noPipe: [], badEnds: [], noTerminal: [], facilityPipes: [],
+      clashes: S.debug.clashes().map((c) => c.type + ' ' + c.stream + ' x ' + (c.other ?? c.unit ?? 'steel')),
+      unresolved: (S.debug.unresolved?.() ?? []).map((u) => u.stream), touching: [], notGhost: [], ghostButRuns: [],
+      switchMs, issues: S.debug.issues().map((i) => (i.unit ?? i.type ?? 'site') + ': ' + i.message), active: units.filter((u) => u.active).length, flowing: streams.filter((s) => s.flowing).length, stats: S.stats()};
+    // a unit that does not run in this scenario (inactive, or bypassed: the feed passes straight through) is a ghost
+    for (const u of units) {
+      const st = C.data.unitState(u.id, arg);
+      const runs = !!st && st.active !== false && !(st.extra && st.extra.bypassed === true);
+      if (!runs && !u.ghost) out.notGhost.push(u.id);
+      if (runs && u.ghost) out.ghostButRuns.push(u.id);
+    }
+    // independent of the router: no two pipes of different streams closer than 0.9 x the sum of their radii, anywhere
+    {
+      const rad = new Map(streams.map((s) => [s.id, s.radius || 0.03]));
+      const segs = [];
+      for (const r of S.debug.routes()) for (let i = 0; i + 1 < r.points.length; i++) segs.push({ id: r.id, a: r.points[i], b: r.points[i + 1], r: rad.get(r.id) ?? 0.03 });
+      const sd = (p1, q1, p2, q2) => {
+        const d1 = [q1[0] - p1[0], q1[1] - p1[1], q1[2] - p1[2]], d2 = [q2[0] - p2[0], q2[1] - p2[1], q2[2] - p2[2]], r = [p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2]];
+        const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+        const a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r), c = dot(d1, r), b = dot(d1, d2), den = a * e - b * b;
+        let s, t;
+        if (a < 1e-12 && e < 1e-12) return Math.hypot(...r);
+        if (a < 1e-12) { s = 0; t = Math.min(1, Math.max(0, f / e)); }
+        else if (e < 1e-12) { t = 0; s = Math.min(1, Math.max(0, -c / a)); }
+        else {
+          s = den > 1e-9 ? Math.min(1, Math.max(0, (b * f - c * e) / den)) : 0;
+          t = (b * s + f) / e;
+          if (t < 0) { t = 0; s = Math.min(1, Math.max(0, -c / a)); } else if (t > 1) { t = 1; s = Math.min(1, Math.max(0, (b - c) / a)); }
+        }
+        return Math.hypot(r[0] + d1[0] * s - d2[0] * t, r[1] + d1[1] * s - d2[1] * t, r[2] + d1[2] * s - d2[2] * t);
+      };
+      const seen = new Set();
+      for (let i = 0; i < segs.length; i++) for (let j = i + 1; j < segs.length; j++) {
+        const A = segs[i], B = segs[j];
+        if (A.id === B.id) continue;
+        const need = 0.9 * (A.r + B.r);
+        if (Math.min(A.a[0], A.b[0]) - need > Math.max(B.a[0], B.b[0]) || Math.min(B.a[0], B.b[0]) - need > Math.max(A.a[0], A.b[0])) continue;
+        if (Math.min(A.a[2], A.b[2]) - need > Math.max(B.a[2], B.b[2]) || Math.min(B.a[2], B.b[2]) - need > Math.max(A.a[2], A.b[2])) continue;
+        if (sd(A.a, A.b, B.a, B.b) < need) { const k = A.id < B.id ? A.id + ' x ' + B.id : B.id + ' x ' + A.id; if (!seen.has(k)) { seen.add(k); out.touching.push(k); } }
+      }
+    }
     const tol = ${OVERLAP_TOLERANCE};
     for (let i = 0; i < units.length; i++) {
       const a = units[i];
@@ -165,13 +222,18 @@ try {
     if (r.badEnds.length) problems.push(`pipe end not at nozzle: ${brief(r.badEnds)}`);
     if (r.noTerminal.length) problems.push(`no terminal: ${brief(r.noTerminal)}`);
     if (r.facilityPipes.length) problems.push(`unexpected pipes: ${brief(r.facilityPipes)}`);
-    if (r.clashes.length) problems.push(`pipe through equipment: ${brief(r.clashes)}`);
+    if (r.clashes.length) problems.push(`clashes: ${brief(r.clashes)}`);
+    if (r.unresolved.length) problems.push(`no free run found for: ${brief(r.unresolved)}`);
+    if (r.touching.length) problems.push(`pipes touching: ${brief(r.touching)}`);
+    if (r.notGhost.length) problems.push(`not running but drawn as running: ${brief(r.notGhost)}`);
+    if (r.ghostButRuns.length) problems.push(`running but ghosted: ${brief(r.ghostButRuns)}`);
     if (errors.length > before) problems.push(`errors: ${brief(errors.slice(before), 2)}`);
     if (!(r.stats.drawCalls > 0 && r.stats.triangles > 0)) problems.push('nothing drawn');
     const place = new Map(r.place.map((p) => [p[0], p]));
     moved = moved.concat(baseline.filter((p) => { const q = place.get(p[0]); return !q || q[1] !== p[1] || q[2] !== p[2] || q[3] !== p[3]; }).map((p) => `${sc}:${p[0]}`));
-    check(`scenario ${sc}: ${r.count} units (${r.active} active) without overlap, pipes at their nozzles (${r.flowing} flowing)`, problems.length === 0, problems.join('; '));
+    check(`scenario ${sc}: ${r.count} units (${r.active} running, the rest ghosted) without overlap, ${r.flowing} flowing pipes at their nozzles, no clash, plot-plan rules hold`, problems.length === 0, problems.join('; '));
   }
+  check('the equipment library never falls back to a generic vessel', generic.length === 0, brief(generic, 3));
   check('the plot plan is identical in every scenario', moved.length === 0, brief(moved));
   console.log(`scenario switch incl. one frame: ${Math.round(timings.slice(1).reduce((a, b) => a + b, 0) / Math.max(1, timings.length - 1))} ms on average, ${Math.round(Math.max(...timings))} ms worst`);
 
@@ -197,18 +259,41 @@ try {
     }
   }
   const allUnits = baseline.map((p) => p[0]);
-  const spread = (list, n) => list.filter((_, i) => i % Math.max(1, Math.floor(list.length / n)) === 0);
-  await clickTargets('unit', spread(allUnits, 40), 12);                       // from the home view
-  const areas = await inPage('return C.data.areas.map((a) => ({id: a.id, units: a.units}));');
-  for (const a of areas.slice(0, 6)) {                                        // and close up, small equipment included
-    await inPage('S.focus({type: "area", id: arg}, {duration: 0}); S.renderOnce();', a.id);
-    await clickTargets('unit', a.units, clicked.unit.length + 4);
+  // every unit: fly to it, then a real click where it shows
+  const hidden = [];
+  let centre = 0;
+  for (const id of allUnits) {
+    await inPage('C.setState({selection: null}); S.focus({type: "unit", id: arg}, {duration: 0}); S.renderOnce();', id);
+    // how often the middle of the unit's outline is the unit itself (an open structure may show through there)
+    centre += await inPage(`
+      const u = S.listUnits().find((q) => q.id === arg), rig = S.debug.rig, rect = S.debug.renderer.domElement.getBoundingClientRect();
+      const v = rig.controls.target.clone().set(u.cx, u.h / 2, u.cz).project(rig.camera);
+      const hit = S.pick(rect.left + (v.x + 1) / 2 * rect.width, rect.top + (1 - v.y) / 2 * rect.height);
+      return hit && hit.type === 'unit' && hit.id === arg ? 1 : 0;`, id);
+    const p = await clickable('unit', id);
+    if (!p) { hidden.push(id); continue; }
+    await page.mouse.click(p.x, p.y);
+    const sel = await selection();
+    if (sel?.type === 'unit' && sel.id === id) clicked.unit.push(id); else wrong.push(`unit ${id} -> ${JSON.stringify(sel)}`);
   }
-  await inPage('S.home({duration: 0}); S.renderOnce();');
+  const wrongOf = (kind) => wrong.filter((w) => w.startsWith(kind));
+  check(`after focusing it, a click selects every unit (${clicked.unit.length} of ${allUnits.length})`, clicked.unit.length === allUnits.length,
+    [hidden.length ? `no clickable point: ${brief(hidden)}` : '', wrongOf('unit').length ? `wrong selection: ${brief(wrongOf('unit'), 4)}` : ''].filter(Boolean).join('; '));
+  check(`the middle of a focused unit picks that unit (${centre} of ${allUnits.length})`, centre >= 0.9 * allUnits.length);
+  // every pipe: fly to it, a visible point of it picks it
+  const unpickable = await inPage(`
+    const out = [];
+    for (const s of S.listStreams()) {
+      S.focus({type: 'stream', id: s.id}, {duration: 0}); S.renderOnce();
+      const p = S.streamScreenPosition(s.id);
+      const hit = p && p.visible ? S.pick(p.x, p.y) : null;
+      if (!hit || hit.type !== 'stream' || hit.id !== s.id) out.push(s.id);
+    }
+    return out;`);
+  check(`after focusing it, every pipe has a visible point that picks it (${first.streams - unpickable.length} of ${first.streams})`, unpickable.length === 0, brief(unpickable));
+  await inPage('C.setState({selection: null}); S.home({duration: 0}); S.renderOnce();');
   const twoEnded = await inPage('return S.listStreams().filter((s) => s.mode !== "terminal" && s.flowing).sort((a, b) => b.length - a.length).map((s) => s.id);');
   await clickTargets('stream', twoEnded, 6);
-  const wrongOf = (kind) => wrong.filter((w) => w.startsWith(kind));
-  check(`a click on its screen position selects a unit (${clicked.unit.length} units selected)`, clicked.unit.length >= 12 && !wrongOf('unit').length, brief(wrongOf('unit')));
   check(`a click on its screen position selects a pipe (${clicked.stream.length} pipes selected)`, clicked.stream.length >= 3 && !wrongOf('stream').length, brief(wrongOf('stream')));
   // empty ground: the first canvas point where nothing is picked
   const empty = await inPage(`
@@ -261,6 +346,102 @@ try {
   check(`GPU memory is stable over ${switches} scenario switches`,
     memory.after.geometries <= memory.before.geometries && memory.after.textures <= memory.before.textures,
     `geometries ${memory.before.geometries} -> ${memory.after.geometries}, textures ${memory.before.textures} -> ${memory.after.textures}, programs ${memory.before.programs} -> ${memory.after.programs}`);
+
+  // ---------------------------------------------------------- 7. keyboard
+  await inPage('C.setState({selection: null}); S.home({duration: 0}); S.renderOnce();');
+  const view = () => inPage('const rig = S.debug.rig; rig.update?.(1); const v = rig.view(); return {azimuth: v.azimuth, polar: v.polar, distance: rig.camera.position.distanceTo(rig.controls.target)};');
+  const press = async (key) => { await page.keyboard.press(key); await page.waitForTimeout(450); await inPage('S.renderOnce();'); };
+  const canvasInfo = await inPage('const c = S.debug.renderer.domElement; c.focus(); return {focused: document.activeElement === c, tabindex: c.getAttribute("tabindex"), label: c.getAttribute("aria-label") || c.parentElement.getAttribute("aria-label") || ""};');
+  const k0 = await view();
+  await press('ArrowLeft'); const k1 = await view();
+  await press('ArrowUp'); const k2 = await view();
+  await press('+'); const k3 = await view();
+  await press('-'); await press('-'); const k4 = await view();
+  await press('h'); await page.waitForTimeout(900); const k5 = await view();
+  const someUnit = allUnits[0];
+  await inPage('C.setState({selection: {type: "unit", id: arg}}); S.debug.renderer.domElement.focus();', someUnit);
+  await press('Escape');
+  const afterEsc = await selection();
+  await inPage('S.debug.renderer.domElement.blur(); document.body.focus();');
+  const k6 = await view();
+  await press('ArrowLeft'); const k7 = await view();
+  const keyProblems = [];
+  if (!canvasInfo.focused || canvasInfo.tabindex === null) keyProblems.push('canvas cannot take the focus');
+  if (!canvasInfo.label) keyProblems.push('canvas has no aria-label');
+  if (!(Math.abs(k1.azimuth - k0.azimuth) > 0.01)) keyProblems.push('ArrowLeft does not orbit');
+  if (!(Math.abs(k2.polar - k1.polar) > 0.005)) keyProblems.push('ArrowUp does not tilt');
+  if (!(k3.distance < k2.distance * 0.98)) keyProblems.push('+ does not zoom in');
+  if (!(k4.distance > k3.distance * 1.02)) keyProblems.push('- does not zoom out');
+  if (!(Math.abs(k5.azimuth - k0.azimuth) < 0.02 && Math.abs(k5.distance - k0.distance) < 0.03 * k0.distance)) keyProblems.push(`H does not return home (${JSON.stringify(k5)} vs ${JSON.stringify(k0)})`);
+  if (afterEsc !== null) keyProblems.push('Esc does not clear the selection');
+  if (Math.abs(k7.azimuth - k6.azimuth) > 1e-6) keyProblems.push('arrow keys act although the canvas is not focused');
+  check('keyboard: arrows orbit, + / - zoom, H home, Esc clears; only while the canvas has the focus', keyProblems.length === 0, keyProblems.join('; '));
+
+  // ------------------------------------------------------- 8. home framing
+  const framing = `
+    S.home({duration: 0}); await new Promise((r) => setTimeout(r, 200)); S.renderOnce();
+    const rig = S.debug.rig, cam = rig.camera, v = rig.controls.target.clone(), b = rig.homeBox;
+    cam.updateMatrixWorld();
+    const r = {x0: 1e9, x1: -1e9, y0: 1e9, y1: -1e9};
+    for (let i = 0; i < 8; i++) { v.set(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z).project(cam); r.x0 = Math.min(r.x0, v.x); r.x1 = Math.max(r.x1, v.x); r.y0 = Math.min(r.y0, v.y); r.y1 = Math.max(r.y1, v.y); }
+    // the free rectangle, or one of the rectangles beside an open legend
+    let best = 0, inside = false;
+    for (const f of rig.freeRects()) {
+      const fits = r.x0 >= f.x0 - 0.01 && r.x1 <= f.x1 + 0.01 && r.y0 >= f.y0 - 0.01 && r.y1 <= f.y1 + 0.01;
+      const cover = Math.max((r.x1 - r.x0) / (f.x1 - f.x0), (r.y1 - r.y0) / (f.y1 - f.y0));
+      if (fits && cover > best) { best = cover; inside = true; }
+    }
+    const full = rig.freeRect(0);
+    const within = r.x0 >= full.x0 - 0.01 && r.x1 <= full.x1 + 0.01 && r.y0 >= full.y0 - 0.01 && r.y1 <= full.y1 + 0.01;
+    const coverFull = Math.max((r.x1 - r.x0) / (full.x1 - full.x0), (r.y1 - r.y0) / (full.y1 - full.y0));
+    const canvas = S.debug.renderer.domElement.getBoundingClientRect();
+    const hud = [...document.querySelectorAll('.tws-hud, .tws-hud *')].map((el) => el.getBoundingClientRect()).filter((q) => q.width > 0);
+    const hudInside = hud.length > 0 && hud.every((q) => q.left >= canvas.left - 0.5 && q.right <= canvas.right + 0.5 && q.top >= canvas.top - 0.5 && q.bottom <= canvas.bottom + 0.5);
+    return {within, cover: Math.max(inside ? best : 0, within ? coverFull : 0), hudInside, free: rig.freeSize()};`;
+  const frameProblems = [];
+  for (const [w, h] of [[1280, 720], [878, 818], [390, 800], [1920, 1080]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await page.waitForTimeout(700);
+    const f = await inPage(framing);
+    if (!f.within) frameProblems.push(`${w}x${h}: the plant is not wholly inside the free viewport`);
+    if (!(f.cover >= 0.7)) frameProblems.push(`${w}x${h}: the plant covers only ${(100 * f.cover).toFixed(0)} % of the limiting dimension of the free viewport (${Math.round(f.free.w)} x ${Math.round(f.free.h)})`);
+    if (!f.hudInside) frameProblems.push(`${w}x${h}: compass or scale bar outside the canvas`);
+    await shot(`home_${w}x${h}`);
+  }
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.waitForTimeout(500);
+  check('the home view fills the free viewport at 1280x720, 878x818, 390x800 and 1920x1080; compass and scale bar inside the canvas', frameProblems.length === 0, frameProblems.join('; '));
+
+  // ------------------------------------------------------------- 9. API
+  const api = await inPage(`
+    const out = [];
+    const CUES = ['solid', 'dashed', 'dotted', 'double', 'thick', 'thin', 'banded', 'thin-dashed'];
+    const legend = S.pipeLegend?.() ?? [];
+    if (legend.length < 5) out.push('pipeLegend() is short');
+    for (const e of legend) if (!e.key || !e.label || !/^#[0-9a-f]{6}$/i.test(e.color) || !CUES.includes(e.cue)) out.push('bad legend entry ' + JSON.stringify(e));
+    if (new Set(legend.map((e) => e.cue + '|' + e.color)).size !== legend.length) out.push('two legend entries look the same');
+    const ghost = S.listUnits().find((u) => u.ghost), running = S.listUnits().find((u) => !u.ghost);
+    for (const u of [ghost, running]) {
+      if (!u) continue;
+      const notes = S.drawingNotes?.(u.id);
+      if (!Array.isArray(notes) || notes.some((n) => typeof n !== 'string')) out.push('drawingNotes(' + u.id + ') is not a string[]');
+      else if (u.ghost && !notes.some((n) => /ghost/i.test(n))) out.push('drawingNotes of the ghosted ' + u.id + ' does not say why it is ghosted');
+    }
+    const global = S.globalDrawingNotes?.();
+    if (!Array.isArray(global) || !global.length || !global.some((n) => /pipe/i.test(n))) out.push('globalDrawingNotes() does not explain the pipe sizes');
+    for (const name of ['setInsets', 'setKeepClear', 'closeUp', 'isolate', 'focus', 'home', 'pick']) if (typeof S[name] !== 'function') out.push('scene.' + name + ' is missing');
+    // playback: the label of the frame shows in the scene, the cutaway opens for the run and closes after it
+    const before = document.querySelectorAll('.tws-play').length;
+    C.bus.emit('fermentor:frame', {t: 12, tau: 60, progress: 0.2, label: 'Lab run 12 h', volumeFraction: 0.5});
+    S.renderOnce(); await new Promise((r) => setTimeout(r, 60)); S.renderOnce();
+    const shown = [...document.querySelectorAll('.tws-play')].some((el) => /Lab run 12 h/.test(el.textContent));
+    if (!shown) out.push('the label of a fermentor:frame is not shown in the scene');
+    C.bus.emit('fermentor:frame', {t: 20});                    // optional fields missing: must not throw
+    C.bus.emit('fermentor:frame', null);
+    S.renderOnce(); await new Promise((r) => setTimeout(r, 60)); S.renderOnce();
+    if ([...document.querySelectorAll('.tws-play')].some((el) => el.style.display !== 'none' && el.offsetParent !== null && /Lab run/.test(el.textContent))) out.push('the playback label stays after the run');
+    return out;`);
+  check('API of this round: pipe legend with cues, drawing notes, close-up / isolate, playback label', api.length === 0, api.join('; '));
 
   check('no console or page errors during the whole run', errors.length === 0, brief(errors, 4));
 } catch (err) {

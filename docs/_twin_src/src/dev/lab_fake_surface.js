@@ -52,6 +52,9 @@ export function syntheticFeedingSurface(plantData, scenarios = ['A', 'opt_PI_TRY
       ethanol_production: metric((i, j) => 17000 / f(i, j)),
       isobutanol_production: metric(() => 0),
       DDGS_production: metric(() => 14000),
+      // discrete outcomes besides the spikes: the fermentor count steps with the target
+      number_of_reactors: metric((i) => (T[i] < 150 ? 4 : T[i] < 300 ? 5 : 6)),
+      reactor_volume: metric((i, j) => 3000 * f(i, j)),
     };
     const bi = T.indexOf(baseT), bj = C.indexOf(baseC);
     out[id] = {
@@ -66,7 +69,11 @@ export function syntheticFeedingSurface(plantData, scenarios = ['A', 'opt_PI_TRY
       status,
       messages: { [`${T.length - 1},${C.length - 1}`]: 'synthetic failure', [`0,${C.length - 1}`]: 'not run (synthetic)' },
       metrics,
-      units: { MPSP_ethanol: '$/kg', MPSP_isobutanol: '$/kg', IRR: '', TCI: '$', AOC: '$/y', tau: 'h' },
+      // units whose active/bypassed state differs from the baseline (an array-valued node field)
+      changed_units: grid((i, j) => (status[i][j] === 'ok' ? (T[i] >= 300 ? ['F302'] : []) : null)),
+      units: { tau: 'h', n_spikes: '-', ethanol_titer: 'g/L', isobutanol_titer: 'g/L', MPSP_ethanol: '$/kg', MPSP_isobutanol: '$/kg',
+        IRR: '-', NPV: '$', TCI: '$', installed_equipment_cost: '$', AOC: '$/y', ethanol_production: 'kg/h',
+        isobutanol_production: 'kg/h', DDGS_production: 'kg/h', number_of_reactors: 'reactors', reactor_volume: 'm3' },
       definitions: {},
       baseline_point: { target_conc: baseT, max_n_spikes: baseC, threshold_conc: baseT - offset, index: [bi, bj],
         metrics: Object.fromEntries(Object.entries(metrics).map(([k, g]) => [k, g[bi][bj]])) },

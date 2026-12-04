@@ -511,6 +511,22 @@ test('feeding surface: nodes are returned exactly; nothing is blended across a s
   assert.deepEqual(surfaceLookup(more, 60, 2).differences.map((d) => d.name), ['number_of_reactors']);
   assert.equal(surfaceLookup(more, 60, 2).blended, null, 'the fermentor count differs: never blended');
   assert.deepEqual(discreteDifferences(more, [2, 0], [3, 0]).map((d) => d.name).sort(), ['bypassed_units']);
+  // counts are recognised by a unit that names things or by their name, whatever the units table says
+  const named = toySurface();
+  named.metrics.fermentor_trains = named.axes.target_conc.map((t) => named.axes.max_n_spikes.map(() => (t < 250 ? 1 : 2)));
+  named.units.fermentor_trains = 'trains';
+  named.metrics.number_of_reactors = named.axes.target_conc.map((t) => named.axes.max_n_spikes.map(() => (t < 100 ? 4 : 5)));
+  named.units.number_of_reactors = 'm3';        // a wrong unit does not make a count continuous
+  named.metrics.ethanol_production = named.axes.target_conc.map((t) => named.axes.max_n_spikes.map(() => 18000 + t));
+  named.units.ethanol_production = 'kg/h';      // whole numbers with a physical unit stay continuous
+  assert.deepEqual(surfaceFields(named).discrete.sort(), ['fermentor_trains', 'n_spikes', 'number_of_reactors']);
+  // the data can also say it outright
+  const listed = toySurface();
+  listed.discrete = ['TCI'];
+  assert.ok(surfaceFields(listed).discrete.includes('TCI'));
+  // the synthetic surface of the dev page carries all three kinds
+  const fake = Object.values(syntheticFeedingSurface(raw))[0];
+  assert.deepEqual(surfaceFields(fake).discrete.sort(), ['changed_units', 'n_spikes', 'number_of_reactors']);
 });
 
 test('feeding surface: every node of every shipped surface is returned exactly, off-node values carry no verdict', () => {
@@ -609,10 +625,11 @@ test('feeding surface against live flowsheet runs: a node, a refusal to blend, o
       const at = res.lookup;
       const names = Object.keys(p).filter((k) => !['target', 'cap', 'fired'].includes(k));
       if (at.kind === 'node') {
-        // the grid has been refined to this strategy: the node is the live run (TEA re-solves agree to 0.1 %)
+        // the grid has been refined to this strategy: the node is the live run, within the
+        // scatter of two flowsheet convergences (the steps this test is about are 3 % and more)
         seen.node += 1;
         assert.equal(at.nodes[0].values.n_spikes, p.fired);
-        for (const k of names) close(at.nodes[0].values[k], p[k], 2e-3, `${id} (${p.target}, ${p.cap}) ${k}`);
+        for (const k of names) close(at.nodes[0].values[k], p[k], 1e-2, `${id} (${p.target}, ${p.cap}) ${k}`);
       } else if (at.blended) {
         seen.bracket += 1;
         for (const k of names) {

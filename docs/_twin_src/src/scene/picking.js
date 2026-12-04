@@ -16,14 +16,18 @@
 // equipment unless a pipe is really drawn in front of it at that pixel. The
 // forgiving tolerances apply only where the ray hits nothing: a pipe within a
 // few pixels (wider for a finger), a tiny unit (tee, valve) by its box, any
-// unit within the width of its outline.
+// unit within the width of its outline. One more rule: the outline rim of
+// the selected unit is painted over everything, so a pointer on that rim
+// picks the selected unit.
 //
 // A click/tap is a press and release without travel; a drag is left to the
 // orbit controls. Hover is evaluated at most once per animation frame.
 import * as THREE from 'three';
 
 const _ndc = new THREE.Vector2(), _p = new THREE.Vector3(), _box = new THREE.Box3();
-const RIM = [[3, 0], [-3, 0], [0, 3], [0, -3], [2.2, 2.2], [-2.2, 2.2], [2.2, -2.2], [-2.2, -2.2]];   // px: the width of the outline
+// px: sample points over the width of the outline (rim 2.6 px and its soft dark edge)
+const RIM = [];
+for (const r of [1.5, 3, 4.2]) for (let k = 0; k < 8; k++) RIM.push([r * Math.cos(k * Math.PI / 4 + r), r * Math.sin(k * Math.PI / 4 + r)]);
 
 export class Picker {
   /**
@@ -104,9 +108,11 @@ export class Picker {
         }
       }
     }
-    // the outline of the selected unit belongs to it
+    // The outline of the selected unit belongs to it. The rim is painted
+    // outside the silhouette of the unit and shows through whatever stands in
+    // front, so a pointer on the rim means the unit, also over a pipe.
     const own = this.preferred?.();
-    if (own && !(result?.type === 'unit' && result.id === own) && !(result?.type === 'stream' && pipe.exact)) {
+    if (own && !(result?.type === 'unit' && result.id === own) && !this.unitHit(aim(0, 0), own)) {
       for (const [dx, dy] of RIM) {
         const hit = this.unitHit(aim(dx, dy), own);
         if (hit) { result = hit; break; }

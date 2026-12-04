@@ -379,6 +379,30 @@ test('parseLearnHash accepts only plain #tour-, #exercise- and #glossary- hashes
   }
 });
 
+test('every link the UI hands out opens its target in a fresh tab, without the welcome dialog', () => {
+  // "Copy link" of an exercise is `<page>#exercise-<id>` (runtime.linkTo). In a
+  // fresh tab the shell shows its first-run welcome unless the hash is a deep
+  // link (the `deepLinked` pattern in src/ui/index.js); the browser run of this
+  // is described in the hand-over notes of the learning UI.
+  const shell = fs.readFileSync(path.join(SRC, 'ui/index.js'), 'utf8');
+  const m = /const deepLinked = \/(.+?)\/\.test\(location\.hash\)/.exec(shell);
+  assert.ok(m, 'the shell decides on the welcome dialog from the location hash');
+  const deepLinked = new RegExp(m[1]);
+  assert.match(shell, /if \(!deepLinked && .*showWelcome\(\);/);
+  const known = { tours: TOURS.map((t) => t.id), exercises: EXERCISES.map((e) => e.id), glossary: GLOSSARY.map((g) => g.id) };
+  const links = [
+    ...EXERCISES.map((e) => [`#exercise-${e.id}`, { kind: 'exercise', id: e.id }]),
+    ...TOURS.map((t) => [`#tour-${t.id}`, { kind: 'tour', id: t.id, stop: 0 }]),
+    ...TOURS.map((t) => [`#tour-${t.id}-${t.stops.length}`, { kind: 'tour', id: t.id, stop: t.stops.length - 1 }]),
+    ...GLOSSARY.map((g) => [`#glossary-${g.id}`, { kind: 'glossary', id: g.id }]),
+  ];
+  for (const [hash, target] of links) {
+    assert.deepEqual(parseLearnHash(hash, known), target, hash);
+    assert.ok(deepLinked.test(hash), `${hash} must not be covered by the welcome dialog`);
+  }
+  assert.ok(!deepLinked.test('') && !deepLinked.test('#unit=V406'), 'a plain visit still gets the welcome');
+});
+
 // -------------------------------------------------------------- tours
 
 function fakeHost(initial = {}) {

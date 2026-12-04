@@ -7,7 +7,8 @@
   "license": "MIT",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "bench": "node tests/kinetics_bench.mjs"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

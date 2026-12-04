@@ -198,8 +198,11 @@ const fieldCache = new WeakMap();
  * Discrete = an outcome that moves in steps, across which nothing may be
  * blended: every field whose node values are not plain numbers (booleans,
  * arrays, strings), every field the data lists in `surface.discrete`, and
- * every dimensionless field (unit "-", "count" or none) whose values are all
- * whole numbers (spikes fired, number of reactors).
+ * every field whose values are all whole numbers and which counts something:
+ * no unit ("-", "1", "count" or none), a unit that names things ("reactors")
+ * or a name that says so (n_..., number_of_..., ..._count). Whole dollars are
+ * not counts. The test errs on the side of "discrete": a field wrongly held
+ * to be discrete only withholds an estimate.
  *
  * @returns {{grids: Object<string, Array>, discrete: string[], continuous: string[]}}
  */
@@ -213,7 +216,13 @@ export function surfaceFields(surface) {
     if (shaped(grid, nT, nC)) grids[name] = grid;
   }
   const listed = new Set(Array.isArray(surface.discrete) ? surface.discrete : []);
-  const countUnit = (name) => { const u = surface.units?.[name]; return u === undefined || u === null || u === '' || u === '-' || u === 'count'; };
+  // a count: no unit (missing, "", "-", "1", "count", ...) or a unit that names things, or a name that says so
+  const countUnit = (name) => {
+    const u = surface.units?.[name];
+    return u === undefined || u === null || /^\s*(|-|1|count|counts|integer|dimensionless|number)\s*$/i.test(u)
+      || /^\s*(reactors?|fermentors?|vessels?|spikes?|units?|trains?|stages?|trays?|effects?)\s*$/i.test(u)
+      || /^(n|num|number|count)_|_(count|number)$|reactors$/i.test(name);
+  };
   const discrete = [], continuous = [];
   for (const [name, grid] of Object.entries(grids)) {
     let numeric = true, whole = true, seen = 0;
