@@ -22,6 +22,10 @@
 //   kinetics.<key>...              S.kinetics (kinetics.parameters.k_7, kinetics.aeration.<key>, ...)
 //   fermentation.<key>...          S.fermentation (results.ethanol_titer, events.tau,
 //                                  events.aeration_end, events.spikes.length, series.<name>.max, ...)
+//   fermentation.spike_summary     derived string, a clause that follows "the batch":
+//                                  "fired 4 of the 7 allowed glucose spikes", "fired its one
+//                                  allowed glucose spike", "fired no glucose spike (7 were
+//                                  allowed)", "was run with no glucose spikes allowed", ...
 //   tea.<key>...                   S.tea (IRR, MPSP.ethanol, TCI, production.DDGS, prices.corn,
 //                                  by_area.<areaId>.installed_cost, cost_breakdown.<item>.cost_per_year,
 //                                  sensitivity.<parameter>.baseline, ...)
@@ -273,6 +277,24 @@ function splitPath(path) {
   return { scenarioOverride, segs };
 }
 
+const NUMBER_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+const countWord = (n) => (n >= 0 && n < NUMBER_WORDS.length ? NUMBER_WORDS[n] : String(n));
+
+/**
+ * A natural clause for "the batch ___": how many glucose spikes fired out of
+ * how many the feeding policy allowed. Undefined when either count is missing.
+ */
+export function spikeSummary(S) {
+  const n = S?.fermentation?.results?.n_spikes;
+  const max = S?.feeding?.max_n_spikes;
+  if (!Number.isFinite(n) || !Number.isFinite(max)) return undefined;
+  const N = Math.round(n), M = Math.round(max);
+  if (M <= 0) return 'was run with no glucose spikes allowed';
+  if (N <= 0) return `fired no glucose spike (${M === 1 ? 'one was' : `${countWord(M)} were`} allowed)`;
+  if (N >= M) return M === 1 ? 'fired its one allowed glucose spike' : `fired all ${countWord(M)} allowed glucose spikes`;
+  return `fired ${countWord(N)} of the ${countWord(M)} allowed glucose spikes`;
+}
+
 /**
  * Resolve a placeholder path (no filters) for one scenario.
  * Returns a finite number, a non-empty string or a boolean; `undefined` when
@@ -291,7 +313,10 @@ export function resolvePath(data, scenarioId, path) {
     case 'scenario': v = S ? walk(S, rest) : undefined; break;
     case 'feeding': v = walk(S?.feeding, rest); break;
     case 'kinetics': v = walk(S?.kinetics, rest); break;
-    case 'fermentation': v = walk(S?.fermentation, rest, { t: S?.fermentation?.t }); break;
+    case 'fermentation':
+      v = rest.length === 1 && rest[0] === 'spike_summary' ? spikeSummary(S)
+        : walk(S?.fermentation, rest, { t: S?.fermentation?.t });
+      break;
     case 'tea': v = walk(S?.tea, rest); break;
     case 'chem': v = walk((data.chemicals || []).find((c) => c.id === rest[0]), rest.slice(1)); break;
     case 'area': v = walk((data.areas || []).find((a) => a.id === rest[0]), rest.slice(1)); break;

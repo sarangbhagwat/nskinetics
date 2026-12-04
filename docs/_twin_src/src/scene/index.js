@@ -362,6 +362,7 @@ export async function createScene(container, ctx) {
     },
     onSelect(target) { setState({ selection: target }); },
     preferred: () => (state.selection?.type === 'unit' ? state.selection.id : null),
+    rimAt: (x, y) => outliner.rimAt(x, y),
   });
 
   // ------------------------------------------------------------- camera

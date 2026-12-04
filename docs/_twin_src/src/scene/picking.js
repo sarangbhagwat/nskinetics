@@ -26,12 +26,13 @@ import * as THREE from 'three';
 
 const _ndc = new THREE.Vector2(), _p = new THREE.Vector3(), _box = new THREE.Box3();
 // px: sample points over the width of the outline (rim 2.6 px and its soft dark edge)
-const RIM = [], EDGE = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const RIM = [];
 for (const r of [1.5, 3, 4.2]) for (let k = 0; k < 8; k++) RIM.push([r * Math.cos(k * Math.PI / 4 + r), r * Math.sin(k * Math.PI / 4 + r)]);
 
 export class Picker {
   /**
-   * @param {object} o {canvas, camera, plant, pipes, onHover(target|null, x, y), onSelect(target|null), preferred(): unitId|null}
+   * @param {object} o {canvas, camera, plant, pipes, onHover(target|null, x, y), onSelect(target|null), preferred(): unitId|null,
+   *   rimAt(x, y): boolean|null  is the outline rim of the preferred unit painted at this canvas pixel}
    *   target = {type: 'unit'|'stream', id}; x, y in canvas-relative pixels
    */
   constructor(o) {
@@ -113,10 +114,13 @@ export class Picker {
     // front, so a pointer on the rim means the unit, also over a pipe.
     const own = this.preferred?.();
     if (own && !(result?.type === 'unit' && result.id === own)) {
-      // on the rim = outside the silhouette, or on its very edge (the mask is antialiased)
-      let onRim = !this.unitHit(aim(0, 0), own);
-      if (!onRim) for (const [dx, dy] of EDGE) if (!this.unitHit(aim(dx, dy), own)) { onRim = true; break; }
-      if (onRim) {
+      const e = this.plant.entries.get(own);
+      const painted = this.rimAt?.(clientX - rect.left, clientY - rect.top) ?? null;
+      if (painted && e) {
+        const d = e.box.getCenter(_p).distanceTo(this.raycaster.ray.origin);
+        result = { type: 'unit', id: own, distance: d, point: e.box.getCenter(new THREE.Vector3()) };
+      } else if (painted === null && !this.unitHit(aim(0, 0), own)) {
+        // no mask to ask (nothing was drawn since the selection changed): sample around the pointer
         for (const [dx, dy] of RIM) {
           const hit = this.unitHit(aim(dx, dy), own);
           if (hit) { result = hit; break; }

@@ -18,6 +18,8 @@ import * as THREE from 'three';
 
 const LAYER = { select: 2, hover: 3, highlight: 4 };
 const CHANNEL = { select: 0xff0000, hover: 0x00ff00, highlight: 0x0000ff };
+const RIM_WIDTH = 2.6, RIM_EDGE = 1.4;                 // px: the coloured rim and its soft dark edge
+const RIM_REACH = RIM_WIDTH + RIM_EDGE + 0.8;         // how far from the silhouette a pixel is still painted (the mask is filtered)
 
 export class Outliner {
   constructor(renderer) {
@@ -28,9 +30,10 @@ export class Outliner {
     this.layers = new THREE.Layers();
     this.sets = { select: [], hover: [], highlight: [] };
     this.active = false;
+    this.fresh = false;            // the mask shows the present sets
     this.material = new THREE.ShaderMaterial({
       uniforms: {
-        tMask: { value: this.target.texture }, uTexel: { value: new THREE.Vector2(1, 1) }, uWidth: { value: 2.6 },
+        tMask: { value: this.target.texture }, uTexel: { value: new THREE.Vector2(1, 1) }, uWidth: { value: RIM_WIDTH },
         uSelect: { value: new THREE.Color(0xff7a00) }, uHover: { value: new THREE.Color(0x1f9cff) }, uHighlight: { value: new THREE.Color(0xffc400) },
         uEdge: { value: new THREE.Color(0x000000) },
       },
@@ -50,7 +53,7 @@ vec3 ring(float r) {
 void main() {
   vec3 c = texture2D(tMask, vUv).rgb;
   vec3 near = max(ring(uWidth), ring(uWidth * 0.5));
-  vec3 wide = ring(uWidth + 1.4);
+  vec3 wide = ring(uWidth + ${RIM_EDGE.toFixed(1)});
   // the rim lies outside the object; a thin dark edge keeps it readable on light ground and sky
   vec3 rim = clamp(near, 0.0, 1.0) * (1.0 - clamp(c, 0.0, 1.0));
   vec3 halo = clamp(wide, 0.0, 1.0) * (1.0 - clamp(c, 0.0, 1.0));
@@ -92,6 +95,33 @@ void main() {
     this.sets[kind] = roots.filter(Boolean);
     for (const root of this.sets[kind]) root.traverse((o) => { if (o.isMesh && o.visible) o.layers.enable(layer); });
     this.active = Object.values(this.sets).some((s) => s.length > 0);
+    this.fresh = false;
+  }
+
+  /**
+   * Is the rim of the SELECTED equipment painted at this pixel? Read from the
+   * mask of the last frame, so the answer is what is on screen.
+   * @param {number} x @param {number} y  CSS pixels from the top left of the canvas
+   * @returns {boolean|null} null when there is no current mask to ask
+   */
+  rimAt(x, y) {
+    if (!this.sets.select.length) return false;
+    if (!this.fresh) return null;
+    const w = this.target.width, h = this.target.height, R = 5;
+    const cx = Math.floor(x), cy = h - 1 - Math.floor(y);
+    if (cx < 0 || cy < 0 || cx >= w || cy >= h) return false;
+    const x0 = Math.max(0, cx - R), y0 = Math.max(0, cy - R), x1 = Math.min(w - 1, cx + R), y1 = Math.min(h - 1, cy + R);
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    const buf = this.rimBuffer ?? (this.rimBuffer = new Uint8Array((2 * R + 1) * (2 * R + 1) * 4));
+    this.renderer.readRenderTargetPixels(this.target, x0, y0, bw, bh, buf);
+    const at = (px, py) => buf[((py - y0) * bw + (px - x0)) * 4];           // red = the selection
+    if (at(cx, cy) > 140) return false;                                     // inside the silhouette: no rim
+    for (let py = y0; py <= y1; py++) {
+      for (let px = x0; px <= x1; px++) {
+        if (at(px, py) > 24 && Math.hypot(px - cx, py - cy) <= RIM_REACH) return true;
+      }
+    }
+    return false;
   }
 
   /** Call right after the scene was rendered to the canvas. */
@@ -121,6 +151,7 @@ void main() {
     r.setClearColor(this.clearColor, alpha);
     r.render(this.quadScene, this.quadCamera);
     r.autoClear = autoClear;
+    this.fresh = true;
   }
 
   dispose() {

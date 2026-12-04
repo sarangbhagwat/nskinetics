@@ -138,7 +138,7 @@ export const TOURS = [
         focus: { type: 'unit', id: 'V406' },
         highlight: { units: ['F302', 'M302', 'H302', 'V406'], streams: ['glucose_spike_feed'] },
         overlay: 'glucose',
-        text: 'Whenever the glucose falls to the threshold ({{feeding.threshold_conc | 1f}} g/L), a spike of concentrated feed restores it to the target ({{feeding.target_conc | 1f}} g/L). This batch received {{fermentation.results.n_spikes | 0f}} spikes, the cap being {{feeding.max_n_spikes | 0f}}. Each spike adds volume: ΔV/V = (S_target − S_threshold)/(S_feed − S_target), so a rich spike feed keeps the vessels small.',
+        text: 'Whenever the glucose falls to the threshold ({{feeding.threshold_conc | 1f}} g/L), a spike of concentrated feed restores it to the target ({{feeding.target_conc | 1f}} g/L). This batch {{fermentation.spike_summary}}. Each spike adds volume: ΔV/V = (S_target − S_threshold)/(S_feed − S_target), so a rich spike feed keeps the vessels small.',
         question: { prompt: 'Why is the threshold set only a few g/L below the target here?', answer: 'Small, frequent spikes keep the glucose almost constant near the target, so each spike adds only a little volume of a concentrated feed and the total sugar per batch rises without diluting the broth. The model has no sugar (substrate or osmotic) inhibition, so in the model the choice is about sugar and volume management. In real yeast, very high sugar causes osmotic stress, a further reason to stage it that the model leaves out.' },
       },
       {
@@ -190,7 +190,7 @@ export const TOURS = [
         focus: { type: 'unit', id: 'V406' },
         overlay: 'none',
         scenario: 'opt_PI_TRY_informed',
-        text: 'This scenario, labelled "PI optimum · TRY-informed", freezes the most profitable strain-and-feeding design found by Bayesian optimization: PI is the profitability index (NPV per dollar of capital) it maximised, and TRY-informed means the search started from the best titer, rate and yield (TRY) designs. It holds glucose between {{feeding.threshold_conc | 0f}} and {{feeding.target_conc | 0f}} g/L, firing {{fermentation.results.n_spikes | 0f}} of the allowed {{feeding.max_n_spikes | 0f}} spikes, and reaches {{fermentation.results.ethanol_titer | 1f}} g/L ethanol plus {{fermentation.results.isobutanol_titer | 1f}} g/L isobutanol in {{fermentation.results.tau | 1f}} h. Its MPSP of ethanol is {{tea.MPSP.ethanol | 3f}} $/kg against {{@A:tea.MPSP.ethanol | 3f}} $/kg for scenario A.',
+        text: 'This scenario, labelled "PI optimum · TRY-informed", freezes the most profitable strain-and-feeding design found by Bayesian optimization: PI is the profitability index (NPV per dollar of capital) it maximised, and TRY-informed means the search started from the best titer, rate and yield (TRY) designs. It holds glucose between {{feeding.threshold_conc | 0f}} and {{feeding.target_conc | 0f}} g/L, and its batch {{fermentation.spike_summary}}. It reaches {{fermentation.results.ethanol_titer | 1f}} g/L ethanol plus {{fermentation.results.isobutanol_titer | 1f}} g/L isobutanol in {{fermentation.results.tau | 1f}} h. Its MPSP of ethanol is {{tea.MPSP.ethanol | 3f}} $/kg against {{@A:tea.MPSP.ethanol | 3f}} $/kg for scenario A.',
       },
     ],
   },

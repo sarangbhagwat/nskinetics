@@ -1224,7 +1224,7 @@ export const EXERCISES = [
       { id: 'd', text: 'Continuously, at a rate proportional to the CO₂ evolution.', feedback: 'That is a common industrial strategy, but not the one modelled here.' },
     ],
     answer: { choice: 'b' },
-    solution: 'A spike fires when glucose ≤ {{feeding.threshold_conc | 1f}} g/L and fewer than {{feeding.max_n_spikes | 0f}} spikes have been fed. It adds just enough concentrated feed to bring glucose back to {{feeding.target_conc | 1f}} g/L.',
+    solution: 'A spike fires when glucose ≤ {{feeding.threshold_conc | 1f}} g/L and the spike cap ({{feeding.max_n_spikes | 0f}} in this scenario) has not been reached. It adds just enough concentrated feed to bring glucose back to {{feeding.target_conc | 1f}} g/L.',
     hints: ['Look at the feeding parameters shown.'],
   },
 
