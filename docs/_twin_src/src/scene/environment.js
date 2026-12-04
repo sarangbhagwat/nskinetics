@@ -18,7 +18,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
-  RACK_HALF, SUB_WIDTH, AISLE, ROAD_WIDTH, Y_EW, Y_NS, TIER_STEP,
+  RACK_HALF, RACK_BAY, SUB_WIDTH, AISLE, ROAD_WIDTH, Y_EW, Y_NS, TIER_STEP,
 } from './constants.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -47,11 +47,15 @@ function textTexture(lines, { width = 1024, height = 256, sizes = [110, 64], ali
   c.textAlign = align;
   let y = 0;
   lines.forEach((line, i) => {
-    const size = sizes[Math.min(i, sizes.length - 1)];
-    c.font = `${i === 0 ? 700 : 500} ${size}px "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif`;
-    y += size * 1.08;
-    let text = line;
+    let size = sizes[Math.min(i, sizes.length - 1)];
+    const face = '"Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif';
     const max = width - 16;
+    c.font = `${i === 0 ? 700 : 500} ${size}px ${face}`;
+    y += size * 1.08;
+    // a long line first shrinks (several area codes on one pad), then is cut
+    const wide = c.measureText(line).width;
+    if (wide > max) { size = Math.max(size * 0.6, size * max / wide); c.font = `${i === 0 ? 700 : 500} ${Math.floor(size)}px ${face}`; }
+    let text = line;
     while (c.measureText(text).width > max && text.length > 4) text = `${text.slice(0, -2).trimEnd()}…`;
     c.fillText(text, align === 'left' ? 8 : width / 2, y);
   });
@@ -252,59 +256,11 @@ export class Environment {
       this.group.add(mesh);
     }
 
-    // ---- steel: rack bents, sub-rack bents, aisle bridges, fence (one InstancedMesh)
-    const boxes = [];                 // [cx, cy, cz, sx, sy, sz, kind]
-    const box = (cx, cy, cz, sx, sy, sz, kind = 0) => boxes.push([cx, cy, cz, sx, sy, sz, kind]);
-    const top = Y_EW + TIER_STEP + 0.45;
-    const zc = RACK_HALF - 0.15;
-    const bay = 8;
-    for (let x = site.x0 + 3; x <= site.x1 - 3 + 1e-6; x += bay) {
-      box(x, top / 2, -zc, 0.26, top, 0.26); box(x, top / 2, zc, 0.26, top, 0.26);
-      box(x, Y_EW - 0.42, 0, 0.2, 0.26, 2 * zc); box(x, Y_EW + TIER_STEP - 0.42, 0, 0.2, 0.26, 2 * zc);
-    }
-    const L = site.x1 - site.x0 - 6;
-    for (const z of [-zc, zc]) box(this.centre.x, top, z, L, 0.2, 0.2);
-    for (const p of pads) {
-      for (const sr of p.subracks) {
-        const zs = SUB_WIDTH / 2 - 0.1, h = Y_EW + 0.3;
-        const n = Math.max(1, Math.round((sr.x1 - sr.x0 - 2) / bay));
-        const step = (sr.x1 - sr.x0 - 2) / n;
-        for (let i = 0; i <= n; i++) {
-          const x = sr.x0 + 1 + i * step;
-          box(x, h / 2, sr.z - zs, 0.18, h, 0.18); box(x, h / 2, sr.z + zs, 0.18, h, 0.18);
-          box(x, Y_EW - 0.4, sr.z, 0.16, 0.2, 2 * zs);
-        }
-      }
-    }
-    for (const ch of layout.channels) {
-      if (ch.axis !== 'z') continue;
-      // pipe bridge over the aisle road: portals wide enough for a truck
-      const h = Y_NS + 0.45, half = 3.4;
-      const z0 = ch.lo < 0 ? ch.lo : RACK_HALF + 1.2, z1 = ch.hi > 0 ? ch.hi : -RACK_HALF - 1.2;
-      const n = Math.max(1, Math.round(Math.abs(z1 - z0) / 10));
-      for (let i = 0; i <= n; i++) {
-        const z = z0 + (z1 - z0) * (i / n);
-        box(ch.c - half, h / 2, z, 0.18, h, 0.18); box(ch.c + half, h / 2, z, 0.18, h, 0.18);
-        box(ch.c, Y_NS - 0.38, z, 2 * half, 0.2, 0.16);
-      }
-    }
-    // fence
-    const f = { x0: bounds.x0 + 3, x1: bounds.x1 - 3, z0: bounds.z0 + 3, z1: bounds.z1 - 3 };
-    for (const [x0, z0, x1, z1] of [[f.x0, f.z0, f.x1, f.z0], [f.x0, f.z1, f.x1, f.z1], [f.x0, f.z0, f.x0, f.z1], [f.x1, f.z0, f.x1, f.z1]]) {
-      const len = Math.hypot(x1 - x0, z1 - z0), n = Math.round(len / 5);
-      for (let i = 0; i <= n; i++) box(x0 + (x1 - x0) * (i / n), 1.1, z0 + (z1 - z0) * (i / n), 0.07, 2.2, 0.07, 1);
-      for (const y of [2.15, 1.2]) box((x0 + x1) / 2, y, (z0 + z1) / 2, Math.abs(x1 - x0) + 0.05, 0.05, Math.abs(z1 - z0) + 0.05, 1);
-    }
     this.mSteel = this.track(new THREE.MeshStandardMaterial({ roughness: 0.65, metalness: 0.25 }));
-    const steel = new THREE.InstancedMesh(this.track(new THREE.BoxGeometry(1, 1, 1)), this.mSteel, boxes.length);
-    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
-    boxes.forEach((b, i) => { steel.setMatrixAt(i, m4.compose(v.set(b[0], b[1], b[2]), q, sc.set(b[3], b[4], b[5]))); });
-    this.steelKinds = boxes.map((b) => b[6]);
-    steel.instanceMatrix.needsUpdate = true;
-    steel.castShadow = true; steel.receiveShadow = true;
-    steel.frustumCulled = false;
-    this.steel = steel;
-    this.group.add(steel);
+    this.gBox = this.track(new THREE.BoxGeometry(1, 1, 1));
+    this.setSteel(null);
+    const top = Y_EW + TIER_STEP + 0.45, zc = RACK_HALF - 0.15, bay = RACK_BAY;
+    const m4 = new THREE.Matrix4();
 
     // ---- lamps (night shift): heads on every third rack bent + pools of light on the ground
     const lamps = [];
@@ -330,6 +286,94 @@ export class Environment {
     // ---- trucks (positions come from the pipe router)
     this.truckGroup = new THREE.Group();
     this.group.add(this.truckGroup);
+    this.shadowDirty = true;
+  }
+
+  /**
+   * Structural steel as one InstancedMesh: the bents of the main rack, the
+   * sub-racks and the pipe bridges over the aisles, and the fence. A sub-rack
+   * or bridge is only built along the stretch that carries pipe (`use`, from
+   * the pipe router), so an empty pipe way stays an open aisle instead of a
+   * row of idle portals.
+   * @param {Map<string, Array<[number, number]>>|null} use  channel id -> used stretches
+   */
+  setSteel(use) {
+    const layout = this.layout, { site, bounds } = layout;
+    // used stretches per pipe way, merged where the gap is less than two bays
+    const spans = new Map();
+    for (const [id, list] of use ?? []) {
+      const sorted = [...list].sort((p, q) => p[0] - q[0]);
+      const out = [];
+      for (const [lo, hi] of sorted) {
+        const last = out[out.length - 1];
+        if (last && lo - last[1] < 2 * RACK_BAY) last[1] = Math.max(last[1], hi); else out.push([lo, hi]);
+      }
+      spans.set(id, out);
+    }
+    const key = [...spans].map(([id, l]) => `${id}:${l.map((v) => `${Math.round(v[0] / 3)}-${Math.round(v[1] / 3)}`).join(',')}`).sort().join('|');
+    if (this.steel && key === this.steelKey) return;
+    this.steelKey = key;
+    const boxes = [];                 // [cx, cy, cz, sx, sy, sz, kind]
+    const box = (cx, cy, cz, sx, sy, sz, kind = 0) => boxes.push([cx, cy, cz, sx, sy, sz, kind]);
+    const top = Y_EW + TIER_STEP + 0.45;
+    const zc = RACK_HALF - 0.15;
+    const bay = RACK_BAY;
+    for (let x = site.x0 + 3; x <= site.x1 - 3 + 1e-6; x += bay) {
+      box(x, top / 2, -zc, 0.26, top, 0.26); box(x, top / 2, zc, 0.26, top, 0.26);
+      box(x, Y_EW - 0.42, 0, 0.2, 0.26, 2 * zc); box(x, Y_EW + TIER_STEP - 0.42, 0, 0.2, 0.26, 2 * zc);
+    }
+    const L = site.x1 - site.x0 - 6;
+    for (const z of [-zc, zc]) box(this.centre.x, top, z, L, 0.2, 0.2);
+    for (const ch of layout.channels) {
+      if (ch.kind === 'rack') continue;
+      for (const [lo, hi] of spans.get(ch.id) ?? []) {
+        if (ch.axis === 'x') {
+          // sub-rack: portal frames along the used stretch
+          const zs = SUB_WIDTH / 2 - 0.1, h = Y_EW + 0.3;
+          const x0 = Math.max(ch.lo, lo - 1), x1 = Math.min(ch.hi, hi + 1);
+          const n = Math.max(1, Math.round((x1 - x0) / bay));
+          for (let i = 0; i <= n; i++) {
+            const x = x0 + (x1 - x0) * (i / n);
+            box(x, h / 2, ch.c - zs, 0.18, h, 0.18); box(x, h / 2, ch.c + zs, 0.18, h, 0.18);
+            box(x, Y_EW - 0.4, ch.c, 0.16, 0.2, 2 * zs);
+          }
+        } else {
+          // pipe bridge over the aisle road: portals wide enough for a truck
+          const h = Y_NS + 0.45, half = 3.4;
+          const clear = RACK_HALF + 1.2;
+          const z0 = Math.abs(lo) < clear ? Math.sign(lo + hi || 1) * clear : lo - 1;
+          const z1 = Math.abs(hi) < clear ? Math.sign(lo + hi || 1) * clear : hi + 1;
+          if (Math.abs(z1 - z0) < 2) continue;
+          const n = Math.max(1, Math.round(Math.abs(z1 - z0) / 10));
+          for (let i = 0; i <= n; i++) {
+            const z = z0 + (z1 - z0) * (i / n);
+            box(ch.c - half, h / 2, z, 0.18, h, 0.18); box(ch.c + half, h / 2, z, 0.18, h, 0.18);
+            box(ch.c, Y_NS - 0.38, z, 2 * half, 0.2, 0.16);
+          }
+        }
+      }
+    }
+    // fence
+    const f = { x0: bounds.x0 + 3, x1: bounds.x1 - 3, z0: bounds.z0 + 3, z1: bounds.z1 - 3 };
+    for (const [x0, z0, x1, z1] of [[f.x0, f.z0, f.x1, f.z0], [f.x0, f.z1, f.x1, f.z1], [f.x0, f.z0, f.x0, f.z1], [f.x1, f.z0, f.x1, f.z1]]) {
+      const len = Math.hypot(x1 - x0, z1 - z0), n = Math.round(len / 5);
+      for (let i = 0; i <= n; i++) box(x0 + (x1 - x0) * (i / n), 1.1, z0 + (z1 - z0) * (i / n), 0.07, 2.2, 0.07, 1);
+      for (const y of [2.15, 1.2]) box((x0 + x1) / 2, y, (z0 + z1) / 2, Math.abs(x1 - x0) + 0.05, 0.05, Math.abs(z1 - z0) + 0.05, 1);
+    }
+    if (this.steel) { this.group.remove(this.steel); this.steel.dispose(); }
+    const steel = new THREE.InstancedMesh(this.gBox, this.mSteel, boxes.length);
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
+    const c = new THREE.Color(), steelC = new THREE.Color(this.palette.rackSteel), fenceC = new THREE.Color(this.palette.fence);
+    boxes.forEach((b, i) => {
+      steel.setMatrixAt(i, m4.compose(v.set(b[0], b[1], b[2]), q, sc.set(b[3], b[4], b[5])));
+      steel.setColorAt(i, c.copy(b[6] ? fenceC : steelC));
+    });
+    this.steelKinds = boxes.map((b) => b[6]);
+    steel.instanceMatrix.needsUpdate = true;
+    steel.castShadow = true; steel.receiveShadow = true;
+    steel.frustumCulled = false;
+    this.steel = steel;
+    this.group.add(steel);
     this.shadowDirty = true;
   }
 

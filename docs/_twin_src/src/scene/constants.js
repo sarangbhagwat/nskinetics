@@ -12,6 +12,7 @@
 
 // ------------------------------------------------------------- plot plan
 export const RACK_HALF = 4.2;        // half width of the main pipe rack
+export const RACK_BAY = 8;             // spacing of the rack bents along the rack, m
 export const RACK_EDGE = 1.4;        // clear strip between the rack and the first equipment
 export const SUB_WIDTH = 4.2;        // width of a sub-rack (corridor between two equipment rows)
 export const ROW_BACK = 1.6;         // clear strip behind an equipment row

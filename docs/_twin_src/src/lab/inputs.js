@@ -143,8 +143,13 @@ export function buildControls(scenario) {
   op('initial', 'initial', 'x', { featured: true });
   op('initial', 'initial', 'X_a', {});
   op('initial', 'initial', 'X_AcDH', {});
-  op('aeration', 'aeration', 'stage_1_max_time', { featured: true });
-  op('aeration', 'aeration', 'stage_1_max_x', { featured: true });
+  // The SBML event that ends aeration at the time limit fires when its trigger
+  // BECOMES true; at 0 h it is true from the start and never fires (RoadRunner
+  // behaves the same), so the lab does not offer times below half an hour.
+  op('aeration', 'aeration', 'stage_1_max_time', { featured: true, min: 0.5, nullable: false,
+    meaning: 'Air is switched off at this time at the latest (or earlier, when the cell-density limit is reached). The lab stops at 0.5 h: the model has no "never aerated" setting.' });
+  op('aeration', 'aeration', 'stage_1_max_x', { featured: true, nullable: false,
+    meaning: 'Air is switched off as soon as the cell density reaches this level: enough cells have been grown.' });
   par('aeration', 'kLa', { featured: true });
   par('aeration', 'C_O2_sat', { featured: true });
   par('aeration', 'anaerobic_growth_mult', {});

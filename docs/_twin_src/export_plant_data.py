@@ -18,13 +18,19 @@ Usage
 -----
 ::
 
-    python docs/_twin_src/export_plant_data.py                      # all ten scenarios
+    python docs/_twin_src/export_plant_data.py                      # everything
     python docs/_twin_src/export_plant_data.py --scenarios A B opt_PI_TRY_informed
     python docs/_twin_src/export_plant_data.py --scenarios opt_IBO_titer \\
         --parts-dir /tmp/twin_parts --reuse-parts                   # add one, keep the rest
+    python docs/_twin_src/export_plant_data.py --parts-dir /tmp/twin_parts \\
+        --reuse-parts --feeding-surface A                           # redo nothing but merge
 
 Needs NSKinetics with the ``isobutanol`` extra. About one minute per scenario
-once the numba caches are warm (several minutes the first time).
+once the numba caches are warm (several minutes the first time); the full
+export (ten scenarios, the phase-equilibrium curves and the two
+feeding-strategy surfaces of ``SURFACE_GRIDS``) takes about half an hour.
+``--scenarios`` alone leaves the surfaces out unless ``--feeding-surface``
+names them.
 
 How it runs (``running_analyses.rst``: one simulating process at a time, one
 ``load()`` per process, one scenario per fresh process): the parent process
@@ -46,12 +52,16 @@ parent lists it under ``meta.excluded`` and exits non-zero. An MPSP more
 than ``--pin-tolerance`` away from the documented pin is kept but flagged
 in ``scenarios[id].validation.issues`` and ``meta.warnings``.
 
-Not exported yet: ``thermo`` and ``feeding_surface`` are ``null`` and
-``tea.sensitivity`` is ``[]``. They slot in without touching the rest:
-the sensitivity re-solves belong at the end of ``run_worker`` (the scenario
-is still loaded there; fill ``record['tea']['sensitivity']``), the
-phase-equilibrium curves need no flowsheet and belong in ``merge`` (or a
-part of their own), and a feeding-strategy surface is one more part file.
+After the scenarios, still one process at a time: a worker that needs no
+flowsheet computes the binary phase-equilibrium curves of ``thermo`` with
+the flowsheet's property package (``--thermo-worker``), and one worker per
+scenario of ``--feeding-surface`` re-simulates the flowsheet over a grid of
+feeding strategies (``--surface-worker SCENARIO``). Each writes a part file
+(``thermo.json``, ``feeding_surface_<scenario>.json``) that ``--reuse-parts``
+picks up like the scenario parts. The one-at-a-time TEA sensitivities are
+computed at the end of each scenario worker, on the flowsheet it has just
+converged. Output files are written to a temporary file and renamed, so a
+reader never sees half a file.
 
 Schema additions (beyond README section 1)
 -----------------------------------------
@@ -127,7 +137,35 @@ magnitudes below 1e-12 are written as 0; non-finite numbers as ``null``.
     A heat utility with a negative duty on a heating agent, or a positive
     one on a cooling agent, is that agent being PRODUCED (boiler, cooling
     tower, chiller, heat exchanger network savings).
+``scenarios[id].units[uid].extra`` of a distillation column
+    ``stages``: ``x``, ``y`` (mole fraction of the LIGHT key, binary basis)
+    and ``T`` (K) of BioSTEAM's McCabe-Thiele steps, from the reboiler up.
+    ``x[0] = y[0] = x_bot``; for ``i >= 1`` the step goes up to the
+    equilibrium curve, ``y[i] = y_eq(x[i-1])`` at ``T[i-1]``, then across to
+    an operating line, ``x[i] = (y[i] - intercept) / slope``: the stripping
+    line while that lands below ``x_m`` and the rectifying line from then on;
+    the last ``x`` is ``y_top``.
+    ``mccabe_thiele``: ``light_key``, ``heavy_key``, ``P`` (Pa), ``zf``
+    (light key in the feed, binary basis), ``q`` (liquid fraction of the
+    feed as used; ``q_feed`` before BioSTEAM nudges a saturated liquid to
+    0.9999), ``y_top``, ``x_bot``, ``Rmin``, ``R``, ``k`` (= R / Rmin),
+    ``rectifying_line``, ``stripping_line`` and ``q_line`` (each ``slope``
+    and ``intercept`` of y = slope x + intercept), ``x_m`` / ``y_m`` (where
+    the three lines meet) and ``equilibrium``: the ``thermo`` ``system`` the
+    steps were made on, its ``curve`` (``vle``: ``thermo[system]``;
+    ``homogeneous``: ``thermo[system].homogeneous``, the single-liquid curve)
+    and ``x_is_first_species`` (false for D204, whose light key is water:
+    use 1 - x and 1 - y of the isobutanol-water curve).
+    ``mccabe_thiele_valid``: false when the staircase is not a textbook
+    construction (``mccabe_thiele_reason`` says why in one line); the steps
+    below the last one are still meaningful.
 ``scenarios[id].fermentation``
+    ``t`` and ``series`` are a DOWNSAMPLED view of the simulation output (at
+    most 400 of its rows, see ``downsample_fermentation``): ``n_full`` is the
+    number of rows of the full output and ``downsampling`` holds ``rows``
+    (the indices kept; they are rows of ``fermentation_reference.json``),
+    ``n_points``, ``max_points``, ``tolerance``, ``max_error`` and
+    ``method``.
     ``definitions`` (text), ``events.tau_max``; ``results`` also has
     ``cell_density``, ``active_cell_density``, ``glucose_residual``, ``acetate``,
     ``combined_yield``, ``volume_ratio``, ``ethanol_yield_consumed``,
@@ -158,6 +196,41 @@ magnitudes below 1e-12 are written as 0; non-finite numbers as ``null``.
     $/kg of the pure chemical; the product STREAM prices are these times
     the purity), ``electricity`` ($/kWh) and BioSTEAM's stream-utility
     names in lower case.
+
+``scenarios[id].tea.sensitivity[]``
+    One record per parameter (``extract_sensitivity``): ``parameter``,
+    ``label``, ``units``, ``baseline``, ``baseline_index``, ``values`` (nine,
+    increasing, the baseline among them), ``applied`` (how the value is
+    set), ``applicable`` (false for the isobutanol price when none is sold:
+    every response is then null) and the responses ``MPSP_ethanol``,
+    ``MPSP_isobutanol`` ($/kg, purity-adjusted, each solved at the hurdle
+    IRR with the other product at its market price), ``IRR`` and ``NPV``
+    ($, at market prices), one list each, aligned with ``values``. A
+    response that is not a function of the parameter is all null (a
+    product's MPSP against its own market price, the IRR against the hurdle
+    IRR), as is the MPSP of a product that is not made.
+``thermo``
+    ``model``, ``models``, ``P`` (Pa), ``convention``, ``column_pressures``,
+    ``notes`` and two binary systems, both in mole fraction of their FIRST
+    species: ``ethanol_water`` (``species``, ``P``, ``x``, ``y``, ``T`` K,
+    ``relative_volatility``, ``azeotrope {x, T}``, ``Tb``, ``by_pressure``)
+    and ``isobutanol_water`` (the same arrays for the physical diagram, flat
+    across the miscibility gap; ``lle {x_aqueous, x_organic, T,
+    y_azeotrope}``; ``homogeneous {x, y, T, relative_volatility}``;
+    ``binodal {T, x_aqueous, x_organic}``; ``decanter {T, x_aqueous,
+    x_organic}``; ``Tb``; ``consistency``; ``by_pressure``). See
+    ``run_thermo_worker``.
+``feeding_surface[scenario]``
+    ``axes {target_conc, max_n_spikes}``, ``axis_units``,
+    ``threshold_offset`` and ``threshold_conc`` (the spike threshold of each
+    target: target - offset), ``spike_conc``, ``tau_max``, ``indexing``,
+    ``status`` (``ok`` / ``failed`` / ``not_run`` per grid point),
+    ``messages {"i,j": reason}``, ``metrics {name: [[...]]}`` (null where
+    the point is not ok), ``units``, ``definitions``, ``baseline_point``
+    (``target_conc``, ``max_n_spikes``, ``threshold_conc``, ``index``,
+    ``metrics`` and ``metrics_resimulated_last``: the baseline simulated
+    again after the whole grid), ``counts``, ``simulation_seconds`` and
+    ``notes``. See ``run_surface_worker``.
 
 A second file, ``data/fermentation_reference.json`` (``--reference-out``),
 holds the full RoadRunner state trajectory of ``V406`` per scenario at 8
@@ -2244,15 +2317,20 @@ def run_thermo_worker(part_path):
     y = np.concatenate([y_low, np.full(len(x_gap), y_het), y_high])
     xh = np.unique(np.concatenate([np.linspace(0.0, 0.06, 49), np.linspace(0.06, 1.0, 95)]))
     Th, yh = bubble_curve(pair, xh)
+    alpha = np.concatenate([relative_volatility(pair, x_low),
+                            (y_het / x_gap) / ((1.0 - y_het) / (1.0 - x_gap)),
+                            relative_volatility(pair, x_high)])
     T_binodal = sorted({*np.arange(293.15, T_het, 2.5).tolist(), 313.15, float(T_het)})
     binodal = [lle(Ti) for Ti in T_binodal]
     decanter = lle(313.15)
     isobutanol_water = {
         'species': list(pair), 'P': P,
         'x': clean(x, 6), 'y': clean(y, 6), 'T': clean(T, 6),
+        'relative_volatility': clean(alpha, 5),
         'lle': {'x_aqueous': x_aq, 'x_organic': x_org, 'T': float(T_het),
                 'y_azeotrope': y_het},
-        'homogeneous': {'x': clean(xh, 6), 'y': clean(yh, 6), 'T': clean(Th, 6)},
+        'homogeneous': {'x': clean(xh, 6), 'y': clean(yh, 6), 'T': clean(Th, 6),
+                        'relative_volatility': clean(relative_volatility(pair, xh), 5)},
         'binodal': {'T': clean(T_binodal, 6),
                     'x_aqueous': clean([b[0] for b in binodal], 6),
                     'x_organic': clean([b[1] for b in binodal], 6)},
@@ -2287,6 +2365,12 @@ def run_thermo_worker(part_path):
                 'the LLE solver of the decanter.',
                 'Every distillation column of the flowsheet runs at 101325 Pa, so '
                 'by_pressure is empty.',
+                'To read y between grid points, interpolate relative_volatility '
+                '(alpha) linearly in x and use y = alpha x / (1 + (alpha - 1) x): '
+                'it is smooth and finite at both ends (its end values are the '
+                'infinite-dilution limits), where interpolating y itself is '
+                'several percent off for the very dilute bottoms the columns '
+                'make (x of the order of 1e-4).',
                 f'Ethanol-water: the model puts the azeotrope at x = {x_az:.4f}, '
                 f'{C(T_az):.2f} C (literature: x = 0.894 to 0.895, 78.15 to 78.2 C).',
                 f'Isobutanol-water: the model puts the heteroazeotrope at '
@@ -2538,6 +2622,27 @@ NOTES = (
     'headers and the water feeds it supplies (streams with supplied_by) '
     'both cross the plant boundary, so recycled water is counted once in '
     'and once out.',
+    'tea.sensitivity: one parameter at a time, the TEA re-solved on the '
+    'converged flowsheet (nothing is re-simulated, so the plant does not '
+    're-optimize or resize); each record says how its parameter is applied. '
+    'An MPSP can be negative there when the co-products at market price pay '
+    'for the whole plant, and the IRR is null where the cash flow has no '
+    'internal rate of return. Electricity nets to zero in every scenario '
+    '(the turbogenerator makes what the plant uses), so its price has no '
+    'effect and is not swept.',
+    'feeding_surface: every grid point is a full re-simulation of the '
+    'flowsheet with another glucose target and spike cap (the spike '
+    'threshold follows the target), not an interpolation.',
+    'fermentation.t and series are a downsampled view of the simulation '
+    'output (see fermentation.definitions); the full trajectories are in '
+    'data/fermentation_reference.json.',
+    'The McCabe-Thiele data of the columns (extra.mccabe_thiele, '
+    'extra.stages) are BioSTEAM\'s own shortcut design: binary on the two key '
+    'components, constant molar overflow, one liquid phase. The isobutanol '
+    'columns D203 and D204 run at a reflux ratio of 0.012 and D201, when it '
+    'strips isobutanol, ends with a step beyond its distillate composition; '
+    'those constructions are flagged extra.mccabe_thiele_valid = false with '
+    'the reason.',
 )
 
 UNIT_CONVENTIONS = (
@@ -2835,7 +2940,7 @@ def main(argv=None):
                         help='skip the phase-equilibrium curves (thermo is then null)')
     parser.add_argument('--feeding-surface', nargs='*', default=None, metavar='SCENARIO',
                         help='scenarios whose feeding-strategy response surface '
-                             'is simulated (about 20 minutes each). Default: '
+                             'is simulated (minutes each). Default: '
                              f'{" ".join(SURFACE_GRIDS)} for a full export, none '
                              'when --scenarios is given; pass the option without '
                              'a value for none')
@@ -2915,7 +3020,7 @@ def main(argv=None):
     order = [s for s in registered if s in results]
     data, reference, excluded = merge(
         results, order,
-        thermo_part=None if args.no_thermo and not os.path.exists(thermo_part) else thermo_part,
+        thermo_part=None if args.no_thermo else thermo_part,
         surface_parts={s: surface_part(s) for s in registered if s in surface_ids})
     for name in failed:
         print(f'FAILED worker: {name}')

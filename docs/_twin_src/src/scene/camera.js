@@ -18,6 +18,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
+// home view: from the south-west at a 3/4 angle (west is left, the process runs left to right)
+const HOME_AZIMUTH = -0.36, HOME_POLAR = 0.93;
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const _v = new THREE.Vector3(), _s = new THREE.Spherical(), _s2 = new THREE.Spherical();
 
@@ -61,9 +63,23 @@ export class CameraRig {
     this.homeBox.set(new THREE.Vector3(site.x0, 0, site.z0), new THREE.Vector3(site.x1, 22, site.z1));
     this.limits = new THREE.Box3(new THREE.Vector3(bounds.x0, 0, bounds.z0), new THREE.Vector3(bounds.x1, 70, bounds.z1));
     const r = Math.hypot(bounds.x1 - bounds.x0, bounds.z1 - bounds.z0) / 2;
-    this.controls.maxDistance = r * 3.4;
+    this.baseMaxDistance = r * 3.4;
+    this.controls.maxDistance = this.baseMaxDistance;
     this.camera.far = r * 40;
     this.camera.updateProjectionMatrix();
+    this.updateLimits();
+  }
+
+  /**
+   * The farthest zoom must always show the whole plant: in a narrow (phone,
+   * portrait) viewport or behind wide panels that is much farther away than
+   * in a wide one, so the limit follows the home distance.
+   */
+  updateLimits() {
+    if (!this.baseMaxDistance || this.homeBox.isEmpty()) return;
+    const target = this.homeBox.getCenter(new THREE.Vector3());
+    const dir = new THREE.Vector3().setFromSphericalCoords(1, HOME_POLAR, HOME_AZIMUTH);
+    this.controls.maxDistance = Math.max(this.baseMaxDistance, 1.3 * this.fitDistance(this.homeBox, target, dir, 0.03));
   }
 
   clampTarget() {
@@ -95,6 +111,7 @@ export class CameraRig {
     if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) this.camera.setViewOffset(w, h, -dx, -dy, w, h);
     else this.camera.clearViewOffset();
     this.camera.updateProjectionMatrix();
+    this.updateLimits();
     this.onChange?.();
   }
 
@@ -158,7 +175,7 @@ export class CameraRig {
       }
       return true;
     };
-    let lo = 2, hi = Math.max(50, this.controls.maxDistance || 4000);
+    let lo = 2, hi = Math.max(50, this.camera.far * 0.45);
     if (!fits(hi)) return hi;
     for (let i = 0; i < 26; i++) { const mid = (lo + hi) / 2; if (fits(mid)) hi = mid; else lo = mid; }
     return hi;
@@ -182,7 +199,7 @@ export class CameraRig {
 
   /** The whole plant from the south-west at a 3/4 angle (west is left, the process runs left to right). */
   home({ duration } = {}) {
-    this.frameBox(this.homeBox, { duration, azimuth: -0.36, polar: 0.93, margin: 0.03 });
+    this.frameBox(this.homeBox, { duration, azimuth: HOME_AZIMUTH, polar: HOME_POLAR, margin: 0.03 });
   }
 
   // ----------------------------------------------------------- keyboard

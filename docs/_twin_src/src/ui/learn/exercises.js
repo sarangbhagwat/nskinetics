@@ -190,7 +190,7 @@ export function mountExercises(el, rt) {
         wide ? h('td', { text: `${COURSES[r.course] || r.course} · ${r.level}` }) : null,
         h('td', { class: 'lrn-key__ans' },
           r.error ? h('span', { class: 'lrn-muted', text: 'not available' })
-            : [h('span', { class: 'lrn-key__val', text: `${r.answer}${r.units ? ` ${r.units}` : ''}` }),
+            : [h('span', { class: `lrn-key__val${r.type === 'choice' ? ' lrn-key__val--text' : ''}`, text: `${r.answer}${r.units ? ` ${r.units}` : ''}` }),
               r.tolerance ? h('span', { class: 'lrn-key__tol', text: r.tolerance }) : null],
           r.scenario && r.scenario !== active ? h('span', { class: 'lrn-key__sc', text: `in scenario ${rt.scenarioShort(r.scenario)}` }) : null),
         wide ? h('td', { class: 'lrn-key__soltext', text: r.error ? '' : r.solution }) : null))));
@@ -364,7 +364,7 @@ export function mountExercises(el, rt) {
     if (view.given.length) {
       frag.push(h('div', { class: 'lrn-given' },
         h('div', { class: 'lrn-subhead', text: 'Constants you may use' }),
-        h('ul', { class: 'lrn-list' }, view.given.map((g) => h('li', { text: g })))));
+        h('ul', { class: 'lrn-list' }, view.given.map((g) => h('li', null, rt.rich(g, { link: false }))))));
     }
     if (view.refs.some((r) => rt.refExists(r))) {
       frag.push(h('div', { class: 'lrn-actions' },

@@ -13,6 +13,7 @@
 //
 // URL hash (parameters joined by "&"), all optional:
 //   #scenario=B&overlay=temperature&theme=dark&labels=0&flow=0&select=V406&cutaway=1&focus=V406&bar=0
+//   zero=1 starts the scene in a 0 x 0 container and gives it its size one second after it is ready (robustness check)
 // Automation: window.__twinScene (the scene API) and window.__twinCtx (the context).
 import ctx from '../core/app.js';
 import { OVERLAYS } from '../core/overlays.js';
@@ -25,7 +26,7 @@ document.getElementById('twin-boot')?.remove();
 const root = document.getElementById('app');
 root.style.cssText = 'position:fixed;inset:0;font:13px/1.4 system-ui,sans-serif';
 const view = document.createElement('div');
-view.style.cssText = 'position:absolute;inset:0';
+view.style.cssText = params.zero === '1' ? 'position:absolute;left:0;top:0;width:0;height:0;overflow:hidden' : 'position:absolute;inset:0';
 root.appendChild(view);
 const bar = document.createElement('div');
 bar.style.cssText = 'position:absolute;z-index:10;left:8px;top:8px;right:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;'
@@ -95,6 +96,7 @@ try {
     readout.textContent = `${s.fps} fps · ${s.drawCalls} calls · ${(s.triangles / 1000).toFixed(0)}k tris · geo ${s.geometries} tex ${s.textures} · sel ${sel}`;
   }, 500);
   if (params.focus) scene.focus({ type: data.unit(params.focus) ? 'unit' : data.area(params.focus) ? 'area' : 'stream', id: params.focus }, { duration: 0 });
+  if (params.zero === '1') setTimeout(() => { view.style.cssText = 'position:absolute;inset:0'; }, 1000);
   window.__twinReady = true;
 } catch (err) {
   console.error(err);

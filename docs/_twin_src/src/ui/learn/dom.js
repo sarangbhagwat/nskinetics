@@ -114,6 +114,32 @@ export function mathInline(plain) {
   return h('span', { class: 'lrn-math' }, renderTokens(mathTokens(plain)));
 }
 
+const SYMBOL_RE = /\u0394?[A-Za-z\u0391-\u03C9]{1,2}_[A-Za-z0-9]{1,8}/g;
+/**
+ * Prose with its subscripted symbols typeset: "the k_La of ..." gives the
+ * text nodes and an inline math span for k_La. Identifiers that merely
+ * contain an underscore (heat_duty, stream ids) are left alone.
+ * @param {string} text
+ * @returns {Array<string|HTMLElement>}
+ */
+export function symbolNodes(text) {
+  const str = String(text ?? '');
+  if (!str.includes('_')) return [str];
+  const out = [];
+  let from = 0;
+  SYMBOL_RE.lastIndex = 0;
+  for (let m = SYMBOL_RE.exec(str); m; m = SYMBOL_RE.exec(str)) {
+    const before = str[m.index - 1] || ' ';
+    const after = str[m.index + m[0].length] || ' ';
+    if (/[\w{.\u0391-\u03C9]/.test(before) || /[\w}]/.test(after)) { SYMBOL_RE.lastIndex = m.index + 1; continue; }
+    if (m.index > from) out.push(str.slice(from, m.index));
+    out.push(mathInline(m[0]));
+    from = m.index + m[0].length;
+  }
+  if (from < str.length) out.push(str.slice(from));
+  return out;
+}
+
 /** A display equation from the `plain` Unicode form; "a ; b" gives two lines. */
 export function mathBlock(plain) {
   const box = h('div', { class: 'lrn-eq__math', role: 'math', 'aria-label': plain });

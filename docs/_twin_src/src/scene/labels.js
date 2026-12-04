@@ -21,7 +21,7 @@ const CSS = `
 .tws-labels{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:1;contain:strict;
   font:500 11px/1.25 var(--font-ui,"Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif);
   --tws-bg:rgba(255,255,255,.9);--tws-fg:#16212b;--tws-muted:#52616e;--tws-border:rgba(22,33,43,.22);--tws-accent:#0a6a8c;--tws-area:rgba(30,44,56,.62);--tws-area-fg:#fff}
-.tws-labels.tws-dark{--tws-bg:rgba(18,26,34,.86);--tws-fg:#e6edf3;--tws-muted:#a3b1bd;--tws-border:rgba(226,233,239,.24);--tws-accent:#62c4e6;--tws-area:rgba(226,233,239,.72);--tws-area-fg:#0e141a}
+.tws-labels.tws-dark{--tws-bg:rgba(18,26,34,.86);--tws-fg:#e6edf3;--tws-muted:#a3b1bd;--tws-border:rgba(226,233,239,.24);--tws-accent:#62c4e6;--tws-area:rgba(10,16,22,.66);--tws-area-fg:#e6edf3}
 .tws-label{position:absolute;left:0;top:0;white-space:nowrap;will-change:transform,opacity;opacity:0;transition:opacity .14s linear;
   padding:1px 5px;border-radius:4px;background:var(--tws-bg);color:var(--tws-fg);border:1px solid var(--tws-border);box-shadow:0 1px 2px rgba(0,0,0,.18)}
 .tws-label b{font:600 11px/1.25 var(--font-mono,ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,monospace);letter-spacing:.01em}
@@ -170,13 +170,18 @@ export class LabelLayer {
     const placed = [];
     for (const l of cand) {
       const w = l.detail || l.pin ? l.wFull : l.wTag;
-      const x0 = l.cx - w / 2 - 2, x1 = l.cx + w / 2 + 2, y1 = l.cy - 3, y0 = y1 - l.h - 2;
+      // a label near the edge slides inwards instead of being cut off
+      const slide = (lw) => (width > lw + 8 ? Math.min(Math.max(l.cx, lw / 2 + 4), width - lw / 2 - 4) : width / 2);
+      l.cy = Math.max(l.cy, l.h + 8);
+      l.sx = slide(w);
+      const x0 = l.sx - w / 2 - 2, x1 = l.sx + w / 2 + 2, y1 = l.cy - 3, y0 = y1 - l.h - 2;
       let free = true;
       if (!l.pin) {
         for (const p of placed) { if (x0 < p.x1 && x1 > p.x0 && y0 < p.y1 && y1 > p.y0) { free = false; break; } }
         // a unit tag that does not fit with its name may still fit alone
         if (!free && l.detail && l.type === 'unit') {
-          const a0 = l.cx - l.wTag / 2 - 2, a1 = l.cx + l.wTag / 2 + 2;
+          l.sx = slide(l.wTag);
+          const a0 = l.sx - l.wTag / 2 - 2, a1 = l.sx + l.wTag / 2 + 2;
           free = true; l.detail = false;
           for (const p of placed) { if (a0 < p.x1 && a1 > p.x0 && y0 < p.y1 && y1 > p.y0) { free = false; break; } }
           if (free) { placed.push({ x0: a0, x1: a1, y0, y1 }); this.show(l, l.wTag); continue; }
@@ -189,7 +194,7 @@ export class LabelLayer {
   }
 
   show(l, w) {
-    const x = Math.round(l.cx - w / 2), y = Math.round(l.cy - l.h - 4);
+    const x = Math.round(l.sx - w / 2), y = Math.round(l.cy - l.h - 4);
     const cls = `${l.detail ? ' tws-detail' : ''}${l.pin ? ' tws-pin' : ''}`;
     if (cls !== l.cls) { l.el.classList.toggle('tws-detail', !!l.detail); l.el.classList.toggle('tws-pin', !!l.pin); l.cls = cls; }
     if (x !== l.x || y !== l.y) { l.el.style.transform = `translate(${x}px,${y}px)`; l.x = x; l.y = y; }

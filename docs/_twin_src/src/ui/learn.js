@@ -7,7 +7,7 @@
 //
 // Learning UI of the digital twin (README section 9, "Learning UI"):
 //
-//   createLearnCard(unitId, ctx) -> HTMLElement
+//   createLearnCard(unitId, ctx, opts?) -> HTMLElement
 //       The "how it works" card of one unit, for the inspector.
 //   registerLearningWorkspaces(ctx)
 //       Registers the Tours, Exercises and Glossary workspaces through
@@ -35,13 +35,15 @@ let ctxRef = null;
  * The Learn card of one unit, rendered for the active scenario.
  * @param {string} unitId  id of a record of `data.units`
  * @param {object} ctx     shared context of src/core/app.js
+ * @param {{role?: boolean}} [opts]  `role: false` leaves out the "in this
+ *   plant" box when the host already shows the unit's role
  * @returns {HTMLElement}
  */
-export function createLearnCard(unitId, ctx) {
+export function createLearnCard(unitId, ctx, opts = {}) {
   ctxRef = ctxRef || ctx;
   const rt = getRuntime(ctx);
   initTours(rt);   // "start the tour at this stop" works before the Tours workspace is opened
-  return buildCard(unitId, ctx);
+  return buildCard(unitId, ctx, opts);
 }
 
 /**

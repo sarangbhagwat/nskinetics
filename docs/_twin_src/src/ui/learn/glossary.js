@@ -9,7 +9,7 @@
 // "where it shows up" for every term.
 import { KIND_INFO } from '../../content/units.js';
 import { foldText } from './text.js';
-import { h, icon, button, clear, roving, copyText } from './dom.js';
+import { h, icon, button, clear, roving, copyText, scrollWithin, symbolNodes } from './dom.js';
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 
@@ -120,13 +120,14 @@ export function mountGlossary(el, rt) {
   roving(az, '.lrn-az__btn:not(:disabled)', { orientation: 'both' });
   const listEl = h('div', { class: 'lrn-gl__list' });
 
+  const tools = h('div', { class: 'lrn-gl__tools' },
+    h('div', { class: 'lrn-inputwrap lrn-inputwrap--search' }, icon('search'), search),
+    az, count);
   root.append(
     h('header', { class: 'lrn-ws__head' },
       h('h2', { class: 'lrn-ws__title', text: 'Glossary' }),
       h('p', { class: 'lrn-ws__lead', text: `${sorted.length} terms of the plant, its unit operations and its economics. Underlined words anywhere in the twin open here.` })),
-    h('div', { class: 'lrn-gl__tools' },
-      h('div', { class: 'lrn-inputwrap lrn-inputwrap--search' }, icon('search'), search),
-      az, count),
+    tools,
     listEl);
 
   function whereBody(entry) {
@@ -180,7 +181,7 @@ export function mountGlossary(el, rt) {
     const w = rt.where.index.get(entry.id);
     const places = (w.kinds.length ? 1 : 0) + (w.units.length && !w.kinds.length ? 1 : 0);
     const n = w.tours.length + w.exercises.length + places;
-    const title = h('h4', { class: 'lrn-gterm__term', text: entry.term });
+    const title = h('h4', { class: 'lrn-gterm__term' }, symbolNodes(entry.term));
     const def = h('p', { class: 'lrn-gterm__def' }, rt.rich(entry.definition, { skip: entry.id }));
     const aka = entry.aka?.length ? h('p', { class: 'lrn-gterm__aka' }, 'Also: ', h('span', { text: entry.aka.join(', ') })) : null;
     if (words.length) { markMatches(title, words); markMatches(def, words); if (aka) markMatches(aka, words); }
@@ -206,7 +207,7 @@ export function mountGlossary(el, rt) {
       entry.see?.length ? h('div', { class: 'lrn-gterm__see' },
         h('span', { class: 'lrn-gterm__seelabel', text: 'See also' }),
         h('ul', { class: 'lrn-chips' }, entry.see.map((id) => rt.matcher.entry(id)).filter(Boolean).map((g) => h('li', null,
-          h('button', { type: 'button', class: 'lrn-chip lrn-chip--btn', text: g.term, onclick: () => open(g.id) }))))) : null,
+          h('button', { type: 'button', class: 'lrn-chip lrn-chip--btn', onclick: () => open(g.id) }, symbolNodes(g.term)))))) : null,
       where);
   }
 
@@ -228,7 +229,7 @@ export function mountGlossary(el, rt) {
     az.hidden = true;
     const hits = searchGlossary(rt.glossary, query);
     count.textContent = hits.length ? `${hits.length} term${hits.length > 1 ? 's' : ''} match “${query.trim()}”.` : `No term matches “${query.trim()}”. Try a shorter word.`;
-    listEl.append(hits.map((g) => termArticle(g, words)));
+    listEl.append(...hits.map((g) => termArticle(g, words)));
   }
 
   function reveal(target, flash = true) {

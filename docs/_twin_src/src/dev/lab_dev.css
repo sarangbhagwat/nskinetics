@@ -1,0 +1,38 @@
+/* Dev harness of the fermentation lab (stub shell; not shipped). */
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); font: 13px/1.4 var(--font-ui); }
+#twin-boot { display: none; }
+.ld-root { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+.ld-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 6px 10px; background: var(--surface); border-bottom: 1px solid var(--border); font-size: 12px; }
+.ld-top label { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+.ld-top select, .ld-top button { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 2px 6px; min-height: 24px; }
+.ld-top b { color: var(--bad); }
+.ld-main { flex: 1; min-height: 0; display: flex; }
+.ld-panel { flex: none; width: 420px; max-width: 100%; display: flex; flex-direction: column; background: var(--surface); border-right: 1px solid var(--border); }
+.ld-panel__head { flex: none; padding: 8px 12px; border-bottom: 1px solid var(--border); font-weight: 700; }
+.tw-panel__body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.tw-ws { min-height: 100%; }
+.ld-stage { flex: 1; min-width: 0; padding: 12px; overflow: auto; display: grid; gap: 12px; align-content: start; }
+.ld-card { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 10px; }
+.ld-card h2 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.ld-tank { display: flex; gap: 14px; align-items: flex-end; }
+.ld-tank__vessel { position: relative; width: 90px; height: 150px; border: 2px solid var(--muted); border-radius: 8px 8px 16px 16px; overflow: hidden; background: var(--surface-2); }
+.ld-tank__fill { position: absolute; left: 0; right: 0; bottom: 0; background: var(--c-glucose); opacity: .8; }
+.ld-tank__vessel.is-spike { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); }
+.ld-tank pre, .ld-log { margin: 0; font: 11px/1.45 var(--font-mono); white-space: pre-wrap; word-break: break-word; }
+.ld-log { max-height: 320px; overflow: auto; }
+.ld-toasts { position: fixed; right: 12px; bottom: 12px; display: grid; gap: 6px; z-index: 30; }
+.ld-toast { padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 6px; box-shadow: var(--shadow); max-width: 320px; }
+.ld-toast--good { border-left-color: var(--good); } .ld-toast--warn { border-left-color: var(--warn); } .ld-toast--bad { border-left-color: var(--bad); }
+.ld-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--bg) 55%, rgba(0, 0, 0, .45)); }
+.ld-dialog { display: flex; flex-direction: column; width: min(560px, 100%); max-height: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); }
+.ld-dialog--wide { width: min(1240px, 100%); }
+.ld-dialog__head { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.ld-dialog__head h2 { margin: 0; font-size: 14px; }
+.ld-dialog__body { min-width: 0; padding: 14px 16px 16px; overflow: auto; }
+@media (max-width: 700px) {
+  .ld-main { flex-direction: column; }
+  .ld-panel { width: 100% !important; flex: 1; min-height: 0; border-right: 0; }
+  .ld-stage { flex: none; max-height: 0; padding: 0; overflow: hidden; }
+  .ld-top .ld-wide-only { display: none; }
+}

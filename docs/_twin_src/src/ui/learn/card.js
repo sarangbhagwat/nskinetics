@@ -10,7 +10,7 @@
 import { COURSES, getUnitInfo, noteApplies, unitNoteTexts } from '../../content/units.js';
 import { relatedForUnit } from './text.js';
 import { getRuntime } from './runtime.js';
-import { h, icon, button, section, mathBlock, mathInline } from './dom.js';
+import { h, icon, button, section, mathBlock, mathInline, symbolNodes } from './dom.js';
 
 // Kinds whose 3D model has internals to reveal (trays, impeller, tube bundle,
 // liquid level, ...). Mirrors the `b.internals(...)` calls of src/equipment.
@@ -38,7 +38,14 @@ function equationBlock(eq) {
     symbols.length ? h('dl', { class: 'lrn-eq__legend' },
       symbols.map(([sym, meaning]) => h('div', { class: 'lrn-eq__sym' },
         h('dt', null, mathInline(sym)), h('dd', { text: meaning })))) : null,
-    eq.note ? h('p', { class: 'lrn-eq__note', text: eq.note }) : null);
+    // symbols with a subscript (Q_c) inside the note are typeset like the equation
+    eq.note ? h('p', { class: 'lrn-eq__note' }, symbolNodes(eq.note)) : null);
+}
+
+/** The authored idle text without a leading "Idle:", which the note's own heading already says. */
+function idleText(text) {
+  const rest = String(text).replace(/^\s*idle\s*[:.]\s*/i, '');
+  return rest === text ? text : rest.charAt(0).toUpperCase() + rest.slice(1);
 }
 
 /**
@@ -47,9 +54,11 @@ function equationBlock(eq) {
  * to the page; a detached card stops listening.
  * @param {string} unitId   id of a record of `data.units`
  * @param {object} ctx      the shared context (src/core/app.js)
+ * @param {{role?: boolean}} [opts]  `role: false` leaves out the "in this
+ *   plant" box, for a host that already prints the unit's role above the card
  * @returns {HTMLElement}
  */
-export function createLearnCard(unitId, ctx) {
+export function createLearnCard(unitId, ctx, opts = {}) {
   const rt = getRuntime(ctx);
   const root = h('section', { class: 'lrn lrn-card', 'aria-label': 'How it works' });
   const unit = rt.unit(unitId);
@@ -71,7 +80,7 @@ export function createLearnCard(unitId, ctx) {
     // ---- essence: what it is here, and what it is in general
     frag.append(h('header', { class: 'lrn-card__head' },
       h('h3', { class: 'lrn-card__title', text: kind?.title || unit.name || unit.label })));
-    if (info?.role) {
+    if (info?.role && opts.role !== false) {
       frag.append(h('div', { class: 'lrn-role' },
         h('div', { class: 'lrn-role__label', text: `${unit.label} in this plant` }),
         h('p', null, rt.rich(info.role))));
@@ -81,7 +90,7 @@ export function createLearnCard(unitId, ctx) {
         icon('info'),
         h('div', null,
           h('strong', { text: `Idle in scenario ${rt.scenarioShort(sc)}. ` }),
-          rt.rich(rt.live(info?.inactive || 'No flow passes through this unit in this scenario, so it has no duty and no cost.', sc)))));
+          rt.rich(idleText(rt.live(info?.inactive || 'No flow passes through this unit in this scenario, so it has no duty and no cost.', sc))))));
     }
     if (kind?.what) frag.append(h('p', { class: 'lrn-essence' }, rt.rich(kind.what)));
 
@@ -173,7 +182,7 @@ export function createLearnCard(unitId, ctx) {
     if (terms.length) {
       frag.append(section(rt.progress, 'card.terms', 'Glossary terms',
         h('ul', { class: 'lrn-chips' }, terms.map((g) => h('li', null,
-          h('a', { class: 'lrn-chip lrn-term lrn-term--chip', href: `#glossary-${g.id}`, dataset: { term: g.id }, text: g.term })))),
+          h('a', { class: 'lrn-chip lrn-term lrn-term--chip', href: `#glossary-${g.id}`, dataset: { term: g.id } }, symbolNodes(g.term))))),
         { count: terms.length }));
     }
 

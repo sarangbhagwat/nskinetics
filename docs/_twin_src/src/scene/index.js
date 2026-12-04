@@ -37,6 +37,7 @@ import { LabelLayer } from './labels.js';
 import { CameraRig } from './camera.js';
 import { Picker } from './picking.js';
 import { makeAppearance } from './appearance.js';
+import { OVERLAYS } from '../core/overlays.js';
 
 /** Yield to the event loop without the 4 ms clamp of nested timeouts. */
 const yieldNow = () => new Promise((resolve) => {
@@ -100,6 +101,19 @@ export async function createScene(container, ctx) {
   container.appendChild(message);
 
   // ------------------------------------------------------------- build
+  // The build is time-sliced (the browser stays responsive); until the first
+  // frame the viewport shows the sky colour of the theme and a status line.
+  const busy = (on) => {
+    message.classList.toggle('tws-busy', on);
+    message.style.display = on ? 'grid' : 'none';
+    message.style.background = on ? `#${palette.fog.toString(16).padStart(6, '0')}` : '';
+    message.style.color = on ? (themeName === 'dark' ? '#c9d4de' : '#33424f') : '';
+    if (on) message.textContent = 'Building the plant…';
+  };
+  busy(true);
+  // let the status line paint before the work starts (the timeout covers a hidden tab, where no frame comes)
+  await new Promise((resolve) => { requestAnimationFrame(() => resolve()); setTimeout(resolve, 80); });
+  if (disposed) return null;
   const buildStats = {};
   let t = performance.now();
   const sizes = await plant.measureEnvelopes(yieldNow);
@@ -138,8 +152,10 @@ export async function createScene(container, ctx) {
   let routes = new Map();
 
   function reroute() {
-    routes = routePipes({ units: data.units, streams: data.streams, layout, geo: plant.geo(), gas });
+    const channelUse = new Map();
+    routes = routePipes({ units: data.units, streams: data.streams, layout, geo: plant.geo(), gas, channelUse });
     pipes.setRoutes(routes);
+    env.setSteel(channelUse);
     const trucks = [];
     for (const r of routes.values()) if (r.terminal?.truck) trucks.push({ ...r.terminal.truck, solid: solids.has(r.id) });
     env.setTrucks(trucks);
@@ -159,8 +175,10 @@ export async function createScene(container, ctx) {
     })));
     labels.set('area', data.areas.filter((a) => layout.areaRects.has(a.id)).map((a) => {
       const r = layout.areaRects.get(a.id);
+      let h = 0;
+      for (const id of a.units) { const e = plant.entries.get(id); if (e) h = Math.max(h, e.geo.h); }
       return { id: a.id, text: a.code ?? '', sub: a.name, size: Math.hypot(r.x1 - r.x0, r.z1 - r.z0),
-        pos: new THREE.Vector3((r.x0 + r.x1) / 2, Math.min(r.h, 26) + 4, (r.z0 + r.z1) / 2) };
+        pos: new THREE.Vector3((r.x0 + r.x1) / 2, Math.min(h, 22) + 3, (r.z0 + r.z1) / 2) };
     }));
     const flags = [];
     for (const r of routes.values()) {
@@ -258,7 +276,7 @@ export async function createScene(container, ctx) {
     if (target.type === 'unit') {
       const e = plant.entries.get(target.id);
       if (!e) return null;
-      const pad = 1.2 + 0.1 * Math.max(e.geo.w, e.geo.d, e.geo.h);
+      const pad = 1 + 0.06 * Math.max(e.geo.w, e.geo.d, e.geo.h);
       return e.box.clone().expandByVector(new THREE.Vector3(pad, pad * 0.3, pad));
     }
     if (target.type === 'stream') {
@@ -266,8 +284,13 @@ export async function createScene(container, ctx) {
       return b ? b.expandByScalar(4) : null;
     }
     if (target.type === 'area') {
-      const r = layout.areaRects.get(target.id);
-      return r ? new THREE.Box3(new THREE.Vector3(r.x0 - 4, 0, r.z0 - 4), new THREE.Vector3(r.x1 + 4, r.h, r.z1 + 4)) : null;
+      // what stands there in this scenario (the slots of the plot plan are sized for the largest scenario)
+      const area = data.areas.find((a) => a.id === target.id);
+      const box = new THREE.Box3();
+      for (const id of area?.units ?? []) { const e = plant.entries.get(id); if (e) box.union(e.box); }
+      if (box.isEmpty()) return null;
+      box.min.y = 0;
+      return box.expandByVector(new THREE.Vector3(3, 0, 3));
     }
     return null;
   }
@@ -321,9 +344,11 @@ export async function createScene(container, ctx) {
 
   function frame(now) {
     raf = requestAnimationFrame(frame);
-    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
+    const real = Math.max(0, (now - last) / 1000);
+    const dt = Math.min(0.1, real);
     last = now;
-    const moving = rig.update(dt);
+    // the camera eases in real time, so a fly-to takes as long on a slow machine as on a fast one
+    const moving = rig.update(Math.min(0.4, real));
     const animating = flowRunning();
     if (animating) { time += dt; plant.update(dt, time, true); }
     if (moving) labelsDirty = true;
@@ -442,6 +467,7 @@ export async function createScene(container, ctx) {
   applyHover();
   resize();
   buildStats.totalMs = performance.now() - t0;
+  busy(false);
   raf = requestAnimationFrame(frame);
 
   // ------------------------------------------------------------ test hooks
@@ -460,8 +486,12 @@ export async function createScene(container, ctx) {
       const c = toClient(p);
       first ??= c;
       if (!c.inView) continue;
-      const hit = picker.pick(c.x, c.y, 4);
-      if (hit && hit.type === type && hit.id === id) return { x: c.x, y: c.y, visible: true };
+      // the same tolerance as a mouse click, and one pixel around it for the rounding of a real pointer
+      const ok = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dy]) => {
+        const hit = picker.pick(c.x + dx, c.y + dy, 5);
+        return hit && hit.type === type && hit.id === id;
+      });
+      if (ok) return { x: Math.round(c.x), y: Math.round(c.y), visible: true };
     }
     return first ? { x: first.x, y: first.y, visible: false } : null;
   }
@@ -547,6 +577,8 @@ export async function createScene(container, ctx) {
       issues: () => plant.issues.map((i) => ({ ...i })),
       whenIdle: () => switching,
       theme: () => themeName,
+      ctx,                                           // lets a test drive the state on any build
+      overlayIds: OVERLAYS.map((o) => o.id),
     },
   };
 

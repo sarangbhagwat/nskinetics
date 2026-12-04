@@ -436,6 +436,7 @@ details[open] > summary .lrn-sec__chev { transform: rotate(90deg); }
 .lrn-key__sol > p { margin-top: 4px; }
 .lrn-key__links { display: flex; flex-wrap: wrap; gap: 2px; margin: 2px 0 0 -8px; }
 .lrn-key__val { display: block; font-family: var(--font-mono); font-weight: 650; }
+.lrn-key__val--text { font-family: inherit; font-weight: 600; }
 .lrn-key__tol, .lrn-key__sc { display: block; color: var(--muted); font-size: 0.75rem; }
 .lrn-key__table--wide { table-layout: fixed; min-width: 620px; }
 .lrn-key__table--wide th, .lrn-key__table--wide td { padding-right: 14px; overflow-wrap: break-word; }

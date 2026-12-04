@@ -33,6 +33,7 @@ function signature(st) {
   return s;
 }
 
+const SLOT_ALLOWANCE = 0.04;         // m added to every envelope: rounding of the design signature
 const measured = new Map();          // `${unitId}|${signature}` -> {w, d, h}
 
 function fallbackEquipment(unit, error) {
@@ -87,7 +88,7 @@ export class Plant {
       if (!ud.footprint || !(ud.footprint.w > 0) || !(ud.footprint.d > 0) || !ud.ports) throw new Error('builder returned no footprint/ports');
       return g;
     } catch (err) {
-      if (!this.issues.some((i) => i.unit === unit.id)) this.issues.push({ unit: unit.id, kind: unit.kind, message: String(err?.message ?? err) });
+      if (!this.issues.some((i) => i.unit === unit.id && i.type === 'build')) this.issues.push({ unit: unit.id, kind: unit.kind, type: 'build', message: String(err?.message ?? err) });
       return fallbackEquipment(unit, err);
     }
   }
@@ -96,10 +97,22 @@ export class Plant {
    * Footprint envelope of every unit over all scenarios (the plot plan must
    * not depend on the scenario). Builds are low detail, de-duplicated by
    * design signature and time-sliced: `tick()` is awaited every ~12 ms.
+   *
+   * The scene shows the units at `this.detail`, where ladders, platforms and
+   * nozzles can stick out a little further than the low-detail outline. That
+   * allowance is measured once per unit (one extra build at full detail) and
+   * added to the envelope; `build()` reports any unit that still outgrows
+   * its slot as an issue.
    */
   async measureEnvelopes(tick) {
     const sizes = new Map();
     let t0 = performance.now();
+    const outline = (unit, state, detail) => {
+      const g = this.safeBuild(unit, state, detail);
+      const m = { w: g.userData.footprint.w, d: g.userData.footprint.d, h: g.userData.height };
+      this.disposeGroup(g);
+      return m;
+    };
     for (const unit of this.data.units) {
       let w = 0, d = 0, h = 0;
       const seen = new Set();
@@ -111,15 +124,24 @@ export class Plant {
         const key = `${unit.id}|${sig}`;
         let m = measured.get(key);
         if (!m) {
-          const g = this.safeBuild(unit, state, 'low');
-          m = { w: g.userData.footprint.w, d: g.userData.footprint.d, h: g.userData.height };
+          m = outline(unit, state, 'low');
           measured.set(key, m);
-          this.disposeGroup(g);
           if (tick && performance.now() - t0 > 12) { await tick(); t0 = performance.now(); }
         }
         w = Math.max(w, m.w); d = Math.max(d, m.d); h = Math.max(h, m.h);
       }
-      sizes.set(unit.id, { w, d, h });
+      const extraKey = `${unit.id}|extra|${this.detail}`;
+      let extra = measured.get(extraKey);
+      if (!extra) {
+        extra = { w: 0, d: 0, h: 0 };
+        if (this.detail !== 'low') {
+          const { state } = this.stateFor(unit.id, this.data.scenarioIds[0]);
+          const lo = measured.get(`${unit.id}|${signature(state)}`), hi = outline(unit, state, this.detail);
+          extra = { w: Math.max(0, hi.w - lo.w), d: Math.max(0, hi.d - lo.d), h: Math.max(0, hi.h - lo.h) };
+        }
+        measured.set(extraKey, extra);
+      }
+      sizes.set(unit.id, { w: w + 1.2 * extra.w + SLOT_ALLOWANCE, d: d + 1.2 * extra.d + SLOT_ALLOWANCE, h: h + extra.h });
     }
     return sizes;
   }
@@ -162,6 +184,10 @@ export class Plant {
         this.group.add(g);
         e.group = g; e.sig = sig;
         this.refreshGeometry(e);
+        if ((e.geo.w > lu.w + 0.05 || e.geo.d > lu.d + 0.05) && !this.issues.some((i) => i.unit === unit.id && i.type === 'slot')) {
+          this.issues.push({ unit: unit.id, kind: unit.kind, type: 'slot',
+            message: `footprint ${e.geo.w.toFixed(2)} x ${e.geo.d.toFixed(2)} m outgrows its plot slot ${lu.w.toFixed(2)} x ${lu.d.toFixed(2)} m in scenario ${scenario}` });
+        }
         e.applied = null;
         changed.push(unit.id);
         if (this.cutawayId === unit.id) g.userData.setCutaway?.(true);

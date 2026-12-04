@@ -14,6 +14,8 @@
 //            learn:exercise {id?}        open the Exercises workspace (at an exercise)
 //            learn:tour {id, stop?}      start a tour (stop is a 0-based index)
 //            state:scenario | state:overlay | state:selection | scene:highlight
+//            state:workspace | state:cutaway | state:reducedMotion
+//            ui:layout {left, right, top}   places the floating tour bar
 //   emits    learn:tour-stop {id, index, count, title, scenario}
 //            learn:tour-end {id}
 //            learn:progress {kind, id}
@@ -24,7 +26,7 @@ import { EXERCISES } from '../../content/exercises.js';
 import { KIND_INFO, UNIT_INFO } from '../../content/units.js';
 import { renderLive, createGlossaryMatcher, buildWhereIndex } from './text.js';
 import { createProgressStore, createTourSession, parseLearnHash } from './model.js';
-import { h, button } from './dom.js';
+import { h, button, symbolNodes } from './dom.js';
 
 export const WORKSPACES = { tours: 'tours', exercises: 'exercises', glossary: 'glossary' };
 
@@ -59,6 +61,7 @@ function createRuntime(ctx) {
   const matcher = createGlossaryMatcher(GLOSSARY);
   const progress = createProgressStore(safeStorage());
   let where = null;
+  let shortNames = null;   // scenario id → short label, built on first use
 
   const rt = {
     ctx,
@@ -88,8 +91,24 @@ function createRuntime(ctx) {
     },
 
     scenarioLabel(id) { return raw.scenarios?.[id]?.label || String(id); },
-    /** Short name of a scenario for a chip: the part of its label before " · ". */
-    scenarioShort(id) { return rt.scenarioLabel(id).split(/\s+[·:|]\s+/)[0]; },
+    /**
+     * Short name of a scenario for a chip: the part of its label before " · ",
+     * or, when two scenarios share that part, the label without its trailing
+     * parenthesis.
+     */
+    scenarioShort(id) {
+      if (!shortNames) {
+        shortNames = new Map();
+        const head = (sid) => rt.scenarioLabel(sid).split(/\s+[·:|]\s+/)[0];
+        const ids = Object.keys(raw.scenarios || {});
+        const seen = new Map();
+        for (const sid of ids) seen.set(head(sid), (seen.get(head(sid)) || 0) + 1);
+        for (const sid of ids) {
+          shortNames.set(sid, seen.get(head(sid)) > 1 ? rt.scenarioLabel(sid).replace(/\s*\([^)]*\)\s*$/, '') : head(sid));
+        }
+      }
+      return shortNames.get(id) ?? rt.scenarioLabel(id);
+    },
     unit(id) { return rt.ctx.data.unit(id); },
     unitTitle(id) {
       const u = rt.ctx.data.unit(id);
@@ -122,10 +141,10 @@ function createRuntime(ctx) {
     rich(text, { seen = new Set(), skip = null, link = true } = {}) {
       const frag = document.createDocumentFragment();
       const clean = String(text ?? '').replace(/(\d) (?=[^\s\d(])/g, '$1 ');
-      if (!link) { frag.append(clean); return frag; }
+      if (!link) { frag.append(...symbolNodes(clean)); return frag; }
       for (const seg of matcher.segment(clean, seen, skip)) {
-        if (!seg.term) { frag.append(seg.text); continue; }
-        frag.append(h('a', { class: 'lrn-term', href: `#glossary-${seg.term}`, dataset: { term: seg.term }, text: seg.text }));
+        if (!seg.term) { frag.append(...symbolNodes(seg.text)); continue; }
+        frag.append(h('a', { class: 'lrn-term', href: `#glossary-${seg.term}`, dataset: { term: seg.term } }, symbolNodes(seg.text)));
       }
       return frag;
     },
@@ -256,7 +275,7 @@ function initPopover(rt) {
     anchor = a;
     pinned = pin;
     pop.replaceChildren(
-      h('div', { class: 'lrn-pop__term', text: entry.term }),
+      h('div', { class: 'lrn-pop__term' }, symbolNodes(entry.term)),
       h('div', { class: 'lrn-pop__def', text: entry.definition }),
       pin
         ? button({ label: 'Open in glossary', icon: 'book', small: true, class: 'lrn-pop__open' }, () => { const id = entry.id; hide(); rt.openGlossary(id); })

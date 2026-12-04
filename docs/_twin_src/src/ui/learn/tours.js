@@ -79,38 +79,42 @@ export function initTours(rt) {
     document.body.append(live);
   }
   /** Insets of the shell's panels over the 3D view (`ui:layout`), in px. */
-  let insets = { left: 0, right: 0, bottom: 0 };
+  let insets = { left: 0, right: 0, top: 0 };
   let gotLayout = false;
   function placeBar() {
-    // Centre the bar on the free part of the 3D viewport: the shell's panels
-    // overlay the viewport and report how much they cover with `ui:layout`.
+    // The bar sits at the top of the free part of the 3D viewport, centred:
+    // below the shell's top bar, clear of the legend and the toasts at the
+    // bottom. The shell's panels overlay the viewport and report how much
+    // they cover with `ui:layout`. Without a viewport it stays at the bottom
+    // of the window (style sheet default).
     if (bar.classList.contains('lrn-tourbar--slotted') || bar.hidden) return;
     const vp = rt.ctx.ui?.viewport;
     const vw = document.documentElement.clientWidth;
-    const vh = document.documentElement.clientHeight;
-    let left = 0; let right = vw; let bottom = 0;
+    let left = 0; let right = vw; let top = null;
     if (vp && typeof vp.getBoundingClientRect === 'function') {
       const r = vp.getBoundingClientRect();
-      if (r.width > 200) { left = Math.max(0, r.left); right = Math.min(vw, r.right); bottom = Math.max(0, vh - r.bottom); }
-    }
-    if (!gotLayout && vp && vp.nodeType === 1) {
-      // the shell also publishes the insets as custom properties of the viewport's parent
-      const cs = getComputedStyle(vp);
-      const px = (name) => { const v = parseFloat(cs.getPropertyValue(name)); return Number.isFinite(v) && v > 0 ? v : 0; };
-      insets = { left: px('--inset-left'), right: px('--inset-right'), bottom: px('--inset-bottom') };
+      if (r.width > 200 && r.height > 80) { left = Math.max(0, r.left); right = Math.min(vw, r.right); top = Math.max(0, r.top); }
+      if (!gotLayout && vp.nodeType === 1) {
+        // the shell also publishes the insets as custom properties around the viewport
+        const cs = getComputedStyle(vp);
+        const px = (name) => { const v = parseFloat(cs.getPropertyValue(name)); return Number.isFinite(v) && v > 0 ? v : 0; };
+        insets = { left: px('--inset-left'), right: px('--inset-right'), top: px('--inset-top') };
+      }
     }
     const freeLeft = left + insets.left; const freeRight = right - insets.right;
     if (freeRight - freeLeft >= 260) { left = freeLeft; right = freeRight; }
-    bottom += Math.min(insets.bottom, Math.max(0, vh - 120));
-    bar.style.maxWidth = `${Math.round(Math.min(460, right - left - 16))}px`;
-    bar.style.bottom = `calc(${Math.round(bottom) + 14}px + env(safe-area-inset-bottom, 0px))`;
+    bar.style.maxWidth = `${Math.round(Math.max(220, Math.min(460, right - left - 16)))}px`;
+    if (top == null) { bar.style.top = ''; bar.style.bottom = ''; } else {
+      bar.style.top = `${Math.round(top + insets.top + 10)}px`;
+      bar.style.bottom = 'auto';
+    }
     const half = bar.offsetWidth / 2;
     const centre = Math.min(Math.max((left + right) / 2, half + 8), vw - half - 8);
     bar.style.left = `${Math.round(centre)}px`;
   }
   rt.bus.on('ui:layout', (ev) => {
     const px = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
-    insets = { left: px(ev?.left), right: px(ev?.right), bottom: px(ev?.bottom) };
+    insets = { left: px(ev?.left), right: px(ev?.right), top: px(ev?.top) };
     gotLayout = true;
     placeBar();
   });

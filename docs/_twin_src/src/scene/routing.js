@@ -200,9 +200,11 @@ function slotOrder(ch, affinity) {
  * @param {object} args.layout       result of computeLayout
  * @param {Map} args.geo             unit id -> {x, z, w, d, h, ports: {ins: [{p, d}], outs: [...]}} (world, this scenario)
  * @param {Set<string>} [args.gas]   streams that are a gas wherever they flow (vents, air intakes)
+ * @param {Map} [args.channelUse] filled with channel id -> [[lo, hi], ...]: the stretches of each pipe way
+ *                               that carry pipe in this scenario (the scene only builds steel there)
  * @returns {Map<string, {id, points, mode, terminal}>}
  */
-export function routePipes({ units, streams, layout, geo, gas = new Set() }) {
+export function routePipes({ units, streams, layout, geo, gas = new Set(), channelUse = null }) {
   const unitById = new Map(units.map((u) => [u.id, u]));
   const chById = new Map(layout.channels.map((c) => [c.id, c]));
   const blockById = new Map(layout.blocks.map((b) => [b.id, b]));
@@ -220,6 +222,11 @@ export function routePipes({ units, streams, layout, geo, gas = new Set() }) {
   const routes = new Map();
   const legsByChannel = new Map();
   const pending = [];
+  const use = (id, a, b) => {
+    if (!channelUse) return;
+    if (!channelUse.has(id)) channelUse.set(id, []);
+    channelUse.get(id).push([Math.min(a, b), Math.max(a, b)]);
+  };
 
   for (const s of streams) {
     const src = s.source && unitById.get(s.source), dst = s.sink && unitById.get(s.sink);
@@ -323,6 +330,7 @@ export function routePipes({ units, streams, layout, geo, gas = new Set() }) {
       const zEdge = ch.c - lu.front * (ch.half + 0.55);
       const T = [e.cx, Y_NS, zEdge];
       pts = [...e.pts, e.S, T];
+      use(ch.id, e.cx, e.cx);
       terminal = { type: 'flag', at: T, dir: [0, 0, lu.front * flow] };
     }
     terminal.end = end;
@@ -334,7 +342,7 @@ export function routePipes({ units, streams, layout, geo, gas = new Set() }) {
   for (const [chId, legs] of legsByChannel) {
     const ch = chById.get(chId);
     const n = Math.max(1, Math.floor((2 * ch.half) / LANE_PITCH) + 1);
-    for (const leg of legs) { leg.lo = Math.min(leg.from, leg.to) - 0.7; leg.hi = Math.max(leg.from, leg.to) + 0.7; }
+    for (const leg of legs) { leg.lo = Math.min(leg.from, leg.to) - 0.7; leg.hi = Math.max(leg.from, leg.to) + 0.7; use(chId, leg.from, leg.to); }
     // long runs first: they take the preferred slots and stay straight
     legs.sort((a, b) => (b.hi - b.lo) - (a.hi - a.lo) || a.lo - b.lo);
     const used = [];                                  // lane -> [intervals]
