@@ -574,10 +574,22 @@ export async function createScene(container, ctx) {
   const lastInfo = { drawCalls: 0, triangles: 0 };
   const flowRunning = () => !!state.flowAnimation && !state.reducedMotion && !document.hidden && (pipes.hasFlow || plant.animated.length > 0);
 
+  let envTimer = 0, shadowHold = false;
   function render(now) {
+    if (env.envMapDue) {
+      // The first frame waits for its reflections. Later (a theme the scene has not shown yet) the frame with
+      // the new colours comes first and the map follows in a task of its own: two short waits instead of a long one.
+      if (!lastRender && !lastInfo.drawCalls) env.buildEnvMap();
+      else if (!envTimer) envTimer = setTimeout(() => { envTimer = 0; if (disposed || !env.envMapDue) return; env.buildEnvMap(); invalidate(); }, 0);
+    }
     env.update(rig.camera, rig.controls.target);
     pipes.update(time, rig.camera, height, !!state.flowAnimation);
-    if (env.shadowDirty) { renderer.shadowMap.needsUpdate = true; env.shadowDirty = false; }
+    // New shadows are drawn with the frame that needs them, except after a theme change: there the frame
+    // with the new colours (and its new shader programs) comes first and the shadows one frame later.
+    let more = false;
+    if (env.shadowDirty) {
+      if (shadowHold) { shadowHold = false; more = true; } else { renderer.shadowMap.needsUpdate = true; env.shadowDirty = false; }
+    }
     renderer.info.reset();
     const r0 = performance.now();
     renderer.render(scene, rig.camera);
@@ -592,7 +604,7 @@ export async function createScene(container, ctx) {
     }
     if (lastRender) { const f = 1000 / Math.max(1, now - lastRender); fps += (f - fps) * (fps ? 0.1 : 1); }
     lastRender = now;
-    dirty = false;
+    dirty = more;
   }
 
   // What a frame costs the page: the time from a frame that drew to the next
@@ -736,6 +748,7 @@ export async function createScene(container, ctx) {
     outliner.setTheme(palette);
     labels.setTheme(name);
     restyle();
+    shadowHold = true;
     invalidateAll();
     // the pipe colours of pipeLegend() are those of the new theme from here on
     bus.emit('scene:theme-applied', { theme: name });
@@ -799,6 +812,7 @@ export async function createScene(container, ctx) {
     contextLost = false;
     message.style.display = 'none';
     env.shadowDirty = true;
+    env.envMaps.clear();
     env.buildEnvMap();
     invalidateAll();
   };
@@ -1027,6 +1041,7 @@ export async function createScene(container, ctx) {
     disposed = true;
     cancelAnimationFrame(raf);
     clearTimeout(napTimer);
+    clearTimeout(envTimer);
     clearTimeout(refitTimer);
     clearTimeout(keepClearTimer);
     for (const fn of off) fn();

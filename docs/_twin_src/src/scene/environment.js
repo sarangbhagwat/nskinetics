@@ -141,7 +141,8 @@ export class Environment {
     scene.add(this.hemi, this.sun, this.sun.target);
     scene.fog = new THREE.Fog(0xffffff, 100, 1000);
     this.pmrem = null;
-    this.envTarget = null;
+    this.envMaps = new Map();          // palette -> render target of its environment map
+    this.envMapDue = false;            // the present palette has no environment map yet (see useEnvMap)
   }
 
   track(...objs) { for (const o of objs) this.disposables.push(o); return objs[0]; }
@@ -405,7 +406,7 @@ export class Environment {
       this.placeSun();
       if (this.truckList) this.setTrucks(this.truckList);
     }
-    this.buildEnvMap();
+    this.useEnvMap();
     this.shadowDirty = true;
   }
 
@@ -434,7 +435,21 @@ export class Environment {
   }
 
   /** Image-based light from the sky gradient itself, so metals have something to reflect. */
+  /**
+   * Reflections of the sky of the present theme. A map made earlier is used
+   * at once; a new one is expensive to make (it is filtered on the GPU), so
+   * the scene makes it with buildEnvMap() in a task of its own, after the
+   * frame that shows the new colours: `envMapDue` says that it is wanted.
+   */
+  useEnvMap() {
+    const made = this.envMaps.get(this.palette);
+    this.scene.environmentIntensity = this.palette.envIntensity;
+    if (made) { this.scene.environment = made.texture; this.envMapDue = false; } else this.envMapDue = true;
+  }
+
+  /** Make (again) the environment map of the present palette and use it. */
   buildEnvMap() {
+    this.envMapDue = false;
     try {
       this.pmrem ??= new THREE.PMREMGenerator(this.renderer);
       const s = new THREE.Scene();
@@ -442,10 +457,12 @@ export class Environment {
       dome.material.depthTest = false;
       dome.scale.setScalar(50);
       s.add(dome);
-      const old = this.envTarget;
-      this.envTarget = this.pmrem.fromScene(s, 0.03, 1, 200);
+      const old = this.envMaps.get(this.palette);
+      // a smooth sky needs no more than a 64 px cube; a quarter of the default side is a sixteenth of the work
+      const target = this.pmrem.fromScene(s, 0.03, 1, 200, { size: 64 });
+      this.envMaps.set(this.palette, target);
       dome.material.dispose();
-      this.scene.environment = this.envTarget.texture;
+      this.scene.environment = target.texture;
       this.scene.environmentIntensity = this.palette.envIntensity;
       old?.dispose();
     } catch (err) {
@@ -475,7 +492,8 @@ export class Environment {
     this.steel?.dispose();
     this.sky.geometry.dispose(); this.sky.material.dispose();
     this.sun.shadow.map?.dispose();
-    this.envTarget?.dispose();
+    for (const target of this.envMaps.values()) target.dispose();
+    this.envMaps.clear();
     this.pmrem?.dispose();
     this.scene.environment = null;
     this.scene.remove(this.group, this.sky, this.hemi, this.sun, this.sun.target);
