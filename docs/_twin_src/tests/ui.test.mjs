@@ -336,3 +336,22 @@ test('process heating: jet-cooker steam included, double-booked duty counted onc
   close(b[0].counted / MW, 3.0149, 1e-4);
   assert.deepEqual(processHeating(raw, 'A').doubleBooked, []);
 });
+
+test('Explore area meta: cost, or "idle in this scenario (not built)"', async () => {
+  const { areaMeta } = await import('../src/ui/explore.js');
+  const sc = raw.scenarios.A;
+  const meta = (id) => { const a = raw.areas.find((x) => x.id === id); return areaMeta(a, sc.tea.by_area.find((r) => r.area === id)?.installed_cost, sc); };
+  assert.equal(meta('isobutanol_purification'), '6 units · idle in this scenario (not built)');
+  assert.match(meta('fermentation'), /^5 units · 14 M\$$/);
+  assert.equal(meta('heat_exchanger_network'), '1 unit · 1.2 M$');
+});
+
+test('jargon: PI and TRY expanded where scenario names use them', async () => {
+  const { jargonLine, jargonIn } = await import('../src/ui/format.js');
+  assert.match(jargonLine('PI optimum · TRY-informed (flagship)'), /^PI = profitability index.*; TRY = titer, rate and yield$/);
+  assert.deepEqual(jargonIn('Isobutanol titer optimum'), []);
+  assert.deepEqual(jargonIn('PIPE'), []);
+  const named = ids.filter((id) => /\bPI\b/.test(raw.scenarios[id].label));
+  assert.ok(named.length >= 2);
+  for (const id of named) assert.match(jargonLine(raw.scenarios[id].label), /profitability index/);
+});

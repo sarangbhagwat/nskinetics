@@ -18,7 +18,11 @@ import {
 import {
   createProgressStore, exerciseScenarios, pickScenario, exerciseView, answerText, answerKeyRow,
   answerKeyTSV, answerKeyMarkdown, tourPlan, stopView, stopDwellMs, createTourSession, parseLearnHash,
+  stopHighlight, stopOutlets,
 } from '../src/ui/learn/model.js';
+import { closeUp, poseAt, visibleShare } from '../src/ui/learn/camera.js';
+import { CUTAWAY_KINDS, kindHasInternals } from '../src/ui/learn/kinds.js';
+import { KINDS, buildEquipment } from '../src/equipment/index.js';
 import { searchGlossary, letterOf } from '../src/ui/learn/glossary.js';
 import { GLOSSARY } from '../src/content/glossary.js';
 import { TOURS } from '../src/content/tours.js';
@@ -422,11 +426,61 @@ const TOUR = {
 };
 const lastOf = (log, type) => [...log].reverse().find((e) => e[0] === type)?.[1];
 
-test('tourPlan: scenario and overlay are sticky; unknown scenarios become null', () => {
+test('tourPlan: the scenario follows the content rule; unknown scenarios become null', () => {
   assert.deepEqual(tourPlan(TOUR, ['A', 'B', 'C']).map((p) => p.scenario), ['A', 'A', 'B', 'B', 'C']);
-  assert.deepEqual(tourPlan(TOUR, ['A', 'B', 'C']).map((p) => p.overlay), ['temperature', 'temperature', 'none', 'none', 'none']);
   assert.deepEqual(tourPlan(TOUR, ['A', 'C']).map((p) => p.scenario), ['A', 'A', null, null, 'C']);
   assert.deepEqual(tourPlan(TOUR).map((p) => p.scenario), ['A', 'A', 'B', 'B', 'C']);
+});
+
+test('tourPlan: overlay, cutaway, comparison and highlight belong to one stop and are not inherited', () => {
+  // a stop without an overlay shows none, whatever the stop before it showed
+  assert.deepEqual(tourPlan(TOUR, ['A', 'B', 'C']).map((p) => p.overlay), ['temperature', 'none', 'none', 'none', 'none']);
+  const tour = {
+    id: 'k', scenario: 'A',
+    stops: [
+      { title: 'a', overlay: 'heat_duty', cutaway: true, compare: 'B', highlight: { units: ['U'], streams: ['s'] }, text: '' },
+      { title: 'b', text: '' },
+      { title: 'c', overlay: 'keep', text: '' },                   // nothing to keep: the stop before had none
+      { title: 'd', overlay: 'power', text: '' },
+      { title: 'e', keep: ['overlay'], text: '' },                 // explicitly keeps "power"
+      { title: 'f', overlay: 'keep', text: '' },                   // and again
+      { title: 'g', compare: 'A', text: '' },                      // comparing a scenario with itself is no comparison
+      { title: 'h', compare: 'missing', text: '' },
+    ],
+  };
+  const plan = tourPlan(tour, ['A', 'B']);
+  assert.deepEqual(plan.map((p) => p.overlay), ['heat_duty', 'none', 'none', 'power', 'power', 'power', 'none', 'none']);
+  assert.deepEqual(plan.map((p) => p.cutaway), [true, false, false, false, false, false, false, false]);
+  assert.deepEqual(plan.map((p) => p.compare), ['B', null, null, null, null, null, null, null]);
+  assert.deepEqual(plan.map((p) => p.highlight), [{ units: ['U'], streams: ['s'] }, ...Array(7).fill({ units: [], streams: [] })]);
+  // in the shipped tours no stop inherits an overlay: every plan entry is the stop's own value
+  for (const t of TOURS) {
+    tourPlan(t, SCENARIOS).forEach((step, i) => {
+      const own = t.stops[i].overlay;
+      if (own !== 'keep' && !t.stops[i].keep?.includes('overlay')) assert.equal(step.overlay, own || 'none', `${t.id} stop ${i + 1}`);
+    });
+  }
+});
+
+test('stopHighlight adds the outlet streams of the focused unit that the stop itself reads', () => {
+  const outs = (id) => ({ DEC: ['org', 'aq'], COL: ['top'] }[id] || []);
+  const stop = {
+    focus: { type: 'unit', id: 'DEC' }, highlight: { units: ['DEC'], streams: ['feed'] },
+    text: 'Organic layer {{stream.org.F_mass | 0f}} kg/h from a feed of {{stream.feed.F_mass | 0f}}; column top {{stream.top.F_mass}}.',
+    question: { prompt: 'p', answer: 'Aqueous: {{@B:stream.aq.massfrac.Water | %0}}.' },
+  };
+  assert.deepEqual(stopOutlets(stop, outs), ['org', 'aq']);
+  assert.deepEqual(stopHighlight(stop, outs), { units: ['DEC'], streams: ['feed', 'org', 'aq'] });
+  assert.deepEqual(stopHighlight(stop), { units: ['DEC'], streams: ['feed'] }, 'no stream topology: content only');
+  // a stop that lists no highlight gets none, and a stream focus has no outlets
+  assert.deepEqual(stopHighlight({ ...stop, highlight: undefined }, outs), { units: [], streams: [] });
+  assert.deepEqual(stopOutlets({ ...stop, focus: { type: 'stream', id: 'org' } }, outs), []);
+  // against the data: the decanter stop of the isobutanol tour shows both layers
+  const tour = TOURS.find((t) => t.id === 'isobutanol-recovery');
+  const unitOuts = (id) => DATA.units.find((u) => u.id === id)?.outs || [];
+  const jump = tour.stops.find((st) => /decanter jumps/i.test(st.title));
+  const hl = stopHighlight(jump, unitOuts);
+  for (const id of unitOuts(jump.focus.id)) assert.ok(hl.streams.includes(id), `outlet ${id} is highlighted`);
 });
 
 test('tour session: each stop applies scenario, overlay, selection, highlight and camera', () => {
@@ -446,15 +500,15 @@ test('tour session: each stop applies scenario, overlay, selection, highlight an
   assert.match(host.toasts[0].message, /<A>/);
   assert.deepEqual(host.progress.at(-1), ['t', 0, 5]);
 
-  // stop 1: no highlight of its own -> cleared; overlay and scenario stay; no new toast
+  // stop 1: no highlight and no overlay of its own -> both cleared; the scenario stays; no new toast
   assert.equal(s.next(), true);
   assert.deepEqual(lastOf(host.log, 'scene:highlight'), { units: [], streams: [] });
   assert.deepEqual(lastOf(host.log, 'camera:focus'), { type: 'stream', id: 'x' });
   assert.deepEqual(host.state.selection, { type: 'stream', id: 'x' });
-  assert.deepEqual([host.state.scenario, host.state.overlay], ['A', 'temperature']);
+  assert.deepEqual([host.state.scenario, host.state.overlay], ['A', 'none']);
   assert.equal(host.toasts.length, 1);
 
-  // stop 2 switches scenario (sticky) and resets the overlay
+  // stop 2 switches scenario (it stays for the stops after it)
   s.next();
   assert.deepEqual([host.state.scenario, host.state.overlay, s.scenario], ['B', 'none', 'B']);
   assert.equal(host.toasts.length, 2);
@@ -464,8 +518,10 @@ test('tour session: each stop applies scenario, overlay, selection, highlight an
   assert.deepEqual(lastOf(host.log, 'camera:focus'), { type: 'pose', pose: TOUR.stops[3].pose });
   assert.deepEqual(host.state.selection, { type: 'area', id: 'ar' });
   // going back recomputes the scenario from the start of the tour
-  assert.equal(s.goTo(1), true);
+  assert.equal(s.goTo(0), true);
   assert.deepEqual([host.state.scenario, host.state.overlay, s.scenario], ['A', 'temperature', 'A']);
+  assert.equal(s.goTo(1), true);
+  assert.deepEqual([host.state.scenario, host.state.overlay, s.scenario], ['A', 'none', 'A']);
   assert.equal(s.goTo(1), false, 'already there');
   s.goTo(99);
   assert.deepEqual([s.index, host.state.scenario], [4, 'C']);
@@ -516,16 +572,200 @@ test('tour session: a change the student makes during the tour is what exit rest
   host.user({ selection: { type: 'unit', id: 'CLICKED' } });
   assert.ok(seen.includes('user-scenario'));
   assert.equal(s.scenario, 'A', 'the stop still describes scenario A');
+  assert.equal(host.state.overlay, 'power', 'the student may look at another overlay during a stop');
   s.reapply();
-  assert.equal(host.state.scenario, 'A');
-  assert.equal(host.state.overlay, 'power', 'the overlay the student picked stays until the tour changes it');
+  assert.deepEqual([host.state.scenario, host.state.overlay], ['A', 'temperature'], 'showing the stop again puts its own state back');
+  host.user({ overlay: 'power' });
   s.next();
-  assert.equal(host.state.overlay, 'power');
-  s.next();
-  assert.equal(host.state.overlay, 'none', 'stop 2 sets its own overlay');
+  assert.equal(host.state.overlay, 'none', 'the next stop does not inherit what the student picked');
+  host.user({ overlay: 'power' });
   s.exit();
   assert.deepEqual([host.state.scenario, host.state.overlay], ['B', 'power']);
   assert.deepEqual(host.state.selection, { type: 'unit', id: 'CLICKED' });
+});
+
+test('tour session: every stop sets overlay, cutaway, comparison and highlight from itself, by any route', () => {
+  const tour = {
+    id: 'h', scenario: 'A',
+    stops: [
+      { title: 'a', focus: { type: 'unit', id: 'U0' }, overlay: 'heat_duty', cutaway: true, compare: 'B', highlight: { units: ['U0'], streams: ['s'] }, text: '' },
+      { title: 'b', focus: { type: 'unit', id: 'U1' }, text: '' },
+      { title: 'c', focus: { type: 'unit', id: 'U2' }, overlay: 'power', text: '' },
+      { title: 'd', focus: { type: 'unit', id: 'U3' }, overlay: 'keep', text: '' },
+    ],
+  };
+  const shown = (host) => ({
+    scenario: host.state.scenario, overlay: host.state.overlay, cutaway: host.state.cutaway,
+    compare: host.state.compareScenario, selection: host.state.selection, highlight: lastOf(host.log, 'scene:highlight'),
+  });
+  const visit = (route, before = {}) => {
+    const host = fakeHost({ scenario: 'C', overlay: 'pressure', cutaway: false, compareScenario: null, ...before });
+    const s = createTourSession(host);
+    host.bind(s);
+    s.start(tour, route[0]);
+    for (const i of route.slice(1)) s.goTo(i);
+    return { host, s, state: shown(host) };
+  };
+  // stop 0 turns everything on
+  assert.deepEqual(visit([0]).state, {
+    scenario: 'A', overlay: 'heat_duty', cutaway: true, compare: 'B',
+    selection: { type: 'unit', id: 'U0' }, highlight: { units: ['U0'], streams: ['s'] },
+  });
+  // stop 1 mentions none of it: all of it is off, although the stop before had it on
+  const plain = { scenario: 'A', overlay: 'none', cutaway: false, compare: null, selection: { type: 'unit', id: 'U1' }, highlight: { units: [], streams: [] } };
+  assert.deepEqual(visit([0, 1]).state, plain);
+  // the same stop reached directly, backwards, or from a plant the student had set up differently
+  assert.deepEqual(visit([1]).state, plain);
+  assert.deepEqual(visit([3, 2, 1]).state, plain);
+  assert.deepEqual(visit([1], { overlay: 'heat_duty', cutaway: true, compareScenario: 'B' }).state, plain);
+  // what the student switches on during a stop does not leak into the next one
+  const { host, s } = visit([1]);
+  host.user({ cutaway: true });
+  host.user({ compareScenario: 'B' });
+  host.user({ overlay: 'water' });
+  s.next();
+  assert.deepEqual([host.state.overlay, host.state.cutaway, host.state.compareScenario], ['power', false, null]);
+  // "keep" is the one explicit exception, and it is the same by any route
+  assert.equal(visit([2, 3]).state.overlay, 'power');
+  assert.equal(visit([3]).state.overlay, 'power');
+  assert.equal(visit([0, 3]).state.overlay, 'power');
+  // leaving puts back the plant as it was before the tour
+  const left = visit([0, 1, 2], { overlay: 'pressure', cutaway: true, compareScenario: 'B' });
+  left.s.exit();
+  assert.deepEqual([left.host.state.scenario, left.host.state.overlay, left.host.state.cutaway, left.host.state.compareScenario], ['C', 'pressure', true, 'B']);
+  // a host without cutaway or comparison state is left alone
+  const bare = fakeHost({ scenario: 'A', overlay: 'none' });
+  const sb = createTourSession(bare);
+  bare.bind(sb);
+  sb.start(tour, 0);
+  assert.ok(!('cutaway' in bare.state) && !('compareScenario' in bare.state));
+  sb.exit();
+  assert.ok(!('cutaway' in bare.state) && !('compareScenario' in bare.state));
+});
+
+test('tour session: a small focused unit gets a close-up, and its surroundings are ghosted', () => {
+  const tour = {
+    id: 'c', scenario: 'A',
+    stops: [
+      { title: 'small, own highlight', focus: { type: 'unit', id: 'DEC' }, highlight: { units: ['DEC', 'MIX'], streams: ['feed'] }, text: '{{stream.org.F_mass}}' },
+      { title: 'small, no highlight', focus: { type: 'unit', id: 'DEC' }, text: 'Layers {{stream.org.F_mass}} and {{stream.aq.F_mass}}.' },
+      { title: 'tall', focus: { type: 'unit', id: 'COL' }, text: 'x' },
+      { title: 'a stream', focus: { type: 'stream', id: 'feed' }, text: 'x' },
+      { title: 'authored pose', focus: { type: 'unit', id: 'DEC' }, pose: { position: [1, 2, 3], target: [0, 0, 0] }, text: 'x' },
+    ],
+  };
+  const host = fakeHost({ scenario: 'A', overlay: 'none', reducedMotion: false });
+  const asked = [];
+  host.outletsOf = (id) => (id === 'DEC' ? ['org', 'aq'] : []);
+  host.closeUp = (id, opts) => { asked.push([id, opts]); return id === 'DEC'; };
+  const s = createTourSession(host);
+  host.bind(s);
+  s.start(tour, 0);
+  assert.deepEqual(asked, [['DEC', { duration: undefined }]]);
+  assert.deepEqual(lastOf(host.log, 'camera:focus'), { type: 'unit', id: 'DEC' }, 'the standard request is still sent');
+  assert.deepEqual(lastOf(host.log, 'scene:highlight'), { units: ['DEC', 'MIX'], streams: ['feed', 'org'] }, 'the content highlight plus the outlet the text reads');
+  s.next();
+  assert.deepEqual(lastOf(host.log, 'scene:highlight'), { units: ['DEC'], streams: ['org', 'aq'] }, 'no highlight in the content: the unit and its outlets');
+  s.next();
+  assert.equal(asked.length, 3);
+  assert.deepEqual(lastOf(host.log, 'scene:highlight'), { units: [], streams: [] }, 'no close-up, no ghosting');
+  s.next(); s.next();
+  assert.equal(asked.length, 3, 'streams and authored poses are not second-guessed');
+  // reduced motion: the close-up jumps; a failing close-up never breaks the tour
+  host.state.reducedMotion = true;
+  s.goTo(0);
+  assert.deepEqual(asked.at(-1), ['DEC', { duration: 0 }]);
+  host.closeUp = () => { throw new Error('no scene'); };
+  assert.equal(s.goTo(1), true);
+  assert.deepEqual(lastOf(host.log, 'scene:highlight'), { units: [], streams: [] });
+});
+
+// A stand-in for the scene API: the camera is a pose, a unit is visible from a
+// compass direction when `clear(theta)` says so, and the scene's own framing
+// of the unit is `framing` (rad off the vertical) from 20 m.
+function fakeScene({ framing = 0.32, clear = () => true, start = { position: [0, 10, 30], target: [0, 0, 0] } } = {}) {
+  let pose = { position: [...start.position], target: [...start.target] };
+  const moves = [];
+  const theta = () => Math.atan2(pose.position[0] - pose.target[0], pose.position[2] - pose.target[2]);
+  return {
+    moves,
+    getPose: () => ({ position: [...pose.position], target: [...pose.target] }),
+    setPose(p, opts = {}) { pose = { position: [...p.position], target: [...p.target] }; moves.push(['setPose', opts.duration]); },
+    focus(target, opts = {}) {
+      if (target.id === 'GONE') return false;
+      const t = [100, 1, 50];
+      const th = theta();
+      pose = { position: [t[0] + 20 * Math.sin(framing) * Math.sin(th), t[1] + 20 * Math.cos(framing), t[2] + 20 * Math.sin(framing) * Math.cos(th)], target: t };
+      moves.push(['focus', opts.duration]);
+      return true;
+    },
+    unitScreenPosition: () => ({ x: 500, y: 300, visible: clear(theta()) > 0 }),
+    pick: (x) => (x < 500 + 140 * (clear(theta()) - 0.5) ? { type: 'unit', id: 'DEC' } : { type: 'stream', id: 'pipe' }),
+    theta, pose: () => pose,
+  };
+}
+const turnOf = (scene, from) => {
+  let d = scene.theta() - from;
+  while (d > Math.PI) d -= 2 * Math.PI;
+  while (d < -Math.PI) d += 2 * Math.PI;
+  return d;
+};
+
+test('closeUp flies to an oblique view of a small unit from the clearest nearby direction', () => {
+  // clear all round: keep the heading, look from about 57 degrees off the vertical, closer than the scene's framing
+  let scene = fakeScene();
+  assert.equal(closeUp(scene, 'DEC', { duration: 700 }), true);
+  const p = scene.pose();
+  const off = [p.position[0] - p.target[0], p.position[1] - p.target[1], p.position[2] - p.target[2]];
+  const r = Math.hypot(...off);
+  assert.deepEqual(p.target, [100, 1, 50], 'looks at the point the scene framed');
+  assert.ok(Math.abs(Math.acos(off[1] / r) - 1.0) < 1e-9, 'oblique');
+  assert.ok(Math.abs(r - 16) < 1e-9, '0.8 of the scene distance');
+  assert.ok(Math.abs(turnOf(scene, 0)) < 1e-9, 'no turn when the view is clear');
+  assert.deepEqual(scene.moves.at(-1), ['setPose', 700], 'the last move is the animated one');
+  assert.deepEqual(scene.moves.at(-2), ['setPose', 0], 'and it starts from where the camera was');
+  // a pipe rack hides the unit from the current heading and the two next to it: turn to the first clear side
+  scene = fakeScene({ clear: (th) => (Math.abs(th) < 1.0 ? 0 : 1) });
+  assert.equal(closeUp(scene, 'DEC'), true);
+  assert.ok(Math.abs(Math.abs(turnOf(scene, 0)) - Math.PI / 2) < 1e-9, 'a quarter turn, not more');
+  // partly hidden everywhere but one direction: that direction wins although it is the far side
+  scene = fakeScene({ clear: (th) => (Math.abs(Math.abs(th) - Math.PI) < 0.1 ? 1 : 0.45) });
+  assert.equal(closeUp(scene, 'DEC'), true);
+  assert.ok(Math.abs(Math.abs(turnOf(scene, 0)) - Math.PI) < 1e-9);
+  // hidden from every side: the scene's own framing stays, flown to as usual
+  scene = fakeScene({ clear: () => 0 });
+  assert.equal(closeUp(scene, 'DEC', { duration: 500 }), false);
+  assert.deepEqual(scene.moves.at(-1), ['focus', 500]);
+  // a tall unit is already framed from the side: nothing to improve
+  scene = fakeScene({ framing: 0.9 });
+  assert.equal(closeUp(scene, 'COL'), false);
+  assert.deepEqual(scene.moves.at(-1), ['focus', undefined]);
+  // unknown unit, missing scene, a scene without the picking API
+  assert.equal(closeUp(fakeScene(), 'GONE'), false);
+  assert.equal(closeUp(null, 'DEC'), false);
+  assert.equal(closeUp({ focus() {}, getPose() {} }, 'DEC'), false);
+  // a scene with its own close-up is simply asked
+  const calls = [];
+  assert.equal(closeUp({ closeUp: (id, o) => { calls.push([id, o]); return true; } }, 'DEC', { duration: 0 }), true);
+  assert.deepEqual(calls, [['DEC', { duration: 0 }]]);
+  // poseAt and visibleShare on their own
+  const q = poseAt([1, 2, 3], 10, Math.PI / 2, 0);
+  assert.ok(Math.abs(q.position[0] - 1) < 1e-9 && Math.abs(q.position[1] - 2) < 1e-9 && Math.abs(q.position[2] - 13) < 1e-9);
+  assert.equal(visibleShare(fakeScene({ clear: () => 1 }), 'DEC'), 1);
+  assert.equal(visibleShare(fakeScene({ clear: () => 0 }), 'DEC'), 0);
+});
+
+test('the kinds with a cutaway match what the equipment library really builds', () => {
+  // src/ui/learn/kinds.js mirrors a fact of src/equipment: this fails when a
+  // kind gains or loses its internals there and the mirror is not updated.
+  for (const kind of KINDS) {
+    const group = buildEquipment({ id: 'T1', kind, ins: ['a'], outs: ['b'] }, undefined, {});
+    assert.equal(kindHasInternals(kind), !!group.userData.hasCutaway, `kind "${kind}"`);
+  }
+  for (const kind of CUTAWAY_KINDS) assert.ok(KINDS.includes(kind), `"${kind}" is an equipment kind`);
+  assert.equal(kindHasInternals('no_such_kind'), false);
+  // every kind of the plant data is a kind of the library
+  for (const u of DATA.units) assert.equal(typeof kindHasInternals(u.kind), 'boolean');
 });
 
 test('tour session: starting a second tour restores the first before it begins; missing scenarios are skipped', () => {

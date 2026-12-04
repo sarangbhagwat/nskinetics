@@ -11,7 +11,7 @@
 // the stage table with its CSV export.
 
 import { lineChart } from '../ui/charts.js';
-import { mccabeChart, legendList } from './dl_svg.js';
+import { mccabeChart, legendList, miniHeight } from './dl_svg.js';
 import { h, button, segmented, sliderRow, note, comp, wt, MW, sig, degC, units, kmolh, term, details, DASH } from './dl_ui.js';
 import { designColumn, stageTable, totalReflux, minimumStagesSummary, COUNTING, STATUS, sig as gsig0 } from './dl_mt.js';
 
@@ -31,7 +31,9 @@ export function createMTView(host, lab) {
   const bus = ctx.bus;
   let chart = null, nChart = null, qChart = null, playTimer = 0;
   // ---------------------------------------------------------------- layout
-  const intro = h('p', { class: 'dl-lede' });
+  const intro = h('p', { class: 'dl-lede dl-present-hide' });
+  // present mode only: the key results in one line above the diagram
+  const strip = h('p', { class: 'dl-present-strip', 'aria-live': 'polite' });
   const viewSeg = segmented('Diagram view', VIEWS, S.view, (v) => { S.view = v; drawDiagram(); }, { small: true });
   const stepInfo = h('span', { class: 'dl-step__info', 'aria-live': 'polite' });
   const prevBtn = button('', { icon: 'chevronLeft', cls: 'dl-btn--icon', label: 'One step back', title: 'One step back', onclick: () => stepBy(-1) });
@@ -44,7 +46,7 @@ export function createMTView(host, lab) {
   const legendHost = h('div');
   const construction = h('div', { class: 'dl-construction' });
   const diagramCard = h('section', { class: 'dl-card dl-card--diagram dl-o1', 'aria-label': 'McCabe-Thiele diagram' },
-    h('div', { class: 'dl-toolbar' }, viewSeg), chartHost, stepBar, legendHost, construction);
+    strip, h('div', { class: 'dl-toolbar' }, viewSeg), chartHost, stepBar, legendHost, construction);
 
   const readout = h('div', { class: 'dl-readout' });
   const readoutCard = h('section', { class: 'dl-card dl-o2', 'aria-labelledby': 'dl-ro-h' }, h('h3', { id: 'dl-ro-h', class: 'dl-h3', text: 'The column in numbers' }), readout);
@@ -340,7 +342,7 @@ export function createMTView(host, lab) {
     if (isEdited() && kNow != null && c.design.N != null) ptsN.push({ x: kNow, y: c.design.N, label: 'you', color: 'var(--accent)' });
     const optsN = {
       series: [{ id: 'N', label: 'theoretical stages N', color: 'var(--text)', x: okN.map((p) => p.k), y: okN.map((p) => p.N) }],
-      xLabel: 'R / Rmin', yLabel: 'N (steps + 1)', height: 170, xDomain: [Math.min(1, tr.kPinch > 0 ? tr.kPinch : 1) , 3],
+      xLabel: 'R / Rmin', yLabel: 'N (steps + 1)', height: miniHeight(host), xDomain: [Math.min(1, tr.kPinch > 0 ? tr.kPinch : 1) , 3],
       markers, hlines: tr.Nmin && Number.isFinite(tr.Nmin) ? [{ y: tr.Nmin, color: 'var(--muted)' }] : [],
       points: ptsN, legend: false, ariaLabel: `Theoretical stages against R/Rmin for ${pc.unit.label}`,
       format: { x: (v) => v.toFixed(2), y: (v) => String(Math.round(v)) },
@@ -353,7 +355,7 @@ export function createMTView(host, lab) {
         { id: 'qr', label: 'reboiler', color: 'var(--bad)', x: okQ.map((p) => p.k), y: okQ.map((p) => p.Qr_MW) },
         { id: 'qc', label: 'condenser', color: 'var(--c-water)', dashed: true, x: okQ.map((p) => p.k), y: okQ.map((p) => Math.abs(p.Qc_MW)) },
       ],
-      xLabel: 'R / Rmin', yLabel: 'Duty', yUnits: 'MW', height: 170, xDomain: optsN.xDomain, markers, points: ptsQ, legend: true,
+      xLabel: 'R / Rmin', yLabel: 'Duty', yUnits: 'MW', height: miniHeight(host), xDomain: optsN.xDomain, markers, points: ptsQ, legend: true,
       ariaLabel: `Reboiler and condenser duty against R/Rmin for ${pc.unit.label} (estimate)`,
       format: { x: (v) => v.toFixed(2), y: (v) => sig(v, 3) },
     };
@@ -402,6 +404,12 @@ export function createMTView(host, lab) {
     drawTrade();
     drawTable();
     const d = S.cur.design;
+    const est = S.cur.est;
+    strip.replaceChildren(...[
+      ['N', d.N ?? DASH], ['feed stage', d.feed?.fromTop ?? DASH], ['R', gsig(d.R)], ['R/Rmin', d.k != null ? gsig(d.k) : DASH],
+      ['x_D', comp(d.spec.y_top)], ['x_B', comp(d.spec.x_bot)], ['reboiler', est?.Qr != null ? MW(est.Qr) : DASH],
+    ].flatMap(([k, v]) => [h('span', {}, h('small', { text: `${k} ` }), h('b', { text: String(v) }))]),
+    ...(isEdited() ? [h('span', { class: 'dl-muted', text: '(your design)' })] : []));
     designMsg.replaceChildren();
     if (isEdited()) {
       const changed = Object.keys(S.edits).map((k) => ({ k: 'R/Rmin', R: 'R', y_top: 'x_D', x_bot: 'x_B', q: 'q', zf: 'z_F' }[k])).join(', ');

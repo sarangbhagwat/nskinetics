@@ -8,7 +8,7 @@
 // Top bar: title, scenario and comparison selectors, KPI strip, view controls.
 import { h, icon, iconButton, nextId } from './dom.js';
 import { openPopover, deltaEl } from './widgets.js';
-import { num, delta } from './format.js';
+import { jargonLine, num, delta } from './format.js';
 import { KPIS, kpiValue } from './metrics.js';
 import { OVERLAYS } from '../core/overlays.js';
 
@@ -37,14 +37,15 @@ export function createTopbar(el, ctx, ui) {
   const scSelect = h('select', { id: scId, class: 'tw-select tw-select--scenario' });
   const cmpId = nextId('tw-cmp');
   const cmpSelect = h('select', { id: cmpId, class: 'tw-select tw-select--compare' });
-  const desc = h('p', { class: 'tw-scenario__desc' });
+  const desc = h('p', { class: 'tw-scenario__desc', 'aria-hidden': 'true' }); // full text: descFull, read with the select
+  const descFull = h('span', { class: 'tw-sr', id: nextId('tw-scd') });
   const browse = h('button', { type: 'button', class: 'tw-btn tw-btn--ghost tw-btn--sm', 'data-tip': 'Every scenario side by side: titers, yields, prices, costs (C)', on: { click: () => ui.openCompare() } },
     icon('compare'), h('span', { text: 'All scenarios' }));
   const scenarioBox = h('div', { class: 'tw-scenario' },
     h('div', { class: 'tw-scenario__row' },
       h('label', { class: 'tw-fieldlabel', for: scId, text: 'Scenario' }), scSelect,
       h('label', { class: 'tw-fieldlabel tw-fieldlabel--cmp', for: cmpId, text: 'vs' }), cmpSelect, browse),
-    desc);
+    desc, descFull);
   scSelect.addEventListener('change', () => setState({ scenario: scSelect.value }));
   cmpSelect.addEventListener('change', () => setState({ compareScenario: cmpSelect.value || null }));
 
@@ -55,16 +56,35 @@ export function createTopbar(el, ctx, ui) {
     cmpSelect.replaceChildren(h('option', { value: '', text: 'no comparison' }),
       ...ids.filter((id) => id !== state.scenario).map((id) => h('option', { value: id, text: data.scenario(id).label ?? id })));
     cmpSelect.value = state.compareScenario && state.compareScenario !== state.scenario ? state.compareScenario : '';
+    for (const o of [...scSelect.options, ...cmpSelect.options]) { const j = jargonLine(o.textContent); if (j) o.title = j; }
     const sc = data.scenario();
-    desc.textContent = firstSentence(sc.description);
-    desc.dataset.tip = sc.description ?? '';
-    desc.tabIndex = 0;
+    const j = jargonLine(sc.label);
+    desc.replaceChildren(j ? h('span', { class: 'tw-scenario__jargon', text: `${j}. ` }) : '', firstSentence(sc.description));
+    desc.dataset.tip = `${j ? `${j}. ` : ''}${sc.description ?? ''}`;
+    descFull.textContent = `${j ? `${j}. ` : ''}${sc.description ?? ''}`;
+    scSelect.setAttribute('aria-describedby', descFull.id);
     cmpSelect.setAttribute('aria-label', 'Compare with scenario');
     cmpSelect.dataset.tip = 'Compare with a second scenario: deltas appear in the KPI strip and the inspector';
   }
 
   // ------------------------------------------------------------------ KPIs
-  const strip = h('ul', { class: 'tw-kpis', 'aria-label': 'Key performance indicators of the active scenario' });
+  // One tab stop: the strip uses a roving tabindex (arrow keys, Home, End);
+  // the focused tile shows its definition tooltip.
+  const strip = h('ul', { class: 'tw-kpis', 'aria-label': 'Key performance indicators of the active scenario. Arrow keys move between them.' });
+  let kpiFocus = 0;
+  strip.addEventListener('keydown', (e) => {
+    const tiles = [...strip.children];
+    const i = tiles.indexOf(document.activeElement);
+    if (i < 0) return;
+    const n = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: tiles.length - 1 }[e.key];
+    if (n == null) return;
+    e.preventDefault();
+    kpiFocus = Math.max(0, Math.min(tiles.length - 1, n));
+    tiles.forEach((t, k) => { t.tabIndex = k === kpiFocus ? 0 : -1; });
+    tiles[kpiFocus].focus();
+    tiles[kpiFocus].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
+  strip.addEventListener('focusin', (e) => { const i = [...strip.children].indexOf(e.target); if (i >= 0) kpiFocus = i; });
   function renderKPIs() {
     const sc = data.scenario();
     const cmpId2 = state.compareScenario && state.compareScenario !== state.scenario ? state.compareScenario : null;
@@ -83,7 +103,7 @@ export function createTopbar(el, ctx, ui) {
       }
       let tipExtra = '';
       if (k.filters?.includes('kt/y') && Number.isFinite(raw)) tipExtra = ` ${num(raw, '0f')} kg/h at ${num(hours, '0f')} h/y.`;
-      const li = h('li', { class: `tw-kpi${v == null ? ' is-empty' : ''}`, tabindex: '0',
+      const li = h('li', { class: `tw-kpi${v == null ? ' is-empty' : ''}`, tabindex: strip.children.length === kpiFocus ? '0' : '-1', 'data-i': String(strip.children.length),
         'data-tip': `${k.def}${tipExtra}${note ? ` ${note}` : ''}`, 'data-tip-title': `${k.label} (${k.units})` },
       h('span', { class: 'tw-kpi__label', text: k.label }),
       h('span', { class: 'tw-kpi__value' }, h('span', { class: 'tw-kpi__num', text: valTxt }), v == null ? null : h('span', { class: 'tw-kpi__units', text: k.units })));

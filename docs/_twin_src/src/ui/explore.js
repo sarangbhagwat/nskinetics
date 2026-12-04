@@ -14,6 +14,19 @@ import { KIND_INFO } from '../content/units.js';
 
 const norm = (s) => String(s ?? '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '');
 
+/**
+ * "N units · X M$", or, when the area has no installed cost in this scenario
+ * because none of its units is sized (idle, bypassed or passing flow through
+ * at zero cost), "idle in this scenario (not built)".
+ */
+export function areaMeta(a, cost, sc) {
+  const n = `${a.units.length} unit${a.units.length === 1 ? '' : 's'}`;
+  if (cost > 0) return `${n} · ${num(cost / 1e6, 'sig2')} M$`;
+  const working = a.units.filter((id) => sc.units?.[id]?.active && !sc.units[id].extra?.bypassed && sc.units[id].installed_cost > 0).length;
+  if (working === 0) return `${n} · idle in this scenario (not built)`;
+  return `${n} · no equipment cost`;
+}
+
 export function mountExplore(el, ctx, ui) {
   const { bus, state, setState, data } = ctx;
   const hours = data.meta.operating_hours;
@@ -89,7 +102,7 @@ export function mountExplore(el, ctx, ui) {
         on: { click: () => ui.select({ type: 'area', id: a.id }), pointerenter: () => setState({ hover: { type: 'area', id: a.id } }), pointerleave: () => setState({ hover: null }) } },
       h('span', { class: 'tw-index__code', text: a.code }),
       h('span', { class: 'tw-index__name', text: a.name }),
-      h('span', { class: 'tw-index__meta', text: `${a.units.length} units${cost ? ` · ${num(cost / 1e6, 'sig2')} M$` : ''}` }));
+      h('span', { class: 'tw-index__meta', text: areaMeta(a, cost, sc) }));
       const row = h('div', { class: 'tw-index__arearow' }, toggle, areaBtn);
       const ul = h('ul', { class: 'tw-index__units', id: listId, hidden: !expanded });
       for (const u of units) {

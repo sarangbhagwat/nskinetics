@@ -14,7 +14,7 @@
 //            learn:exercise {id?}        open the Exercises workspace (at an exercise)
 //            learn:tour {id, stop?}      start a tour (stop is a 0-based index)
 //            state:scenario | state:overlay | state:selection | scene:highlight
-//            state:workspace | state:cutaway | state:reducedMotion
+//            state:workspace | state:cutaway | state:compareScenario | state:reducedMotion
 //            ui:layout {left, right, top}   places the floating tour bar
 //   emits    learn:tour-stop {id, index, count, title, scenario}
 //            learn:tour-end {id}
@@ -26,6 +26,7 @@ import { EXERCISES } from '../../content/exercises.js';
 import { KIND_INFO, UNIT_INFO } from '../../content/units.js';
 import { renderLive, createGlossaryMatcher, buildWhereIndex } from './text.js';
 import { createProgressStore, createTourSession, parseLearnHash } from './model.js';
+import { closeUp } from './camera.js';
 import { h, button, symbolNodes } from './dom.js';
 
 export const WORKSPACES = { tours: 'tours', exercises: 'exercises', glossary: 'glossary' };
@@ -212,8 +213,10 @@ function createRuntime(ctx) {
     scenarioIds: rt.scenarioIds,
     scenarioLabel: (id) => rt.scenarioLabel(id),
     onProgress: (id, index, count) => progress.recordStop(id, index, count),
+    outletsOf: (unitId) => rt.ctx.data.unit(unitId)?.outs || [],
+    closeUp: (unitId, opts) => closeUp(rt.ctx.scene, unitId, opts),
   });
-  for (const key of ['scenario', 'overlay', 'selection']) {
+  for (const key of ['scenario', 'overlay', 'selection', 'cutaway', 'compareScenario']) {
     bus.on(`state:${key}`, (ev) => rt.session.noteUserChange(key, ev?.value));
   }
   bus.on('scene:highlight', (payload) => rt.session.noteUserChange('highlight', payload));

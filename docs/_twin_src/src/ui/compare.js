@@ -7,9 +7,9 @@
 //
 // Scenario comparison dialog: every scenario side by side, sortable, with
 // small inline bars; pick the active and the comparison scenario from it.
-import { h, nextId, store } from './dom.js';
+import { h, icon, nextId, store } from './dom.js';
 import { sortableTable, pill } from './widgets.js';
-import { num } from './format.js';
+import { num, jargonLine, JARGON } from './format.js';
 import { compareGroups } from './metrics.js';
 import { firstSentence } from './topbar.js';
 
@@ -30,9 +30,9 @@ export function openCompareDialog(ctx, ui) {
     const isActive = sc.id === state.scenario;
     const isCmp = sc.id === state.compareScenario;
     return h('div', { class: 'tw-sccell' },
-      h('div', { class: 'tw-sccell__top' }, h('strong', { text: sc.label ?? sc.id }),
+      h('div', { class: 'tw-sccell__top' }, h('strong', { text: sc.label ?? sc.id, title: jargonLine(sc.label) || null }),
         isActive ? pill('Showing', 'accent') : null, isCmp ? pill('Compared', 'neutral') : null),
-      h('span', { class: 'tw-sccell__desc', text: firstSentence(sc.description) }),
+      h('span', { class: 'tw-sccell__desc', text: `${jargonLine(sc.label) ? `${jargonLine(sc.label)}. ` : ''}${firstSentence(sc.description)}` }),
       h('div', { class: 'tw-sccell__actions' },
         h('button', { type: 'button', class: 'tw-btn tw-btn--sm', disabled: isActive, 'aria-label': `Show scenario ${sc.label}`,
           on: { click: () => { setState({ scenario: sc.id }); render(); ui.toast(`Showing ${sc.label}.`, 'good'); } } }, isActive ? 'Showing' : 'Show'),
@@ -62,16 +62,17 @@ export function openCompareDialog(ctx, ui) {
       return [c.id, { max: Math.max(...vals.map(Math.abs), 1e-12), best }];
     }));
     const tcols = [
-      { key: 'scenario', label: 'Scenario', header: true, get: (sc) => data.scenarioIds.indexOf(sc.id), render: scenarioCell, className: 'tw-compare__sc' },
+      { key: 'scenario', label: 'Scenario', title: `In the scenario names, ${JARGON.map(([a, m]) => `${a} = ${m}`).join('; ')}.`, header: true, get: (sc) => data.scenarioIds.indexOf(sc.id), render: scenarioCell, className: 'tw-compare__sc' },
       ...cols.map((c) => ({ key: c.id, label: c.code ? `${c.code} ${c.label}` : c.label, units: c.units, num: true, get: c.get,
-        title: c.better ? `${c.better === 'up' ? 'Higher' : 'Lower'} is better` : undefined,
+        title: [/^(titer|yield|prod)_/.test(c.id) ? 'One of the TRY metrics (titer, rate = productivity, yield) of the fermentation.' : '',
+          c.better ? `${c.better === 'up' ? 'Higher' : 'Lower'} is better.` : ''].filter(Boolean).join(' ') || undefined,
         render: (sc) => {
           const v = c.get(sc);
           if (!isNum(v)) return h('span', { class: 'tw-muted', text: 'n/a' });
           const s = stats.get(c.id);
           const isBest = s.best != null && v === s.best && rows.filter((r) => isNum(c.get(r))).length > 1;
           return h('span', { class: `tw-cellbar${isBest ? ' is-best' : ''}` },
-            h('span', { class: 'tw-cellbar__num', text: num(v, c.spec) }),
+            h('span', { class: 'tw-cellbar__num' }, isBest ? icon('star', 'tw-cellbar__star') : null, num(v, c.spec)),
             h('span', { class: 'tw-cellbar__track', 'aria-hidden': 'true' }, h('span', { class: `tw-cellbar__fill${v < 0 ? ' is-neg' : ''}`, style: { width: `${(Math.abs(v) / s.max) * 100}%` } })),
             isBest ? h('span', { class: 'tw-sr', text: ' (best)' }) : null);
         } })),
@@ -79,7 +80,7 @@ export function openCompareDialog(ctx, ui) {
     const t = sortableTable(tcols, { rows, sortKey: 'scenario', sortDir: 1, caption: `Scenario comparison: ${g.label}`,
       rowKey: (sc) => sc.id, selectedKey: state.scenario });
     panel.replaceChildren(t.el);
-    legend.textContent = `${rows.length} scenarios. Bars are scaled to the largest value in each column; the best value of a column with a preferred direction is marked in green. Click a heading to sort.`;
+    legend.textContent = `${rows.length} scenarios. Bars are scaled to the largest value in each column; the best value of a column with a preferred direction is marked with a star, in bold green. Click a heading to sort.`;
   }
 
   render();

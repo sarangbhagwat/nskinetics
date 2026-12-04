@@ -15,11 +15,13 @@ const TRANSFORM_NOTE = { log: 'log scale', 'signed-sqrt': 'signed √ scale', li
 
 export function createLegend(host, ctx, ui) {
   const { bus, state, data } = ctx;
-  // Until the user folds or unfolds it, the legend starts folded whenever the
-  // free 3D area is narrow (phones, or both panels open on a small screen).
+  // Until the user folds or unfolds it, the legend starts as a small chip on
+  // narrow windows (phones, embeds under ~900 px) and whenever the free 3D
+  // area is narrow; otherwise as a compact card.
   const pref = store.get('tw.legend.collapsed', null);
   let userSet = pref != null;
-  let collapsed = userSet ? pref : window.innerWidth < 600;
+  let collapsed = userSet ? pref : window.innerWidth < 900;
+  let details = false; // pipe legend: show the one-line descriptions
   const box = h('section', { class: 'tw-legend', 'aria-label': 'Overlay legend' });
   host.appendChild(box);
 
@@ -29,17 +31,24 @@ export function createLegend(host, ctx, ui) {
     try { return s.pipeLegend(); } catch (e) { console.error('[ui] scene.pipeLegend failed', e); return null; }
   }
 
+  /** Line swatch; non-colour cue from the entry: dashed | dotted | double | thick (pattern), or dashed: true. */
+  function lineSwatch(p) {
+    const pattern = p.pattern ?? (p.dashed ? 'dashed' : 'solid');
+    return h('span', { class: `tw-legend__swatch tw-legend__swatch--line is-${pattern}`, style: { '--sw': p.color }, 'aria-hidden': 'true' });
+  }
+
   function render() {
     const scale = overlayScale(state.overlay, state.scenario);
     box.replaceChildren();
-    const toggle = h('button', { type: 'button', class: 'tw-iconbtn tw-iconbtn--sm tw-legend__toggle', 'aria-expanded': String(!collapsed),
-      'aria-label': collapsed ? 'Show legend' : 'Hide legend', 'data-tip': collapsed ? 'Show legend' : 'Hide legend' }, icon(collapsed ? 'chevronUp' : 'chevronDown'));
-    toggle.addEventListener('click', () => { collapsed = !collapsed; userSet = true; store.set('tw.legend.collapsed', collapsed); render(); });
     const title = scale ? `${scale.label}${scale.units ? ` (${scale.units})` : ''}` : 'Pipes and equipment';
-    box.appendChild(h('header', { class: 'tw-legend__head' },
-      h('h2', { class: 'tw-legend__title' }, icon('layers'), h('span', { text: title })),
-      scale && scale.transform && scale.transform !== 'linear' ? h('span', { class: 'tw-legend__badge', text: TRANSFORM_NOTE[scale.transform] }) : null,
-      toggle));
+    const head = h('button', { type: 'button', class: 'tw-legend__head', 'aria-expanded': String(!collapsed),
+      'data-tip': collapsed ? 'Show the legend' : 'Fold the legend' },
+    icon('layers'),
+    h('span', { class: 'tw-legend__title' }, h('span', { class: 'tw-sr', text: 'Legend: ' }), title),
+    scale && scale.transform && scale.transform !== 'linear' ? h('span', { class: 'tw-legend__badge', text: TRANSFORM_NOTE[scale.transform] }) : null,
+    icon(collapsed ? 'chevronUp' : 'chevronDown', 'tw-legend__chev'));
+    head.addEventListener('click', () => { collapsed = !collapsed; userSet = true; store.set('tw.legend.collapsed', collapsed); render(); box.querySelector('.tw-legend__head')?.focus(); });
+    box.appendChild(head);
     box.classList.toggle('is-collapsed', collapsed);
     if (collapsed) return;
 
@@ -47,10 +56,15 @@ export function createLegend(host, ctx, ui) {
       const pl = pipeLegend();
       if (pl instanceof Node) box.appendChild(pl);
       else if (Array.isArray(pl) && pl.length) {
-        box.appendChild(h('ul', { class: 'tw-legend__cats tw-legend__cats--pipes' }, ...pl.map((p) => h('li', {},
-          h('span', { class: `tw-legend__swatch tw-legend__swatch--line${p.dashed ? ' is-dashed' : ''}`, style: { '--sw': p.color } }),
+        const hasDesc = pl.some((p) => p.description);
+        box.appendChild(h('ul', { class: `tw-legend__cats tw-legend__cats--pipes${details ? ' has-details' : ''}` }, ...pl.map((p) => h('li', { title: p.description ?? '' },
+          lineSwatch(p),
           h('span', { class: 'tw-legend__item' }, h('span', { class: 'tw-legend__lbl', text: p.label }),
-            p.description ? h('span', { class: 'tw-legend__sub', text: p.description }) : null)))));
+            details && p.description ? h('span', { class: 'tw-legend__sub', text: p.description }) : null)))));
+        if (hasDesc) {
+          box.appendChild(h('button', { type: 'button', class: 'tw-link tw-legend__more', 'aria-pressed': String(details),
+            on: { click: () => { details = !details; render(); box.querySelector('.tw-legend__more')?.focus(); } } }, details ? 'Hide descriptions' : 'What do these mean?'));
+        }
       } else {
         box.appendChild(h('p', { class: 'tw-legend__desc', text: 'Equipment in its own colours. Pick a quantity under "Colour by" to colour pipes and equipment with simulation results.' }));
       }
@@ -87,7 +101,7 @@ export function createLegend(host, ctx, ui) {
   for (const k of ['overlay', 'scenario', 'theme']) bus.on(`state:${k}`, render);
   bus.on('ui:layout', ({ left = 0, right = 0 } = {}) => {
     if (userSet) return;
-    const want = window.innerWidth - left - right < 560;
+    const want = window.innerWidth < 900 || window.innerWidth - left - right < 560;
     if (want !== collapsed) { collapsed = want; render(); }
   });
   render();

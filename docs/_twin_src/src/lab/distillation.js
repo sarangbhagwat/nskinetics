@@ -77,13 +77,19 @@ export function createDistillationLab(el, ctx) {
   const colSelect = h('select', { class: 'dl-select', id: 'dl-colsel', 'aria-describedby': 'dl-colnote' });
   const cutBox = h('input', { type: 'checkbox', id: 'dl-cut', checked: true });
   const show3d = button('Show in 3D', { icon: 'focus', cls: 'dl-btn--small', title: 'Select this column in the plant, fly the camera to it and cut it open', onclick: () => select3D(S.colId, { cutaway: cutBox.checked }) });
+  // Present: a projector mode shared with the fermentation lab (same label, same localStorage key)
+  const PRESENT_KEY = 'tw.lab.present';
+  let present = false;
+  try { const v = localStorage.getItem(PRESENT_KEY); present = v === '1' || v === 'true'; } catch { /* storage unavailable */ }
+  const presentBtn = button('Present', { cls: 'dl-btn--small dl-present-btn', pressed: present,
+    title: 'Present: hide the controls and tables and enlarge the diagram and its text for a projector', onclick: () => setPresent(!present) });
   const colNote = h('div', { id: 'dl-colnote', class: 'dl-colnote' });
   const scenLine = h('p', { class: 'dl-scen' });
   const switchNote = h('div');
   const head = h('div', { class: 'dl-head' },
     h('div', { class: 'dl-head__row' },
       h('label', { for: 'dl-colsel', class: 'dl-head__label', text: 'Column' }), colSelect,
-      h('span', { class: 'dl-head__3d' }, show3d, h('label', { class: 'dl-check', for: 'dl-cut' }, cutBox, h('span', { text: 'cut open' })))),
+      h('span', { class: 'dl-head__3d' }, show3d, h('label', { class: 'dl-check', for: 'dl-cut' }, cutBox, h('span', { text: 'cut open' })), presentBtn)),
     scenLine, colNote, switchNote);
   colSelect.addEventListener('change', () => setColumn(colSelect.value, { fromUser: true }));
 
@@ -107,8 +113,17 @@ export function createDistillationLab(el, ctx) {
     tabBar.appendChild(t);
     panels[id] = h('div', { class: 'dl-panel', role: 'tabpanel', id: `dl-panel-${id}`, 'aria-labelledby': t.id, hidden: true });
   }
-  const root = h('div', { class: 'dl-root' }, head, tabBar, ...Object.values(panels));
+  const root = h('div', { class: `dl-root${present ? ' dl-root--present' : ''}` }, head, tabBar, ...Object.values(panels));
   el.appendChild(root);
+  function setPresent(on) {
+    present = !!on;
+    try { localStorage.setItem(PRESENT_KEY, present ? '1' : '0'); } catch { /* storage unavailable */ }
+    presentBtn.setAttribute('aria-pressed', String(present));
+    root.classList.toggle('dl-root--present', present);
+    // chart sizes depend on the mode: redraw the visible view (others redraw when opened)
+    fresh.clear();
+    if (shown) renderView(S.tab);
+  }
 
   // ------------------------------------------------------------ lab api
   const lab = {
@@ -186,7 +201,7 @@ export function createDistillationLab(el, ctx) {
     if (S.switchedFrom && S.switchedFrom.to === S.sid) {
       const from = S.switchedFrom.from;
       switchNote.appendChild(note('info', `The lab switched the whole plant from scenario “${raw.scenarios[from]?.label ?? from}” to “${raw.scenarios[S.sid]?.label ?? S.sid}” ${S.switchedFrom.why}. Every view of the twin now shows this scenario. `,
-        button(`Switch back to ${raw.scenarios[from]?.label ?? from}`, { cls: 'dl-btn--link', onclick: () => { const f = from; S.switchedFrom = null; ctx.setState({ scenario: f }); toast(`Scenario switched back to ${raw.scenarios[f]?.label ?? f}.`); } })));
+        button(`Switch back to ${raw.scenarios[from]?.label ?? from}`, { cls: 'dl-btn--primary dl-btn--small', onclick: () => { const f = from; S.switchedFrom = null; ctx.setState({ scenario: f }); toast(`Scenario switched back to ${raw.scenarios[f]?.label ?? f}.`); } })));
     }
     show3d.disabled = !c?.active;
   }

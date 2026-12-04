@@ -260,7 +260,20 @@ details[open] > summary .lrn-sec__chev { transform: rotate(90deg); }
 .lrn-tourcard .lrn-tags { margin-top: 8px; }
 .lrn-tourcard.is-done .lrn-progress__text { color: var(--good); font-weight: 600; }
 
-.lrn-tour-player { display: block; }
+.lrn-tour-player { display: flex; flex-direction: column; flex: 1 0 auto; }
+/* The tour player fills the visible height of its panel (--lrn-port, measured
+   by tours.js) and its navigation is pinned to the bottom edge: Back, the
+   position and Next never need scrolling to. */
+.lrn-tours.is-playing { display: flex; flex-direction: column; min-height: var(--lrn-port, 0px); padding-bottom: 0; box-sizing: border-box; }
+.lrn-player__main { flex: 1 0 auto; padding-bottom: 14px; }
+.lrn-tourfoot {
+  position: sticky; bottom: 0; z-index: 3; margin: 0 -14px; padding: 8px 14px calc(8px + env(safe-area-inset-bottom, 0px));
+  background: var(--surface); border-top: 1px solid var(--border);
+  box-shadow: 0 -6px 12px -10px color-mix(in srgb, var(--text) 45%, transparent);
+}
+.lrn-tourfoot .lrn-nav { margin-top: 0; }
+.lrn-tourfoot__keys { margin: 6px 0 0 !important; color: var(--muted); font-size: 0.75rem; text-align: center; }
+@media (hover: none) and (pointer: coarse) { .lrn-tourfoot__keys { display: none; } }
 .lrn-auto__wrap { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .lrn-auto__note { color: var(--muted); font-size: 0.75rem; text-align: right; }
 .lrn-auto__bar { display: block; height: 2px; margin: 6px 0 0; background: transparent; border-radius: 1px; overflow: hidden; }
@@ -277,7 +290,7 @@ details[open] > summary .lrn-sec__chev { transform: rotate(90deg); }
 .lrn-step.is-current::before { background: var(--accent); box-shadow: none; height: 8px; margin-top: -1px; }
 .lrn-step:hover::before { background: color-mix(in srgb, var(--accent) 70%, var(--surface)); }
 .lrn-stop { margin-top: 8px; }
-.lrn-stop__count { color: var(--muted); font-size: 0.75rem; font-weight: 600; }
+.lrn-stop__count { color: var(--muted); font-size: 0.8125rem; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .lrn-stop__title { font-size: 1.125rem; margin: 1px 0 6px; }
 .lrn-stop__chips { margin-bottom: 8px; }
 .lrn-stop__body { font-size: 0.9375rem; line-height: 1.6; }

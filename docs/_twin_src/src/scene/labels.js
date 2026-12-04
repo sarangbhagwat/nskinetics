@@ -39,8 +39,22 @@ const CSS = `
 .tws-tip b{font:600 12px/1.25 var(--font-mono,ui-monospace,Menlo,Consolas,monospace);margin-right:6px}
 .tws-msg{position:absolute;inset:0;z-index:5;display:none;place-items:center;text-align:center;padding:24px;background:rgba(14,20,26,.82);color:#e6edf3;
   font:15px/1.5 var(--font-ui,system-ui,sans-serif)}
+.tws-block{background:var(--tws-area);color:var(--tws-area-fg);border:0;font-weight:600;font-size:11.5px;padding:2px 8px;border-radius:10px;letter-spacing:.02em;box-shadow:none}
+.tws-block b{font:700 12px/1.25 var(--font-ui,system-ui,sans-serif)}
+.tws-area.tws-far,.tws-block.tws-far{font-size:10.5px;padding:1px 6px}
+.tws-area.tws-far b,.tws-block.tws-far b{font-size:10.5px;margin-right:4px}
+.tws-play{background:var(--tws-bg);border:1px solid var(--tws-accent);box-shadow:0 2px 8px rgba(0,0,0,.28);font-size:12px;padding:4px 9px 6px;border-radius:6px;z-index:2;text-align:center}
+.tws-play b{font:600 12px/1.3 var(--font-ui,system-ui,sans-serif);letter-spacing:0}
+.tws-play u{display:block;height:3px;margin-top:4px;border-radius:2px;background:var(--tws-border);text-decoration:none;overflow:hidden}
+.tws-play u s{display:block;height:100%;width:0;background:var(--tws-accent);text-decoration:none}
+.tws-hud{position:absolute;right:10px;bottom:10px;display:flex;flex-direction:column;align-items:flex-end;gap:5px;color:var(--tws-fg);opacity:.9;
+  font:600 10px/1 var(--font-ui,system-ui,sans-serif);text-shadow:0 0 3px var(--tws-bg),0 0 3px var(--tws-bg)}
+.tws-hud svg{width:34px;height:34px;filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.35))}
+.tws-hud .tws-scale{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.tws-hud .tws-bar{height:5px;box-sizing:border-box;border:1.5px solid var(--tws-fg);border-top:0;background:transparent;box-shadow:0 1px 0 var(--tws-bg)}
+.tws-focus{position:absolute;inset:0;border:2px solid var(--tws-accent);border-radius:3px;display:none;z-index:4}
+.tws-focus.tws-on{display:block}
 .tws-canvas{display:block;width:100%;height:100%;outline:none;touch-action:none}
-.tws-canvas:focus-visible{box-shadow:inset 0 0 0 2px var(--accent,#0a6a8c)}
 `;
 
 let styleUsers = 0;
@@ -69,16 +83,64 @@ export class LabelLayer {
     this.tip = document.createElement('div');
     this.tip.className = 'tws-tip';
     this.root.appendChild(this.tip);
+    // north arrow and scale bar: part of the view, so always inside it whatever its size
+    this.hud = document.createElement('div');
+    this.hud.className = 'tws-hud';
+    this.hud.innerHTML = '<svg viewBox="-20 -20 40 40" aria-hidden="true"><g class="tws-north">'
+      + '<circle r="17" fill="var(--tws-bg)" stroke="currentColor" stroke-width="1.2"/>'
+      + '<path d="M0 -14 L6 6 L0 2 L-6 6 Z" fill="currentColor"/>'
+      + '<text y="15.5" text-anchor="middle" font-size="7.5" font-weight="700" fill="currentColor">N</text></g></svg>'
+      + '<div class="tws-scale"><span></span><div class="tws-bar"></div></div>';
+    this.root.appendChild(this.hud);
+    this.north = this.hud.querySelector('.tws-north');
+    this.scaleText = this.hud.querySelector('.tws-scale span');
+    this.scaleBar = this.hud.querySelector('.tws-bar');
+    // keyboard focus ring around the uncovered part of the view
+    this.focusRing = document.createElement('div');
+    this.focusRing.className = 'tws-focus';
+    this.root.appendChild(this.focusRing);
+    this.insets = { left: 0, right: 0, top: 0, bottom: 0 };
     this.labels = new Map();              // key -> label
     this.pinned = new Set();
     this.enabled = true;
     this.dirtyMeasure = true;
   }
 
+  /** Pixels of the view covered by UI panels: labels, HUD and focus ring keep to the free rectangle. */
+  setInsets(insets) {
+    this.insets = { left: insets.left || 0, right: insets.right || 0, top: insets.top || 0, bottom: insets.bottom || 0 };
+    const i = this.insets;
+    this.hud.style.right = `${Math.round(i.right + 10)}px`;
+    this.hud.style.bottom = `${Math.round(i.bottom + 10)}px`;
+    Object.assign(this.focusRing.style, { left: `${Math.round(i.left)}px`, right: `${Math.round(i.right)}px`, top: `${Math.round(i.top)}px`, bottom: `${Math.round(i.bottom)}px` });
+  }
+
+  setFocused(on) { this.focusRing.classList.toggle('tws-on', !!on); }
+
+  /** North arrow and scale bar for the present camera (the scale holds at the orbit target). */
+  updateHud(camera, target, width, height) {
+    _v.copy(target).project(camera);
+    const x0 = _v.x * width, y0 = _v.y * height;
+    _v.copy(target); _v.z -= 10; _v.project(camera);                   // north is -Z
+    const angle = Math.atan2(_v.x * width - x0, _v.y * height - y0) * 180 / Math.PI;
+    const a = Math.round(angle);
+    if (a !== this.northAngle) { this.north.setAttribute('transform', `rotate(${a})`); this.northAngle = a; }
+    const mPerPx = (2 * camera.position.distanceTo(target) * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / height;
+    let len = 1;
+    for (const v of [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]) { if (v / mPerPx <= 72) len = v; }
+    const px = Math.max(8, Math.round(len / mPerPx));
+    const key = `${len}|${px}`;
+    if (key !== this.scaleKey) {
+      this.scaleKey = key;
+      this.scaleText.textContent = `${len} m`;
+      this.scaleBar.style.width = `${px}px`;
+    }
+  }
+
   /**
    * Replace all labels of one type.
-   * @param {'unit'|'area'|'stream'} type
-   * @param {Array<{id, text, sub, pos: THREE.Vector3, size: number}>} items
+   * @param {'unit'|'area'|'block'|'stream'|'tag'|'play'} type
+   * @param {Array<{id, text, sub, pos: THREE.Vector3, size: number, parentSize?: number, progress?: number}>} items
    */
   set(type, items) {
     const keep = new Set();
@@ -95,6 +157,7 @@ export class LabelLayer {
       }
       if (l.text !== it.text || l.sub !== it.sub) {
         l.text = it.text; l.sub = it.sub;
+        l.progress = undefined;
         l.el.textContent = '';
         const b = document.createElement('b'); b.textContent = it.text; l.el.appendChild(b);
         if (it.sub) { const i = document.createElement('i'); i.textContent = it.sub; l.el.appendChild(i); }
@@ -102,6 +165,16 @@ export class LabelLayer {
       }
       l.pos.copy(it.pos);
       l.size = it.size ?? 4;
+      l.parentSize = it.parentSize ?? 0;       // an area that shares its pad with others: see update()
+      if (it.progress !== undefined && l.progress !== it.progress) {
+        l.progress = it.progress;
+        let bar = l.el.querySelector('u');
+        if (it.progress == null) bar?.remove();
+        else {
+          if (!bar) { bar = document.createElement('u'); bar.appendChild(document.createElement('s')); l.el.appendChild(bar); this.dirtyMeasure = true; l.measured = null; }
+          bar.firstChild.style.width = `${Math.round(Math.min(1, Math.max(0, it.progress)) * 100)}%`;
+        }
+      }
     }
     for (const [key, l] of this.labels) {
       if (l.type === type && !keep.has(key)) { l.el.remove(); this.labels.delete(key); }
@@ -128,7 +201,14 @@ export class LabelLayer {
     this.tip.style.opacity = '1';
   }
 
-  /** Re-project and declutter. `pxPerMetreAt(dist)` converts sizes to pixels. */
+  /**
+   * Re-project and declutter.
+   *
+   * Areas: an area that has its pad to itself is named whenever it is large
+   * enough on screen. Areas that share a pad (the utilities, the distillation
+   * trains) are named one by one only from close up; from afar the pad shows
+   * one label for all of them, so the overview is not a pile of pills.
+   */
   update(camera, width, height) {
     if (width < 2 || height < 2) return;
     if (this.dirtyMeasure) {
@@ -145,34 +225,44 @@ export class LabelLayer {
       this.dirtyMeasure = false;
     }
     const pxScale = height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));   // px per metre at 1 m
+    const fx0 = this.insets.left, fx1 = width - this.insets.right, fy0 = this.insets.top, fy1 = height - this.insets.bottom;
+    const SPLIT = 430;            // px size of a shared pad from which its areas are named one by one
     const cand = [];
     for (const l of this.labels.values()) {
       const pin = this.pinned.has(l.key);
-      let show = false, detail = false, prio = 0;
+      let show = false, detail = false, prio = 0, far = false, opacity = 1;
       _v.copy(l.pos).project(camera);
-      const onScreen = _v.z > -1 && _v.z < 1 && Math.abs(_v.x) < 1.05 && Math.abs(_v.y) < 1.1;
+      const cx = (_v.x * 0.5 + 0.5) * width, cy = (-_v.y * 0.5 + 0.5) * height;
+      const onScreen = _v.z > -1 && _v.z < 1 && cx > fx0 - 8 && cx < fx1 + 8 && cy > fy0 - 4 && cy < fy1 + 24;
       if (onScreen) {
-        const dist = camera.position.distanceTo(l.pos);
-        const px = (l.size * pxScale) / Math.max(1, dist);
-        if (l.type === 'area') { show = px > 30 && px < 1500; detail = px > 110; prio = 1e6 + px; }
-        else if (l.type === 'unit') { show = pin || (this.enabled && px > 30); detail = px > 130; prio = px; }
+        const dist = Math.max(1, camera.position.distanceTo(l.pos));
+        const px = (l.size * pxScale) / dist;
+        if (l.type === 'area') {
+          const shared = l.parentSize > 0;
+          show = px > 34 && px < 1500 && (!shared || (l.parentSize * pxScale) / dist > SPLIT);
+          far = px < 95; prio = 1e6 + px; opacity = Math.min(1, 0.62 + px / 260);
+        } else if (l.type === 'block') {
+          show = px > 60 && px <= SPLIT;
+          far = px < 150; prio = 1e6 + px; opacity = Math.min(1, 0.62 + px / 400);
+        } else if (l.type === 'unit') { show = pin || (this.enabled && px > 30); detail = px > 130; prio = px; }
+        else if (l.type === 'play') { show = true; prio = 2e9; }
         else { show = pin || (this.enabled && dist < 75); prio = 10 - dist * 0.01; }
-        if (pin) { prio = 1e9; detail = true; }
+        if (pin) { prio = 1e9; detail = true; opacity = 1; }
       }
       if (!show) { this.hide(l); continue; }
-      l.cx = (_v.x * 0.5 + 0.5) * width;
-      l.cy = (-_v.y * 0.5 + 0.5) * height;
+      l.cx = cx; l.cy = cy;
       l.detail = detail || l.type !== 'unit';
-      l.pin = pin; l.prio = prio;
+      l.pin = pin || l.type === 'play'; l.prio = prio; l.far = far && !pin; l.opacity = opacity;
       cand.push(l);
     }
     cand.sort((a, b) => b.prio - a.prio);
     const placed = [];
+    const fw = fx1 - fx0;
     for (const l of cand) {
       const w = l.detail || l.pin ? l.wFull : l.wTag;
-      // a label near the edge slides inwards instead of being cut off
-      const slide = (lw) => (width > lw + 8 ? Math.min(Math.max(l.cx, lw / 2 + 4), width - lw / 2 - 4) : width / 2);
-      l.cy = Math.max(l.cy, l.h + 8);
+      // a label near the edge of the free view slides inwards instead of being cut off
+      const slide = (lw) => (fw > lw + 8 ? Math.min(Math.max(l.cx, fx0 + lw / 2 + 4), fx1 - lw / 2 - 4) : fx0 + fw / 2);
+      l.cy = Math.min(Math.max(l.cy, fy0 + l.h + 8), fy1 - 2);
       l.sx = slide(w);
       const x0 = l.sx - w / 2 - 2, x1 = l.sx + w / 2 + 2, y1 = l.cy - 3, y0 = y1 - l.h - 2;
       let free = true;
@@ -195,10 +285,14 @@ export class LabelLayer {
 
   show(l, w) {
     const x = Math.round(l.sx - w / 2), y = Math.round(l.cy - l.h - 4);
-    const cls = `${l.detail ? ' tws-detail' : ''}${l.pin ? ' tws-pin' : ''}`;
-    if (cls !== l.cls) { l.el.classList.toggle('tws-detail', !!l.detail); l.el.classList.toggle('tws-pin', !!l.pin); l.cls = cls; }
+    const cls = `${l.detail ? ' tws-detail' : ''}${l.pin ? ' tws-pin' : ''}${l.far ? ' tws-far' : ''}`;
+    if (cls !== l.cls) {
+      l.el.classList.toggle('tws-detail', !!l.detail); l.el.classList.toggle('tws-pin', !!l.pin && l.type !== 'play'); l.el.classList.toggle('tws-far', !!l.far);
+      l.cls = cls;
+    }
     if (x !== l.x || y !== l.y) { l.el.style.transform = `translate(${x}px,${y}px)`; l.x = x; l.y = y; }
-    if (!l.shown) { l.el.style.opacity = '1'; l.shown = true; }
+    const op = (l.opacity ?? 1).toFixed(2);
+    if (!l.shown || l.op !== op) { l.el.style.opacity = op; l.shown = true; l.op = op; }
   }
 
   hide(l) {

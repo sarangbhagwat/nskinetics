@@ -37,8 +37,8 @@ export function createDialogs(layer, shell) {
         if (i >= 0) stack.splice(i, 1);
         backdrop.remove();
         if (!stack.length) { shell.inert = false; shell.removeAttribute('aria-hidden'); }
-        try { onClose?.(); } catch (e) { console.error(e); }
         if (previous && previous.isConnected && typeof previous.focus === 'function') previous.focus();
+        try { onClose?.(); } catch (e) { console.error(e); }
       },
     };
     closeBtn.addEventListener('click', () => api.close());
@@ -315,5 +315,7 @@ export function deltaEl(d, fmt, { units = '', vs = '', relative = true } = {}) {
   const word = d.tone === 'good' ? 'better' : d.tone === 'bad' ? 'worse' : 'change';
   const el = h('span', { class: `tw-delta tw-delta--${d.tone}`, 'aria-label': `${absTxt}${units ? ` ${units}` : ''}${rel} ${vs ? `vs ${vs}` : ''}, ${word}`.trim() });
   el.append(h('span', { class: 'tw-delta__arrow', html: ARROW[d.sign] }), h('span', { text: `${absTxt}${units ? ` ${units}` : ''}${rel}` }));
+  // shape cue besides colour: a tick for better, a warning triangle for worse
+  if (d.sign !== 0 && (d.tone === 'good' || d.tone === 'bad')) el.append(icon(d.tone === 'good' ? 'check' : 'warning', 'tw-delta__cue'));
   return el;
 }

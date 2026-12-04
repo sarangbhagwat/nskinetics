@@ -11,20 +11,7 @@ import { COURSES, getUnitInfo, noteApplies, unitNoteTexts } from '../../content/
 import { relatedForUnit } from './text.js';
 import { getRuntime } from './runtime.js';
 import { h, icon, button, section, mathBlock, mathInline, symbolNodes } from './dom.js';
-
-// Kinds whose 3D model has internals to reveal (trays, impeller, tube bundle,
-// liquid level, ...). Mirrors the `b.internals(...)` calls of src/equipment.
-const CUTAWAY_KINDS = new Set([
-  'distillation_column', 'scrubber', 'fermentor', 'heat_exchanger', 'evaporator', 'jet_cooker',
-  'cooling_tower', 'compressor', 'centrifuge', 'mixer', 'conveyor', 'drum_dryer', 'grain_handling',
-  'hammer_mill', 'thermal_oxidizer', 'hopper', 'mix_tank', 'silo', 'storage_tank', 'tank',
-  'fire_water_tank', 'process_water_center',
-]);
-
-/** True when the cutaway view shows something for this kind of equipment. */
-export function kindHasInternals(kind) {
-  return CUTAWAY_KINDS.has(kind);
-}
+import { kindHasInternals } from './kinds.js';
 
 function list(items, cls = 'lrn-list') {
   return h('ul', { class: cls }, items);

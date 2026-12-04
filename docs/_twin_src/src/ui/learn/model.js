@@ -12,10 +12,10 @@
 //   createProgressStore(storage?)     attempts, hints, solved, tour progress
 //   exerciseScenarios / pickScenario  which scenario an exercise is posed in
 //   exerciseView(ex, data, sc)        everything the player shows, evaluated
-//   tourPlan(tour, scenarioIds)       effective scenario and overlay per stop
+//   tourPlan(tour, scenarioIds)       state of every stop (scenario, overlay, cutaway, compare, highlight)
 //   createTourSession(host)           the tour state machine
 //   stopDwellMs(stop)                 auto-play time of a stop
-import { resolvePath, formatValue, fmt } from '../../content/placeholders.js';
+import { resolvePath, formatValue, fmt, extractPlaceholders } from '../../content/placeholders.js';
 import { renderLive, pathRef, exerciseRefs } from './text.js';
 
 // ------------------------------------------------------------- progress
@@ -227,22 +227,72 @@ export function answerKeyMarkdown(rows, courseNames = {}) {
 }
 
 // ---------------------------------------------------------------- tours
+/** True when a stop asks to keep one piece of the previous stop's state: `keep: ['overlay']` or `overlay: 'keep'`. */
+function keeps(stop, key) {
+  return stop?.[key] === 'keep' || (Array.isArray(stop?.keep) && stop.keep.includes(key));
+}
+
 /**
- * Effective scenario and overlay of every stop.
- * Scenario: the last `scenario` set by this or an earlier stop, else the
- * tour's (content rule: a switch stays for the following stops). Overlay:
- * the last `overlay` set by this or an earlier stop, else `null` (= the
- * overlay the student had). Scenarios missing from the data are reported
- * as `null` (the tour then stays in the current one).
+ * Highlight of one stop: what its content lists, plus the outlet streams of
+ * the focused unit that the stop's own text reads (they are what the stop
+ * talks about). A stop that lists no highlight gets none.
+ * @param {object} stop
+ * @param {(unitId: string) => string[]} [outletsOf]  outlet stream ids of a unit
+ * @returns {{units: string[], streams: string[]}}
  */
-export function tourPlan(tour, scenarioIds = null) {
-  const known = (s) => (!scenarioIds || scenarioIds.includes(s) ? s : null);
+export function stopHighlight(stop, outletsOf = null) {
+  const units = [...(stop?.highlight?.units || [])];
+  const streams = [...(stop?.highlight?.streams || [])];
+  if (!stop?.highlight) return { units, streams };
+  for (const id of stopOutlets(stop, outletsOf)) if (!streams.includes(id)) streams.push(id);
+  return { units, streams };
+}
+
+/** Outlet streams of the focused unit that the stop's narration or question reads. */
+export function stopOutlets(stop, outletsOf = null) {
+  if (stop?.focus?.type !== 'unit' || typeof outletsOf !== 'function') return [];
+  const outs = new Set(outletsOf(stop.focus.id) || []);
+  const found = [];
+  for (const text of [stop.text, stop.question?.prompt, stop.question?.answer]) {
+    for (const ph of extractPlaceholders(text)) {
+      const ref = pathRef(ph.path);
+      if (ref?.type === 'stream' && outs.has(ref.id) && !found.includes(ref.id)) found.push(ref.id);
+    }
+  }
+  return found;
+}
+
+/**
+ * State of every stop: {scenario, overlay, cutaway, compare, highlight}.
+ *
+ * Each stop's presentation is a function of that stop alone, so walking a
+ * tour and jumping into it show the same thing:
+ *   overlay    the stop's `overlay`, else 'none' (it is NOT inherited from the
+ *              stop before, unless the stop says `overlay: 'keep'` or
+ *              `keep: ['overlay']`)
+ *   cutaway    true only when the stop says `cutaway: true`
+ *   compare    the stop's `compare` scenario, else null
+ *   highlight  see `stopHighlight`
+ * The scenario follows the content rule of src/content/tours.js: a stop's
+ * `scenario` stays for the following stops, else the tour's. It depends on
+ * the stop's place in the tour, never on how the student got there.
+ * Scenarios missing from the data are reported as `null` (the tour then
+ * stays in the current one).
+ */
+export function tourPlan(tour, scenarioIds = null, outletsOf = null) {
+  const known = (s) => (s && (!scenarioIds || scenarioIds.includes(s)) ? s : null);
   let scenario = known(tour.scenario);
-  let overlay = null;
+  let overlay = 'none';
   return tour.stops.map((stop) => {
     if (stop.scenario) scenario = known(stop.scenario);
-    if (stop.overlay) overlay = stop.overlay;
-    return { scenario, overlay };
+    overlay = keeps(stop, 'overlay') ? overlay : (stop.overlay || 'none');
+    const compare = known(stop.compare);
+    return {
+      scenario, overlay,
+      cutaway: stop.cutaway === true,
+      compare: compare && compare !== scenario ? compare : null,
+      highlight: stopHighlight(stop, outletsOf),
+    };
   });
 }
 
@@ -272,17 +322,22 @@ export function stopDwellMs(view) {
  * The tour state machine.
  *
  * host = {
- *   getState() -> {scenario, overlay, selection, reducedMotion},
+ *   getState() -> {scenario, overlay, selection, cutaway?, compareScenario?, reducedMotion},
  *   setState(patch), emit(type, payload), toast(message, kind?),
  *   scenarioIds: [id], scenarioLabel(id) -> text,
- *   onProgress?(tourId, index, count)
+ *   onProgress?(tourId, index, count),
+ *   outletsOf?(unitId) -> [streamId],
+ *   closeUp?(unitId, {duration}) -> boolean   oblique close-up of a small unit;
+ *                                             true when the camera took it
  * }
  *
- * start() remembers the student's scenario, overlay, selection and scene
- * highlight; every stop applies its actions (scenario, overlay, highlight,
- * selection, camera); exit() puts back what the tour changed. A change the
- * student makes during the tour (noted through `noteUserChange`) replaces
- * the remembered value, so exit never undoes the student's own choice.
+ * start() remembers the student's scenario, overlay, selection, cutaway,
+ * comparison scenario and scene highlight. Every stop then sets ALL of them
+ * from its own plan (see `tourPlan`): nothing carries over from the stop
+ * before, whether the tour or the student set it. exit() puts back what was
+ * remembered. A change the student makes during the tour (noted through
+ * `noteUserChange`) replaces the remembered value, so exit never undoes the
+ * student's own choice.
  */
 export function createTourSession(host) {
   let tour = null;
@@ -300,7 +355,6 @@ export function createTourSession(host) {
   }
 
   function enter(i, { announce = true } = {}) {
-    const from = index;
     index = i;
     const stop = tour.stops[i];
     const step = plan[i];
@@ -312,23 +366,30 @@ export function createTourSession(host) {
         patch.scenario = step.scenario;
         actions.push({ type: 'scenario', value: step.scenario, previous: st.scenario });
       }
-      // The overlay is set when the tour changes it (and at the first stop
-      // shown), so an overlay the student picks meanwhile stays until then.
-      if (from < 0 || plan[from].overlay !== step.overlay) {
-        const overlay = step.overlay ?? saved.overlay;
-        if (overlay !== undefined && overlay !== st.overlay) patch.overlay = overlay;
-      }
+      // Overlay, cutaway and comparison are set at every stop from the stop's
+      // own plan, so nothing is left over from the stop before.
+      if (step.overlay !== st.overlay) patch.overlay = step.overlay;
+      if ('cutaway' in st && !!st.cutaway !== step.cutaway) patch.cutaway = step.cutaway;
+      if ('compareScenario' in st && (st.compareScenario ?? null) !== step.compare) patch.compareScenario = step.compare;
       const focus = stop.focus;
       if (focus?.type && focus.id) patch.selection = { type: focus.type, id: focus.id };
       if (Object.keys(patch).length) host.setState(patch);
-      host.emit('scene:highlight', {
-        units: [...(stop.highlight?.units || [])],
-        streams: [...(stop.highlight?.streams || [])],
-      });
+      host.emit('scene:highlight', { units: [...step.highlight.units], streams: [...step.highlight.streams] });
       const cam = stop.pose ? { type: 'pose', pose: stop.pose } : (focus ? { type: focus.type, id: focus.id } : null);
       if (cam) {
         if (st.reducedMotion) cam.duration = 0;
         host.emit('camera:focus', cam);
+        // A single small unit: ask for an oblique close-up instead of the
+        // scene's default framing, and ghost its surroundings when the stop
+        // lists no highlight of its own.
+        if (cam.type === 'unit' && typeof host.closeUp === 'function') {
+          let close = false;
+          try { close = !!host.closeUp(cam.id, { duration: st.reducedMotion ? 0 : undefined }); } catch (err) { close = false; }
+          if (close) {
+            actions.push({ type: 'closeup', value: cam.id });
+            if (!stop.highlight) host.emit('scene:highlight', { units: [cam.id], streams: stopOutlets(stop, host.outletsOf) });
+          }
+        }
       }
     });
     const switched = actions.find((a) => a.type === 'scenario');
@@ -355,11 +416,13 @@ export function createTourSession(host) {
       if (tour) api.exit({ silent: true });
       const st = host.getState();
       saved = {
-        scenario: st.scenario, overlay: st.overlay, selection: st.selection ?? null,
+        scenario: st.scenario, overlay: st.overlay ?? 'none', selection: st.selection ?? null,
         highlight: { units: [...lastHighlight.units], streams: [...lastHighlight.streams] },
       };
+      if ('cutaway' in st) saved.cutaway = !!st.cutaway;
+      if ('compareScenario' in st) saved.compareScenario = st.compareScenario ?? null;
       tour = nextTour;
-      plan = tourPlan(tour, host.scenarioIds);
+      plan = tourPlan(tour, host.scenarioIds, host.outletsOf);
       const i = Math.min(Math.max(0, Number.isFinite(at) ? Math.trunc(at) : 0), tour.stops.length - 1);
       notify({ type: 'start' });
       enter(i);
@@ -388,7 +451,10 @@ export function createTourSession(host) {
       const st = host.getState();
       const restoreScenario = saved.scenario !== st.scenario;
       apply(() => {
-        host.setState({ scenario: saved.scenario, overlay: saved.overlay, selection: saved.selection });
+        const patch = { scenario: saved.scenario, overlay: saved.overlay, selection: saved.selection };
+        if ('cutaway' in saved) patch.cutaway = saved.cutaway;
+        if ('compareScenario' in saved) patch.compareScenario = saved.compareScenario;
+        host.setState(patch);
         host.emit('scene:highlight', saved.highlight);
       });
       lastHighlight = saved.highlight;

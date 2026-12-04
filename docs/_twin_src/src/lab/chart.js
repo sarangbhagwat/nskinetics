@@ -18,6 +18,12 @@
 // Colours come from the theme tokens only (series tokens --c-*); a run is
 // told apart by its dash pattern and a series also by its end-of-line label,
 // so colour is never the only cue.
+//
+// Type scale: all chart text has ONE size, at least 12 px in a side panel,
+// 13 px from 440 px and 14 px from 640 px of chart width, or the `minFont`
+// the lab asks for (14 px in the large view, 16 px and more in "Present"
+// mode). Margins, marker sizes and label spacing follow from that size
+// (chartMetrics), so labels never overlap at any scale.
 import { h, s, clear } from './dom.js';
 import { fix, sig, DASH } from './fmt.js';
 import { locate } from './playback.js';
@@ -66,7 +72,24 @@ const interp = (run, key, time) => {
   return isNum(a) ? a + f * (y[i + 1] - a) : null;
 };
 
+/** A dash pattern scaled with the text and line size (null stays solid). */
+const scaleDash = (dash, k) => (dash && k !== 1 ? dash.split(' ').map((v) => +(Number(v) * k).toFixed(1)).join(' ') : dash);
 const DASHES = { main: null, plant: '5 4', pin0: '1.5 3.5', pin1: '9 3 2 3', pin2: '12 4' };
+
+/** Chart text size (px) for a chart `width` px wide, never below `minFont`. */
+export const chartFont = (width, minFont = 12) => Math.max(minFont, width >= 640 ? 14 : width >= 440 ? 13 : 12);
+/**
+ * Everything that follows from the text size `fs`: the line pitch that keeps
+ * two rows of text apart, the height of the spike markers, and the margins
+ * above (axis title, one row of marker labels, the spike markers) and below
+ * (tick labels, axis title) the plot.
+ */
+export function chartMetrics(fs) {
+  const lh = Math.ceil(fs * 1.35);
+  const tri = Math.round(fs * 0.5) + 1;
+  const desc = Math.ceil(fs * 0.25), asc = Math.ceil(fs * 1.08);
+  return { fs, lh, tri, desc, asc, top: asc + lh + desc + 4 + tri, bottom: 2 + asc + lh + desc + 1 };
+}
 
 /**
  * @param {object} o
@@ -85,8 +108,10 @@ const DASHES = { main: null, plant: '5 4', pin0: '1.5 3.5', pin1: '9 3 2 3', pin
  *   lines?: [{value, label}]            horizontal reference lines (e.g. a theoretical yield)
  * }
  */
-export function createLineChart({ height = 210, label, onSeek, onHover, onToggle } = {}) {
-  const M = { l: 40, r: 50, t: 36, b: 30 };
+export function createLineChart({ height: height0 = 230, label, onSeek, onHover, onToggle } = {}) {
+  let height = height0, minFont = 12, lineWidth = 2, minPlot = 0;
+  let m = chartMetrics(12);
+  const M = { r: 50 };
   const svg = s('svg', { class: 'lab-chart__svg', role: 'img', 'aria-label': label, tabindex: 0, height });
   const gGrid = s('g', { class: 'lab-chart__grid' });
   const gShade = s('g');
@@ -103,10 +128,12 @@ export function createLineChart({ height = 210, label, onSeek, onHover, onToggle
   const hit = s('rect', { class: 'lab-chart__hit', fill: 'transparent' });
   svg.append(gGrid, gShade, gMarks, gLines, gEnds, gPlay, gCur, hit);
   const legend = h('div', { class: 'lab-legend' });
-  const el = h('div', { class: 'lab-chart' }, svg, legend);
+  // the plot has its own box: the lab may lay the legend out beside it ("Present" mode)
+  const plot = h('div', { class: 'lab-chart__plot' }, svg);
+  const el = h('div', { class: 'lab-chart' }, plot, legend);
 
   let model = null, width = 0, playT = null, cursorT = null;
-  let x0 = M.l, x1 = 100, y0 = height - M.b, y1 = M.t, ys = { min: 0, max: 1, ticks: [0, 1], step: 1 };
+  let x0 = 40, x1 = 100, y0 = height - m.bottom, y1 = m.top, ys = { min: 0, max: 1, ticks: [0, 1], step: 1 };
   let valueCells = [];   // [{node, run, key, decimals}]
   let timeCell = null;
   const X = (t) => x0 + (x1 - x0) * (t / (model?.xMax || 1));
@@ -155,65 +182,97 @@ export function createLineChart({ height = 210, label, onSeek, onHover, onToggle
     if (!isNum(lo)) { lo = 0; hi = 1; }
     if (model.yFloor !== 'auto') { lo = Math.min(lo, model.yFloor ?? 0); if (hi <= lo) hi = lo + 1; }
     if (isNum(model.yMinSpan) && hi - lo < model.yMinSpan) { const mid = (hi + lo) / 2; lo = mid - model.yMinSpan / 2; hi = mid + model.yMinSpan / 2; }
-    ys = niceScale(lo, hi, height < 170 ? 3 : 4);
+    ys = niceScale(lo, hi, clamp(Math.round((y0 - y1) / (2.4 * m.lh)), 2, 6));
     // room for the widest tick label
     const longest = Math.max(...ys.ticks.map((v) => tickText(v, ys.step).length));
-    x0 = Math.max(M.l, 10 + 6.1 * longest);
+    x0 = Math.max(Math.ceil(2.4 * m.fs), Math.ceil(0.6 * m.fs * (longest + 1)) + 3);
   }
 
   function draw() {
     if (!model || width < 60) return;
+    // type scale and geometry
+    const fs = chartFont(width, minFont);
+    m = chartMetrics(fs);
+    const H = Math.max(height, minPlot + m.top + m.bottom);
     svg.setAttribute('width', width);
-    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    svg.setAttribute('height', H);
+    svg.setAttribute('viewBox', `0 0 ${width} ${H}`);
+    svg.style.setProperty('--lab-fs', `${fs}px`);
+    svg.style.setProperty('--lab-lw', `${lineWidth}px`);
+    const longestEnd = Math.max(3, ...model.series.map((se) => String(se.short ?? se.label).length));
+    M.r = 16 + Math.ceil(0.62 * fs * longestEnd) + 2;
     x1 = width - M.r;
+    y1 = m.top; y0 = H - m.bottom;
     scaleY();
+    const k = fs / 12;
+    const est = (text) => Math.ceil(0.6 * fs * String(text).length) + 2;   // generous width of a label
     // grid and axes
     clear(gGrid);
     for (const v of ys.ticks) {
       const y = Y(v);
       gGrid.append(s('line', { x1: x0, x2: x1, y1: y, y2: y, class: v === 0 ? 'lab-chart__zero' : 'lab-chart__gridline' }),
-        s('text', { x: x0 - 6, y: y + 3.5, 'text-anchor': 'end', class: 'lab-chart__tick', text: tickText(v, ys.step) }));
+        s('text', { x: x0 - 0.6 * fs, y: y + 0.35 * fs, 'text-anchor': 'end', class: 'lab-chart__tick', text: tickText(v, ys.step) }));
     }
-    const xs = niceScale(0, model.xMax, width < 420 ? 4 : 7);
+    const xs = niceScale(0, model.xMax, clamp(Math.floor((x1 - x0) / (5.5 * fs)), 2, 8));
+    const yTick = y0 + 2 + m.asc;
     for (const v of xs.ticks) {
       if (v > model.xMax + 1e-9) continue;
       gGrid.append(s('line', { x1: X(v), x2: X(v), y1: y0, y2: y0 + 4, class: 'lab-chart__axis' }),
-        s('text', { x: X(v), y: y0 + 15, 'text-anchor': 'middle', class: 'lab-chart__tick', text: tickText(v, xs.step) }));
+        s('text', { x: X(v), y: yTick, 'text-anchor': 'middle', class: 'lab-chart__tick', text: tickText(v, xs.step) }));
     }
+    // rows above the plot: axis title, marker labels, spike markers
+    const yMark = y1 - m.tri - 4 - m.desc;
     gGrid.append(s('line', { x1: x0, x2: x1, y1: y0, y2: y0, class: 'lab-chart__axis' }),
-      s('text', { x: (x0 + x1) / 2, y: height - 3, 'text-anchor': 'middle', class: 'lab-chart__label', text: 'Time (h)' }),
-      s('text', { x: 4, y: 11, class: 'lab-chart__label', text: model.yUnits ? `${model.yLabel} (${model.yUnits})` : model.yLabel }));
+      s('text', { x: (x0 + x1) / 2, y: yTick + m.lh, 'text-anchor': 'middle', class: 'lab-chart__label', text: 'Time (h)' }),
+      s('text', { x: 4, y: yMark - m.lh, class: 'lab-chart__label', text: model.yUnits ? `${model.yLabel} (${model.yUnits})` : model.yLabel }));
     // after harvest
     clear(gShade);
     if (isNum(model.shadeFrom) && model.shadeFrom < model.xMax - 1e-6) {
-      gShade.append(s('rect', { x: X(model.shadeFrom), y: y1, width: x1 - X(model.shadeFrom), height: y0 - y1, class: 'lab-chart__after' }),
-        s('text', { x: x1 - 4, y: y1 + 12, 'text-anchor': 'end', class: 'lab-chart__marktext', text: 'after harvest' }));
+      gShade.append(s('rect', { x: X(model.shadeFrom), y: y1, width: x1 - X(model.shadeFrom), height: y0 - y1, class: 'lab-chart__after' }));
+      if (x1 - X(model.shadeFrom) > est('after harvest') + 8) {
+        gShade.append(s('text', { x: x1 - 4, y: y1 + m.asc + 1, 'text-anchor': 'end', class: 'lab-chart__marktext', text: 'after harvest' }));
+      }
     }
-    // markers
+    // markers: one row of labels, each placed where it collides with nothing
     clear(gMarks);
     const mk = model.markers ?? {};
-    for (const t of mk.spikes ?? []) {
-      if (t > model.xMax) continue;
-      gMarks.append(s('path', { d: `M${X(t) - 3.5} ${y1 - 7}h7l-3.5 6z`, class: 'lab-chart__spike' }));
+    const shownSpikes = (mk.spikes ?? []).filter((t) => t <= model.xMax + 1e-9);
+    const half = m.tri * 0.5;
+    for (const t of shownSpikes) {
+      gMarks.append(s('path', { d: `M${X(t) - half} ${y1 - 2 - m.tri}h${m.tri}l${-half} ${m.tri}z`, class: 'lab-chart__spike' },
+        s('title', { text: `Sugar spike at ${fix(t, 1)} h` })));
     }
-    const markLine = (t, text, cls, anchor) => {
+    const taken = [];
+    const place = (x, text, prefer, gap = 4) => {
+      const w = est(text);
+      for (const anchor of prefer) {
+        const a = anchor === 'start' ? x + gap : x - gap - w;
+        if (a < 2 || a + w > width - 2 || taken.some(([p, q]) => a < q + 6 && a + w > p - 6)) continue;
+        taken.push([a, a + w]);
+        gMarks.append(s('text', { x: anchor === 'start' ? x + gap : x - gap, y: yMark, 'text-anchor': anchor, class: 'lab-chart__marktext', text }));
+        return true;
+      }
+      return false;
+    };
+    const markLine = (t, text, cls, prefer) => {
       if (!isNum(t) || t > model.xMax + 1e-9 || t < 0) return;
       const x = X(t);
-      gMarks.append(s('line', { x1: x, x2: x, y1: y1 - 2, y2: y0, class: `lab-chart__mark ${cls}` }),
-        s('text', { x: anchor === 'end' ? x - 3 : x + 3, y: y1 - 10, 'text-anchor': anchor, class: 'lab-chart__marktext', text }));
+      gMarks.append(s('line', { x1: x, x2: x, y1: yMark + m.desc + 1, y2: y0, class: `lab-chart__mark ${cls}` }));
+      place(x, text, prefer);
     };
-    const tauAtEdge = isNum(mk.tau) && X(mk.tau) > x1 - 30;
-    markLine(mk.aerationEnd, 'air off', 'lab-chart__mark--air', isNum(mk.aerationEnd) && X(mk.aerationEnd) > x1 - 60 ? 'end' : 'start');
-    markLine(mk.tau, 'harvest τ', 'lab-chart__mark--tau', tauAtEdge ? 'end' : 'start');
-    if ((mk.spikes ?? []).length) {
-      const first = mk.spikes[0];
-      if (first <= model.xMax && X(first) - x0 > 44) gMarks.append(s('text', { x: X(first) - 7, y: y1 - 2, 'text-anchor': 'end', class: 'lab-chart__marktext', text: 'spikes' }));
+    markLine(mk.tau, 'harvest τ', 'lab-chart__mark--tau', ['start', 'end']);
+    markLine(mk.aerationEnd, 'air off', 'lab-chart__mark--air', ['start', 'end']);
+    if (shownSpikes.length) {
+      // "spikes" beside the row of markers when there is room (each marker also has a tooltip)
+      const first = X(shownSpikes[0]), last = X(shownSpikes[shownSpikes.length - 1]);
+      if (first - half - 3 - est('spikes') >= x0) place(first - half, 'spikes', ['end'], 3);
+      else place(last + half, 'spikes', ['start'], 3);
     }
     // reference lines
     for (const ln of model.lines ?? []) {
       if (!isNum(ln.value)) continue;
       gMarks.append(s('line', { x1: x0, x2: x1, y1: Y(ln.value), y2: Y(ln.value), class: 'lab-chart__ref' }),
-        s('text', { x: x0 + 4, y: Y(ln.value) - 3, class: 'lab-chart__marktext', text: ln.label }));
+        s('text', { x: x0 + 4, y: Y(ln.value) - m.desc - 1, class: 'lab-chart__marktext', text: ln.label }));
     }
     // lines: pins and plant first, the current run on top
     clear(gLines);
@@ -223,27 +282,32 @@ export function createLineChart({ height = 210, label, onSeek, onHover, onToggle
         const d = pathOf(r.run, se.key);
         if (!d) continue;
         gLines.append(s('path', { d, class: `lab-chart__line lab-chart__line--${r.kind}`, style: { stroke: se.color },
-          'stroke-dasharray': se.dash ?? dashOf(r) }));
+          'stroke-dasharray': scaleDash(se.dash ?? dashOf(r), k) }));
       }
     }
-    // end-of-line labels of the current run
+    // end-of-line labels of the current run: one text line apart at least, each
+    // tied to the end of its curve by a leader; left out (the legend below names
+    // every series) when the plot is too short to hold them all
     clear(gEnds);
     const main = model.runs.find((r) => r.kind === 'main');
     if (main) {
       const ends = [];
+      const lo = y1 + m.lh / 2 - 4, hi = y0 - m.lh / 2 + 2;
       for (const se of visible()) {
         const v = interp(main.run, se.key, Math.min(model.xMax, main.run.t[main.run.t.length - 1]));
-        if (isNum(v)) ends.push({ se, y: clamp(Y(v), y1 + 4, y0 - 2) });
+        if (isNum(v)) { const y = clamp(Y(v), y1, y0); ends.push({ se, at: y, y: clamp(y, lo, hi) }); }
       }
-      ends.sort((a, b) => a.y - b.y);
-      for (let k = 1; k < ends.length; k += 1) if (ends[k].y - ends[k - 1].y < 11) ends[k].y = ends[k - 1].y + 11;
-      for (let k = ends.length - 1; k >= 0; k -= 1) {
-        const cap = k === ends.length - 1 ? y0 + 2 : ends[k + 1].y - 11;
-        if (ends[k].y > cap) ends[k].y = cap;
-      }
-      for (const e of ends) {
-        gEnds.append(s('line', { x1: x1 + 2, x2: x1 + 8, y1: e.y, y2: e.y, class: 'lab-chart__endtick', style: { stroke: e.se.color } }),
-          s('text', { x: x1 + 10, y: e.y + 3.5, class: 'lab-chart__endtext', text: e.se.short ?? e.se.label }));
+      if (ends.length && (ends.length - 1) * m.lh <= hi - lo + 0.5) {
+        ends.sort((a, b) => a.at - b.at);
+        for (let i = 1; i < ends.length; i += 1) if (ends[i].y - ends[i - 1].y < m.lh) ends[i].y = ends[i - 1].y + m.lh;
+        for (let i = ends.length - 1; i >= 0; i -= 1) {
+          const cap = i === ends.length - 1 ? hi : ends[i + 1].y - m.lh;
+          if (ends[i].y > cap) ends[i].y = cap;
+        }
+        for (const e of ends) {
+          gEnds.append(s('path', { d: `M${x1 + 2} ${e.at.toFixed(1)}L${x1 + 10} ${e.y.toFixed(1)}h3`, class: 'lab-chart__endtick', style: { stroke: e.se.color } }),
+            s('text', { x: x1 + 16, y: e.y + 0.35 * fs, class: 'lab-chart__endtext', text: e.se.short ?? e.se.label }));
+        }
       }
     }
     hit.setAttribute('x', x0); hit.setAttribute('y', 0);
@@ -304,7 +368,8 @@ export function createLineChart({ height = 210, label, onSeek, onHover, onToggle
     const x = X(playT);
     playLine.setAttribute('x1', x); playLine.setAttribute('x2', x);
     playLine.setAttribute('y1', y1 - 2); playLine.setAttribute('y2', y0);
-    playKnob.setAttribute('d', `M${x - 5} ${y0 + 1}h10v5l-5 5-5-5z`);
+    const kn = Math.round(5 * m.fs / 12);
+    playKnob.setAttribute('d', `M${x - kn} ${y0 + 1}h${2 * kn}v${kn}l${-kn} ${kn}${-kn} ${-kn}z`);
   }
   function placeCursor() {
     const show = model && isNum(cursorT);
@@ -314,16 +379,16 @@ export function createLineChart({ height = 210, label, onSeek, onHover, onToggle
     curLine.setAttribute('x1', x); curLine.setAttribute('x2', x);
     curLine.setAttribute('y1', y1); curLine.setAttribute('y2', y0);
     curText.textContent = `${fix(cursorT, 1)} h`;
-    const right = x > x1 - 40;
-    curText.setAttribute('x', right ? x - 4 : x + 4);
+    const right = x > x1 - 4 * m.fs;
+    curText.setAttribute('x', right ? x - 5 : x + 5);
     curText.setAttribute('text-anchor', right ? 'end' : 'start');
-    curText.setAttribute('y', y0 - 4);
+    curText.setAttribute('y', y0 - m.desc - 2);
     clear(gDots);
     const main = model.runs.find((r) => r.kind === 'main');
     if (!main) return;
     for (const se of visible()) {
       const v = interp(main.run, se.key, cursorT);
-      if (isNum(v)) gDots.append(s('circle', { cx: x, cy: Y(v), r: 3.5, class: 'lab-chart__dot', style: { fill: se.color } }));
+      if (isNum(v)) gDots.append(s('circle', { cx: x, cy: Y(v), r: 3.5 * m.fs / 12, class: 'lab-chart__dot', style: { fill: se.color } }));
     }
   }
 
@@ -370,17 +435,31 @@ export function createLineChart({ height = 210, label, onSeek, onHover, onToggle
     const w = Math.floor(entries[0].contentRect.width);
     if (w > 0 && w !== width) { width = w; draw(); }
   }) : null;
-  ro?.observe(el);
+  ro?.observe(plot);
 
   return {
-    el, legend,
+    el, legend, plot,
+    /**
+     * Size of the chart: `height` of the drawing (px), the smallest text size
+     * `minFont` (px), the `lineWidth` of the data lines (px) and, optionally,
+     * a smallest height of the plot area itself (`minPlot`, px), which wins
+     * over `height`.
+     */
+    setLayout(o = {}) {
+      const next = { height: o.height ?? height, minFont: o.minFont ?? minFont, lineWidth: o.lineWidth ?? lineWidth, minPlot: o.minPlot ?? minPlot };
+      if (next.height === height && next.minFont === minFont && next.lineWidth === lineWidth && next.minPlot === minPlot) return;
+      ({ height, minFont, lineWidth, minPlot } = next);
+      draw();
+    },
+    /** Geometry of the last drawing (tests and layout): {width, height, plotHeight, font}. */
+    get metrics() { return { width, height: Math.max(height, minPlot + m.top + m.bottom), plotHeight: y0 - y1, font: m.fs }; },
     update(next) {
       const sameShape = model && next.runs.length === model.runs.length && next.series.length === model.series.length
         && next.series.every((se, i) => se.key === model.series[i].key && se.label === model.series[i].label)
         && next.runs.every((r, i) => r.id === model.runs[i].id && r.label === model.runs[i].label && r.kind === model.runs[i].kind)
         && [...(next.hidden ?? [])].join() === [...(model.hidden ?? [])].join() && next.yUnits === model.yUnits;
       model = next;
-      if (!width) width = Math.floor(el.getBoundingClientRect().width);
+      if (!width) width = Math.floor(plot.getBoundingClientRect().width);
       draw();
       if (sameShape) { valueCells.forEach((c, i) => { c.run = model.runs[i % model.runs.length].run; }); readout(); } else buildLegend();
     },
@@ -405,28 +484,33 @@ export function createLineChart({ height = 210, label, onSeek, onHover, onToggle
 export function createHeatmap({ label, onCell } = {}) {
   const svg = s('svg', { class: 'lab-heat__svg', role: 'img', 'aria-label': label });
   const el = h('div', { class: 'lab-heat' }, svg);
-  let model = null, width = 0;
+  let model = null, width = 0, minFont = 12;
   function draw() {
     if (!model || width < 80) return;
     const { rows, cols, values } = model;
-    const M = { l: 44, r: 6, t: 6, b: 34 };
+    // same type scale as the line charts
+    const fs = chartFont(width, minFont), m = chartMetrics(fs), k = fs / 12;
+    svg.style.setProperty('--lab-fs', `${fs}px`);
+    const rowChars = Math.max(...rows.map((rv) => fix(rv, 0).length));
+    const M = { l: Math.ceil(0.6 * fs * (rowChars + 1)) + 6, r: 6, t: 6, b: m.bottom };
     const cw = (width - M.l - M.r) / cols.length;
-    const ch = Math.max(18, Math.min(28, cw * 0.7));
+    const ch = Math.max(1.7 * fs, Math.min(2.4 * fs, cw * 0.7));
     const height = M.t + M.b + ch * rows.length;
     svg.setAttribute('width', width); svg.setAttribute('height', height);
     svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
     clear(svg);
-    let lo = Infinity, hi = -Infinity;
-    values.forEach((row) => row.forEach((v) => { if (isNum(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }));
+    let lo = Infinity, hi = -Infinity, valChars = 1;
+    values.forEach((row) => row.forEach((v) => { if (isNum(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); valChars = Math.max(valChars, model.format(v).length); } }));
+    const valuesFit = cw >= 0.6 * fs * valChars + 8;
     const cx = (j) => M.l + cw * j, cy = (i) => M.t + ch * (rows.length - 1 - i);
     // The student's point sitting on a simulated cell must not cover that cell's number:
     // it moves to the cell's left edge when there is room, otherwise the number gives way.
     const pt = model.point;
     const snap = pt && Math.abs(pt.fi - Math.round(pt.fi)) < 0.3 && Math.abs(pt.fj - Math.round(pt.fj)) < 0.3
       ? { i: Math.round(pt.fi), j: Math.round(pt.fj) } : null;
-    const aside = cw >= 56;
+    const aside = cw >= 0.6 * fs * valChars + 4 + 33 * k;
     rows.forEach((rv, i) => {
-      svg.append(s('text', { x: M.l - 6, y: cy(i) + ch / 2 + 3.5, 'text-anchor': 'end', class: 'lab-chart__tick', text: fix(rv, 0) }));
+      svg.append(s('text', { x: M.l - 6, y: cy(i) + ch / 2 + 0.35 * fs, 'text-anchor': 'end', class: 'lab-chart__tick', text: fix(rv, 0) }));
       cols.forEach((cv, j) => {
         const v = values[i]?.[j];
         const ok = isNum(v) && (model.status?.[i]?.[j] ?? 'ok') === 'ok';
@@ -444,24 +528,25 @@ export function createHeatmap({ label, onCell } = {}) {
         cell.addEventListener('pointerleave', () => onCell?.(null));
         cell.addEventListener('blur', () => onCell?.(null));
         svg.append(cell);
-        if (!ok) svg.append(s('path', { d: `M${cx(j) + cw / 2 - 3} ${cy(i) + ch / 2 - 3}l6 6m0-6l-6 6`, class: 'lab-heat__x' }));
-        else if (cw >= 38 && (aside || !(snap && snap.i === i && snap.j === j))) {
-          svg.append(s('text', { x: cx(j) + cw / 2, y: cy(i) + ch / 2 + 3.5, 'text-anchor': 'middle',
+        if (!ok) svg.append(s('path', { d: `M${cx(j) + cw / 2 - 3 * k} ${cy(i) + ch / 2 - 3 * k}l${6 * k} ${6 * k}m0 ${-6 * k}l${-6 * k} ${6 * k}`, class: 'lab-heat__x' }));
+        else if (valuesFit && (aside || !(snap && snap.i === i && snap.j === j))) {
+          svg.append(s('text', { x: cx(j) + cw / 2, y: cy(i) + ch / 2 + 0.35 * fs, 'text-anchor': 'middle',
             class: `lab-heat__val${f > 0.55 ? ' lab-heat__val--on' : ''}`, text: model.format(v) }));
         }
       });
     });
-    cols.forEach((cv, j) => svg.append(s('text', { x: cx(j) + cw / 2, y: height - M.b + 13, 'text-anchor': 'middle', class: 'lab-chart__tick', text: fix(cv, 0) })));
-    svg.append(s('text', { x: M.l + (width - M.l - M.r) / 2, y: height - 4, 'text-anchor': 'middle', class: 'lab-chart__label', text: model.colLabel }));
+    const yTick = height - M.b + 2 + m.asc;
+    cols.forEach((cv, j) => svg.append(s('text', { x: cx(j) + cw / 2, y: yTick, 'text-anchor': 'middle', class: 'lab-chart__tick', text: fix(cv, 0) })));
+    svg.append(s('text', { x: M.l + (width - M.l - M.r) / 2, y: yTick + m.lh, 'text-anchor': 'middle', class: 'lab-chart__label', text: model.colLabel }));
     for (const c of model.corners ?? []) svg.append(s('rect', { x: cx(c.j) + 1, y: cy(c.i) + 1, width: cw - 2, height: ch - 2, rx: 2, class: 'lab-heat__corner' }));
     if (model.baseline) {
       const [bi, bj] = model.baseline;
-      const x = cx(bj) + cw - 8, y = cy(bi) + 8;
-      svg.append(s('path', { d: `M${x} ${y - 4.5}l4.5 4.5-4.5 4.5-4.5-4.5z`, class: 'lab-heat__base' }));
+      const d = 4.5 * k, x = cx(bj) + cw - d - 3, y = cy(bi) + d + 3;
+      svg.append(s('path', { d: `M${x} ${y - d}l${d} ${d}${-d} ${d}${-d} ${-d}z`, class: 'lab-heat__base' }));
     }
     if (model.point) {
-      const x = snap && aside ? cx(snap.j) + 10 : cx(model.point.fj) + cw / 2, y = cy(model.point.fi) + ch / 2;
-      svg.append(s('circle', { cx: x, cy: y, r: 6.5, class: 'lab-heat__point' }), s('circle', { cx: x, cy: y, r: 2, class: 'lab-heat__pointdot' }));
+      const x = snap && aside ? cx(snap.j) + 10 * k : cx(model.point.fj) + cw / 2, y = cy(model.point.fi) + ch / 2;
+      svg.append(s('circle', { cx: x, cy: y, r: 6.5 * k, class: 'lab-heat__point' }), s('circle', { cx: x, cy: y, r: 2 * k, class: 'lab-heat__pointdot' }));
     }
   }
   const ro = typeof ResizeObserver === 'function' ? new ResizeObserver((entries) => {
@@ -472,6 +557,8 @@ export function createHeatmap({ label, onCell } = {}) {
   return {
     el,
     update(next) { model = next; if (!width) width = Math.floor(el.getBoundingClientRect().width); draw(); },
+    /** Smallest text size (px); see createLineChart().setLayout. */
+    setLayout(o = {}) { if ((o.minFont ?? minFont) === minFont) return; minFont = o.minFont; draw(); },
     destroy() { ro?.disconnect(); },
   };
 }

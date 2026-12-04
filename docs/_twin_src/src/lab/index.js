@@ -37,6 +37,11 @@ import { createExperiments } from './expview.js';
 
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
 const WIDE_AT = 700;          // px of lab width from which the controls get their own column
+const PRESENT_WIDE_AT = 900;  // px of lab width from which "Present" puts the readout beside the plot
+// "Present" (projector) mode: one key for both labs, so they stay alike
+const PRESENT_KEY = 'tw.lab.present';
+const readPresent = () => { try { const v = localStorage.getItem(PRESENT_KEY); return v === '1' || v === 'true'; } catch { return false; } };
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const MAX_PINS = 3;
 const FERMENTOR = 'V406';
 
@@ -116,6 +121,7 @@ export function createLab(el, ctx) {
     pins: [], hidden: new Set(MAIN_HIDDEN), fullRun: false, showPlant: true,
     tab: 'controls', detail: 'rates', pathMode: 'total', pathModeSet: false,
     wide: false, beforeExperiment: null, simMs: 0,
+    present: readPresent(),
   };
   let shown = false, dirty = true, raf = 0, playRaf = 0, frameLive = false, dialog = null, pinSeq = 0;
   const clock = createClock({ duration: 1 });
@@ -139,10 +145,12 @@ export function createLab(el, ctx) {
   const changedText = h('span', { class: 'lab-bar__changed' });
   const resetAll = button('Reset all', { icon: 'reset', cls: 'lab-btn--small', title: 'Put every input back to the plant values', onclick: () => { S.edits = {}; S.beforeExperiment = null; invalidate(); } });
   const expandBtn = button('', { icon: 'expand', cls: 'lab-btn--icon lab-expand', 'aria-label': 'Open the lab in a large view', title: 'Large view', onclick: () => toggleExpand() });
+  const presentBtn = button('Present', { cls: 'lab-btn--small lab-present-btn', pressed: S.present,
+    title: 'Present: hide the inputs and tiles, enlarge the chart and its text for a projector', onclick: () => setPresent(!S.present) });
   const kpis = h('div', { class: 'lab-kpis' });
   const statusPill = h('span', { class: 'lab-pill' });
   const bar = h('div', { class: 'lab-bar' },
-    h('div', { class: 'lab-bar__row' }, scenarioName, expandBtn),
+    h('div', { class: 'lab-bar__row lab-bar__row--head' }, scenarioName, presentBtn, expandBtn),
     h('div', { class: 'lab-bar__row lab-bar__row--state' }, statusPill, changedText, resetAll),
     kpis);
 
@@ -150,7 +158,7 @@ export function createLab(el, ctx) {
   const statusEl = h('div', { class: 'lab-status' });
 
   // main chart
-  const mainChart = createLineChart({ height: 220, label: 'Concentrations over the batch', onSeek: (t) => seek(t, true), onHover: (t) => syncCursor(t, mainChart),
+  const mainChart = createLineChart({ height: 250, label: 'Concentrations over the batch', onSeek: (t) => seek(t, true), onHover: (t) => syncCursor(t, mainChart),
     onToggle: (key) => { if (S.hidden.has(key)) S.hidden.delete(key); else S.hidden.add(key); renderCharts(); } });
   const rangeBtns = {
     tau: h('button', { type: 'button', class: 'lab-seg__btn', text: 'To harvest', onclick: () => { S.fullRun = false; renderCharts(); renderPlayback(); } }),
@@ -160,12 +168,11 @@ export function createLab(el, ctx) {
   const pinBtn = button('Pin this run', { icon: 'pin', cls: 'lab-btn--small', onclick: () => pinRun() });
   const pinsEl = h('div', { class: 'lab-pins' });
   const chartMsg = h('p', { class: 'lab-chart__msg', hidden: true });
-  const chartSec = h('section', { class: 'lab-main', 'aria-label': 'Concentrations over time' },
-    h('div', { class: 'lab-toolbar' },
-      h('div', { class: 'lab-seg', role: 'group', 'aria-label': 'Time range' }, rangeBtns.tau, rangeBtns.full),
-      h('label', { class: 'lab-check' }, plantToggle, h('span', { text: 'Plant (dashed)' })),
-      pinBtn),
-    chartMsg, mainChart.el, pinsEl);
+  const chartTools = h('div', { class: 'lab-toolbar lab-main__tools' },
+    h('div', { class: 'lab-seg', role: 'group', 'aria-label': 'Time range' }, rangeBtns.tau, rangeBtns.full),
+    h('label', { class: 'lab-check' }, plantToggle, h('span', { text: 'Plant (dashed)' })),
+    pinBtn);
+  const chartSec = h('section', { class: 'lab-main', 'aria-label': 'Concentrations over time' }, chartTools, chartMsg, mainChart.el, pinsEl);
 
   // playback
   const playBtn = button('Play', { icon: 'play', cls: 'lab-btn--primary lab-play', onclick: () => (clock.playing ? pause() : play()) });
@@ -176,8 +183,11 @@ export function createLab(el, ctx) {
   const speed = h('select', { class: 'lab-select lab-select--small', 'aria-label': 'Playback speed', onchange: (e) => clock.setSpeed(Number(e.target.value), performance.now()) },
     [0.5, 1, 2, 4].map((v) => h('option', { value: v, selected: v === 1, text: `${v}×` })));
   const watchBtn = button('Watch in 3D', { icon: 'cube', cls: 'lab-btn--small', title: 'Select fermentor V406 in the plant, cut it open and play this batch in it', onclick: () => watch3D() });
+  // the same words the 3D view shows above V406 (fermentor:frame label)
+  const playReadout = h('p', { class: 'lab-play__readout' });
   const playEl = h('section', { class: 'lab-playback', 'aria-label': 'Playback of the batch' },
     h('div', { class: 'lab-playback__row' }, playBtn, stopBtn, scrub, timeText),
+    playReadout,
     h('div', { class: 'lab-playback__row lab-playback__row--sub' }, h('label', { class: 'lab-check' }, h('span', { text: 'Speed' }), speed), watchBtn));
 
   // tabs
@@ -224,6 +234,7 @@ export function createLab(el, ctx) {
     plantData: () => data.raw, scenario: () => S.scenario, scenarioId: () => S.scenarioId,
     unitState: () => data.unitState(FERMENTOR, S.scenarioId), unit: () => data.unit(FERMENTOR),
     edits: () => S.edits, values: () => S.resolved?.values ?? {}, run: () => S.run, baseRun: () => S.baseRun,
+    minFont: () => chartLayout().minFont,
     resetNonFeeding: () => {
       S.edits = Object.fromEntries(Object.entries(S.edits).filter(([k]) => k === 'feeding.target_conc' || k === 'feeding.max_n_spikes'));
       invalidate();
@@ -259,7 +270,9 @@ export function createLab(el, ctx) {
   const modelNote = h('p', { class: 'lab-note lab-modelnote' });
 
   const left = h('div', { class: 'lab-left' });
-  const right = h('div', { class: 'lab-right' }, resultsEl, statusEl, chartSec, playEl, tablist, Object.values(tabPanels), footer, modelNote);
+  // chart and playback together: side by side with the plot in "Present" mode
+  const stage = h('div', { class: 'lab-stage' }, chartSec, playEl);
+  const right = h('div', { class: 'lab-right' }, resultsEl, statusEl, stage, tablist, Object.values(tabPanels), footer, modelNote);
   const body = h('div', { class: 'lab-body' }, left, right);
   add(root, bar, body);
   const placeholder = h('div', { class: 'lab-away', hidden: true },
@@ -421,9 +434,10 @@ export function createLab(el, ctx) {
     detailCharts.forEach((c) => c.destroy());
     const def = DETAILS.find((d) => d.id === S.detail);
     detailNote.textContent = def.note;
-    detailCharts = def.panels.map((p) => createLineChart({ height: p.small ? 140 : 200, label: `${p.yLabel} over the batch`,
+    detailCharts = def.panels.map((p) => createLineChart({ height: p.small ? 170 : 240, label: `${p.yLabel} over the batch`,
       onSeek: (t) => seek(t, true), onHover: (t) => syncCursor(t, null) }));
     add(clear(detailHost), detailCharts.map((c) => c.el));
+    layoutCharts();
   }
   function syncCursor(t, from) {
     for (const c of [mainChart, ...detailCharts]) if (c !== from) c.setCursor(t);
@@ -471,6 +485,7 @@ export function createLab(el, ctx) {
     if (document.activeElement !== scrub || clock.playing) scrub.value = tau > 0 ? Math.round(1000 * t / tau) : 1000;
     scrub.setAttribute('aria-valuetext', `${fix(t, 1)} of ${fix(tau, 1)} hours`);
     timeText.textContent = ok ? `${fix(t, 1)} / ${fix(tau, 1)} h` : DASH;
+    playReadout.textContent = ok ? frameAt(S.run, t)?.label ?? '' : '';
     add(clear(playBtn), icon(clock.playing ? 'pause' : 'play'), h('span', { text: clock.playing ? 'Pause' : 'Play' }));
     const ph = ok && playheadShown() ? Math.min(t, xMax()) : null;
     mainChart.setPlayhead(ph);
@@ -542,12 +557,15 @@ export function createLab(el, ctx) {
       const ref = Object.keys(refEdits).length ? simulateBatch(resolveInputs(S.scenario, refEdits).inputs) : S.baseRun;
       const testEdits = applyPatch(S.scenario, {}, e.test({ ...env, refRun: ref }));
       const test = simulateBatch(resolveInputs(S.scenario, testEdits).inputs);
+      // some experiments add a third batch that puts the comparison in context
+      const also = e.also ? simulateBatch(resolveInputs(S.scenario, applyPatch(S.scenario, {}, e.also({ ...env, refRun: ref }))).inputs) : null;
       if (!S.beforeExperiment) S.beforeExperiment = { ...S.edits };
       S.edits = testEdits;
       S.pins = S.pins.filter((p) => !p.experiment);
       S.pins.push({ id: `pin${(pinSeq += 1)}`, name: e.labels.ref.slice(0, 40), run: ref, experiment: true });
+      if (also) S.pins.push({ id: `pin${(pinSeq += 1)}`, name: e.labels.also.slice(0, 40), run: also, experiment: true });
       invalidate();
-      return { ref, test };
+      return { ref, test, also };
     } catch (err) {
       console.error('[lab] experiment failed', err);
       return { error: String(err?.message ?? err) };
@@ -580,20 +598,61 @@ export function createLab(el, ctx) {
     }
     return null;
   }
+  let labWidth = 0;
   function applyWidth(w) {
-    const wide = w >= WIDE_AT;
+    labWidth = w;
+    // "Present" hides the control column: the inputs stay reachable in their tab
+    const wide = w >= WIDE_AT && !S.present;
     root.classList.toggle('lab--wide', wide);
     root.classList.toggle('lab--roomy', w >= 520);
     root.classList.toggle('lab--tight', w < 420);
+    root.classList.toggle('lab--present', S.present);
+    root.classList.toggle('lab--pwide', S.present && w >= PRESENT_WIDE_AT);
+    root.classList.toggle('lab--large', !!dialog);
+    expandBtn.hidden = !ctx.ui?.openDialog || (!dialog && window.innerWidth < 760);
+    if (wide !== S.wide) {
+      S.wide = wide;
+      tabButtons.controls.hidden = wide;
+      if (wide) { add(left, controlsHost); if (S.tab === 'controls') setTab('charts'); } else { add(tabPanels.controls, controlsHost); }
+      setTab(S.tab);
+    }
     const sp = scrollParent(root);
     root.style.setProperty('--lab-view-h', `${sp ? sp.clientHeight : window.innerHeight}px`);
     root.style.setProperty('--lab-bar-h', `${bar.offsetHeight}px`);
-    expandBtn.hidden = !ctx.ui?.openDialog || (!dialog && window.innerWidth < 760);
-    if (wide === S.wide) return;
-    S.wide = wide;
-    tabButtons.controls.hidden = wide;
-    if (wide) { add(left, controlsHost); if (S.tab === 'controls') setTab('charts'); } else { add(tabPanels.controls, controlsHost); }
-    setTab(S.tab);
+    layoutCharts();
+  }
+  /**
+   * Text size, line width and height of every chart for the place the lab is
+   * in: at least 12 px text in the side panel, 14 px in the large view, 16 px
+   * and more in "Present" mode, where the main chart also takes all the height
+   * the view has left under the bar.
+   */
+  function chartLayout() {
+    const sp = scrollParent(root);
+    const viewH = sp ? sp.clientHeight : window.innerHeight;
+    const minFont = S.present ? (labWidth >= 1500 ? 18 : 16) : dialog ? 14 : 12;
+    const lineWidth = S.present ? 2.5 : 2;
+    const grow = S.present ? 1.6 : dialog ? 1.25 : 1;
+    let height = dialog ? clamp(Math.round(viewH * 0.5), 300, 440) : S.wide ? 300 : 250;
+    if (S.present) {
+      const top0 = sp ? root.getBoundingClientRect().top - sp.getBoundingClientRect().top + sp.scrollTop : 0;
+      const beside = labWidth >= PRESENT_WIDE_AT;      // toolbar and readout sit beside the plot
+      height = Math.max(300, Math.floor(viewH - top0 - bar.offsetHeight - (beside ? 0 : chartTools.offsetHeight + 6) - 18));
+    }
+    return { minFont, lineWidth, grow, height };
+  }
+  function layoutCharts() {
+    const L = chartLayout();
+    mainChart.setLayout({ height: L.height, minFont: L.minFont, lineWidth: L.lineWidth });
+    const def = DETAILS.find((d) => d.id === S.detail);
+    detailCharts.forEach((c, i) => c.setLayout({ height: Math.round((def?.panels[i]?.small ? 170 : 240) * L.grow), minFont: L.minFont, lineWidth: L.lineWidth }));
+    if (S.tab === 'plant' && S.run) plantView.update();
+  }
+  function setPresent(on, store = true) {
+    S.present = !!on;
+    if (store) { try { localStorage.setItem(PRESENT_KEY, S.present ? '1' : '0'); } catch { /* storage unavailable: the choice lasts for this visit */ } }
+    presentBtn.setAttribute('aria-pressed', String(S.present));
+    applyWidth(root.getBoundingClientRect().width);
   }
   const ro = typeof ResizeObserver === 'function' ? new ResizeObserver((entries) => applyWidth(entries[0].contentRect.width)) : null;
   ro?.observe(root);
@@ -613,8 +672,10 @@ export function createLab(el, ctx) {
         add(clear(expandBtn), icon('expand'));
         expandBtn.setAttribute('aria-label', 'Open the lab in a large view');
         mo?.disconnect();
+        applyWidth(root.getBoundingClientRect().width);
       };
       dialog = ctx.ui.openDialog({ title: 'Fermentation lab', body: holder, wide: true, onClose: back }) ?? { close() {} };
+      applyWidth(root.getBoundingClientRect().width);
       // shells that do not call onClose: notice when the holder leaves the page
       const mo = typeof MutationObserver === 'function' ? new MutationObserver(() => { if (!holder.isConnected) back(); }) : null;
       mo?.observe(document.body, { childList: true, subtree: true });
@@ -623,7 +684,7 @@ export function createLab(el, ctx) {
     } else if (!open && dialog) {
       const d = dialog;
       d.close();
-      if (dialog === d) { dialog = null; el.insertBefore(root, placeholder); placeholder.hidden = true; }
+      if (dialog === d) { dialog = null; el.insertBefore(root, placeholder); placeholder.hidden = true; applyWidth(root.getBoundingClientRect().width); }
     }
   }
 
@@ -657,6 +718,9 @@ export function createLab(el, ctx) {
   return {
     show() {
       shown = true;
+      // the other lab may have switched "Present" since this one was last shown
+      const p = readPresent();
+      if (p !== S.present) { S.present = p; presentBtn.setAttribute('aria-pressed', String(p)); }
       const id = ctx.state.scenario ?? data.raw.defaultScenario;
       if (!S.scenario || (data.scenario(id) && data.scenario(id) !== S.scenario)) { loadScenario(); dirty = true; }
       applyWidth(root.getBoundingClientRect().width);

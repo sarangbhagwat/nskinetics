@@ -11,7 +11,7 @@
 // distillate spec approaches the azeotrope).
 
 import { lineChart } from '../ui/charts.js';
-import { mccabeChart, legendList, s as svgEl, scale } from './dl_svg.js';
+import { mccabeChart, legendList, s as svgEl, scale, miniHeight } from './dl_svg.js';
 import { h, button, note, comp, wt, sig, degC, kgh, term, units } from './dl_ui.js';
 import { ethanolRectifier, sieveAnalysis } from './dl_plant.js';
 import { azeotropeStudy, alphaCurve } from './dl_analysis.js';
@@ -21,7 +21,7 @@ import { sig as gsig } from './dl_mt.js';
 export function createAzeotropeView(host, lab) {
   const { ctx } = lab;
   const bus = ctx.bus;
-  const lede = h('div', { class: 'dl-lede' });
+  const lede = h('div', { class: 'dl-lede dl-present-hide' });
   const xyHost = h('div', { class: 'dl-chartbox' });
   const xyLegend = h('div');
   const xyNote = h('p', { class: 'dl-small' });
@@ -71,7 +71,7 @@ export function createAzeotropeView(host, lab) {
     const ac = alphaCurve(pc.eq, { n: 200, from: 0, to: 1 });
     const aOpts = {
       series: [{ id: 'a', label: 'α ethanol/water', color: 'var(--c-ethanol)', x: ac.x, y: ac.alpha }],
-      xLabel: 'x, liquid mole fraction ethanol', yLabel: 'α', yScale: 'log', height: 190, xDomain: [0, 1],
+      xLabel: 'x, liquid mole fraction ethanol', yLabel: 'α', yScale: 'log', height: miniHeight(host, 190), xDomain: [0, 1],
       hlines: [{ y: 1, label: 'α = 1', color: 'var(--bad)' }],
       markers: [{ x: az.x, label: 'azeotrope', color: 'var(--bad)' }],
       points: [{ x: xD, y: pc.eq.alpha(xD), label: `${pc.unit.label} x_D`, color: 'var(--text)' }],
@@ -89,7 +89,7 @@ export function createAzeotropeView(host, lab) {
         { id: 'nmin', label: 'Nmin (total reflux)', color: 'var(--text)', x: pts.map((p) => p.y_top), y: pts.map((p) => p.Nmin) },
         { id: 'n12', label: 'N at 1.2 × Rmin (pinch)', color: 'var(--accent)', dashed: true, x: pts.filter((p) => p.N12).map((p) => p.y_top), y: pts.filter((p) => p.N12).map((p) => p.N12) },
       ],
-      xLabel: 'distillate spec x_D (mole fraction ethanol)', yLabel: 'N (steps + 1)', height: 200,
+      xLabel: 'distillate spec x_D (mole fraction ethanol)', yLabel: 'N (steps + 1)', height: miniHeight(host, 200),
       markers: [{ x: xD, label: 'plant' }, { x: az.x, label: 'azeotrope', color: 'var(--bad)' }],
       xDomain: [pts[0].y_top, az.x + (az.x - pts[0].y_top) * 0.04],
       legend: true, ariaLabel: 'Stages needed against the distillate specification approaching the azeotrope',

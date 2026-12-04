@@ -87,14 +87,29 @@ function watchWidth(el, fn) {
  * Display scale of a chart: the SVG is laid out in logical units (fonts and
  * strokes as in distillation.css: text 12 px, data lines >= 2 px) and shown
  * k times larger. k = 1 in the side panel, 1.2 when the chart is at least
- * 600 px wide (large view: text >= 14 px) and 1.4 in present mode (text
+ * 460 px wide (large view: text >= 14 px) and 1.4 in present mode (text
  * >= 16 px, lines >= 2.8 px).
  */
 export function chartScale(el, physicalWidth) {
   if (el?.closest?.('.dl-root--present')) return 1.4;
-  return physicalWidth >= 600 ? 1.2 : 1;
+  return physicalWidth >= 460 ? 1.2 : 1;
 }
 const isPresent = (el) => !!el?.closest?.('.dl-root--present');
+/** Present mode: plot height (chart units) of at least 64 % of the viewport, the whole chart within 90 %. */
+function presentPlotH(natural, k, m) {
+  const vh = window.innerHeight || 720;
+  return Math.max(200, Math.min(Math.max(natural, (vh * 0.64) / k), (vh * 0.9) / k - m.t - m.b));
+}
+
+/**
+ * Height (chart units) of a shared lineChart in the lab. Those charts are
+ * enlarged with CSS zoom (.dl-mini in distillation.css: 1.15 in the side
+ * panel, 1.35 in the large view, 1.55 in present mode); in present mode the
+ * chart takes about half the viewport height.
+ */
+export function miniHeight(el, base = 170) {
+  return isPresent(el) ? Math.max(base, Math.round((window.innerHeight * 0.5) / 1.55)) : base;
+}
 
 /** Annotation font (logical px) and a safe estimate of its character width. */
 export const ANNOT_FS = 12;
@@ -250,7 +265,7 @@ export function mccabeChart(container, { onFocusStep } = {}) {
     const m = { l: 56, r: 12, t: 10, b: 46 };
     const W = w - m.l - m.r;
     // present mode: the plot fills most of the viewport height (square when it fits)
-    const H = isPresent(wrap) ? Math.max(200, Math.min(W, 560, (window.innerHeight * 0.84) / k - m.t - m.b)) : Math.min(W, 520);
+    const H = isPresent(wrap) ? presentPlotH(Math.min(W, 560), k, m) : Math.min(W, 520);
     const totalH = H + m.t + m.b;
     svg.setAttribute('viewBox', `0 0 ${w} ${totalH}`);
     svg.setAttribute('width', pw); svg.setAttribute('height', totalH * k);
@@ -480,7 +495,7 @@ export function txyChart(container) {
     const w = pw / k;
     const m = { l: 56, r: 12, t: 10, b: 46 };
     const W = w - m.l - m.r;
-    const H = isPresent(wrap) ? Math.max(200, Math.min(Math.round(W * 0.78), (window.innerHeight * 0.84) / k - m.t - m.b)) : Math.min(Math.round(W * 0.78), 420);
+    const H = isPresent(wrap) ? presentPlotH(Math.min(Math.round(W * 0.78), 420), k, m) : Math.min(Math.round(W * 0.78), 420);
     svg.setAttribute('viewBox', `0 0 ${w} ${H + m.t + m.b}`);
     svg.setAttribute('width', pw); svg.setAttribute('height', (H + m.t + m.b) * k);
     svg.replaceChildren();

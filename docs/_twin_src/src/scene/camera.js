@@ -18,8 +18,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-// home view: from the south-west at a 3/4 angle (west is left, the process runs left to right)
-const HOME_AZIMUTH = -0.36, HOME_POLAR = 0.93;
+// Home view: from the south-west at a 3/4 angle (west is left, the process
+// runs left to right). The plant is about twice as long as it is deep, so in
+// a free viewport that is taller than wide (a phone, or the desktop with both
+// panels open) that view leaves it as a thin strip: there the camera swings
+// towards the west end and looks along the rack, so the plant runs up the
+// screen and fills it. Candidates are [azimuth, polar]; the first is the default.
+const HOME_VIEWS = [[-0.36, 0.93], [-0.62, 0.9], [-0.88, 0.86], [-1.12, 0.82], [-1.3, 0.8]];
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const _v = new THREE.Vector3(), _s = new THREE.Spherical(), _s2 = new THREE.Spherical();
 
@@ -70,6 +75,27 @@ export class CameraRig {
     this.updateLimits();
   }
 
+  /** Free (uncovered) rectangle of the viewport in pixels. */
+  freeSize() {
+    const { w, h } = this.size, i = this.insets;
+    return { w: Math.max(1, w - i.left - i.right), h: Math.max(1, h - i.top - i.bottom) };
+  }
+
+  /** The home view for the present free viewport: {azimuth, polar, target, distance}. */
+  homeView() {
+    const free = this.freeSize();
+    // a wide viewport always gets the default; a narrow one the candidate that shows the plant largest
+    const views = free.w / free.h >= 1.3 ? HOME_VIEWS.slice(0, 1) : HOME_VIEWS;
+    let best = null;
+    views.forEach(([azimuth, polar], i) => {
+      const dir = new THREE.Vector3().setFromSphericalCoords(1, polar, azimuth);
+      const f = this.fit(this.homeBox, dir, 0.03);
+      const score = f.distance * (1 + 0.04 * i);          // prefer the familiar view unless turning gains something
+      if (!best || score < best.score) best = { azimuth, polar, dir, score, ...f };
+    });
+    return best;
+  }
+
   /**
    * The farthest zoom must always show the whole plant: in a narrow (phone,
    * portrait) viewport or behind wide panels that is much farther away than
@@ -77,9 +103,7 @@ export class CameraRig {
    */
   updateLimits() {
     if (!this.baseMaxDistance || this.homeBox.isEmpty()) return;
-    const target = this.homeBox.getCenter(new THREE.Vector3());
-    const dir = new THREE.Vector3().setFromSphericalCoords(1, HOME_POLAR, HOME_AZIMUTH);
-    this.controls.maxDistance = Math.max(this.baseMaxDistance, 1.3 * this.fitDistance(this.homeBox, target, dir, 0.03));
+    this.controls.maxDistance = Math.max(this.baseMaxDistance, 1.3 * this.homeView().distance);
   }
 
   clampTarget() {
@@ -149,36 +173,75 @@ export class CameraRig {
     this.onChange?.();
   }
 
+  /** Uncovered rectangle of the viewport in NDC, shrunk by `margin` (a fraction of the viewport) on every side. */
+  freeRect(margin = 0) {
+    const { w, h } = this.size;
+    const { left, right, top, bottom } = this.insets;
+    const m = margin * 2;
+    return { x0: (left / w) * 2 - 1 + m, x1: 1 - (right / w) * 2 - m, y0: (bottom / h) * 2 - 1 + m, y1: 1 - (top / h) * 2 - m };
+  }
+
+  /** NDC bounding rectangle of a box seen from `target + dir * d`, or null if a corner is behind the camera. */
+  projectBox(box, target, dir, d, cam = this.camera.clone()) {
+    cam.position.copy(target).addScaledVector(dir, d);
+    cam.lookAt(target);
+    cam.updateMatrixWorld();
+    const r = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity };
+    for (let i = 0; i < 8; i++) {
+      _v.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).applyMatrix4(cam.matrixWorldInverse);
+      if (_v.z > -cam.near) return null;
+      _v.applyMatrix4(cam.projectionMatrix);
+      r.x0 = Math.min(r.x0, _v.x); r.x1 = Math.max(r.x1, _v.x); r.y0 = Math.min(r.y0, _v.y); r.y1 = Math.max(r.y1, _v.y);
+    }
+    return r;
+  }
+
   /**
    * Smallest distance along `dir` (unit vector from the target to the camera)
    * at which every corner of the box is inside the uncovered rectangle.
    */
   fitDistance(box, target, dir, margin = 0.06) {
     const cam = this.camera.clone();
-    const { w, h } = this.size;
-    const { left, right, top, bottom } = this.insets;
-    // uncovered rectangle in NDC, shrunk by the margin
-    const mx = margin * 2, my = margin * 2;
-    const nx0 = (left / w) * 2 - 1 + mx, nx1 = 1 - (right / w) * 2 - mx;
-    const ny0 = (bottom / h) * 2 - 1 + my, ny1 = 1 - (top / h) * 2 - my;
-    const corners = [];
-    for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) corners.push(new THREE.Vector3(x, y, z));
+    const free = this.freeRect(margin);
     const fits = (d) => {
-      cam.position.copy(target).addScaledVector(dir, d);
-      cam.lookAt(target);
-      cam.updateMatrixWorld();
-      for (const c of corners) {
-        _v.copy(c).applyMatrix4(cam.matrixWorldInverse);
-        if (_v.z > -cam.near) return false;
-        _v.applyMatrix4(cam.projectionMatrix);
-        if (_v.x < nx0 || _v.x > nx1 || _v.y < ny0 || _v.y > ny1) return false;
-      }
-      return true;
+      const r = this.projectBox(box, target, dir, d, cam);
+      return !!r && r.x0 >= free.x0 && r.x1 <= free.x1 && r.y0 >= free.y0 && r.y1 <= free.y1;
     };
     let lo = 2, hi = Math.max(50, this.camera.far * 0.45);
     if (!fits(hi)) return hi;
     for (let i = 0; i < 26; i++) { const mid = (lo + hi) / 2; if (fits(mid)) hi = mid; else lo = mid; }
     return hi;
+  }
+
+  /**
+   * Fit a box from direction `dir`: the distance, and a look-at point moved
+   * along the ground so that the box sits in the middle of the uncovered
+   * rectangle (in perspective the near half of a box looks larger than the
+   * far half, so looking at its centre leaves it off-centre and smaller).
+   * @returns {{target: THREE.Vector3, distance: number}}
+   */
+  fit(box, dir, margin = 0.06) {
+    const cam = this.camera.clone();
+    const target = box.getCenter(new THREE.Vector3());
+    let distance = this.fitDistance(box, target, dir, margin);
+    const free = this.freeRect(0);
+    const horizontal = Math.hypot(dir.x, dir.z);
+    if (horizontal > 1e-3 && dir.y > 0.2) {
+      const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
+      for (let i = 0; i < 5; i++) {
+        const r = this.projectBox(box, target, dir, distance, cam);
+        if (!r) break;
+        const ex = (r.x0 + r.x1) / 2 - (free.x0 + free.x1) / 2, ey = (r.y0 + r.y1) / 2 - (free.y0 + free.y1) / 2;
+        if (Math.abs(ex) < 0.004 && Math.abs(ey) < 0.004) break;
+        const halfH = distance * tanHalf, halfW = halfH * this.camera.aspect;
+        // camera right is (dir.z, 0, -dir.x); "forward along the ground" is -(dir.x, 0, dir.z)
+        const sx = (ex * halfW) / horizontal, sz = (ey * halfH) / dir.y / horizontal;
+        target.x += dir.z * sx - dir.x * sz;
+        target.z += -dir.x * sx - dir.z * sz;
+        distance = this.fitDistance(box, target, dir, margin);
+      }
+    }
+    return { target, distance };
   }
 
   /**
@@ -188,18 +251,18 @@ export class CameraRig {
    * @param {object} [opts] {duration, azimuth, polar, margin, minDistance}
    */
   frameBox(box, { duration, azimuth, polar, margin = 0.08, minDistance = 9 } = {}) {
-    const target = box.getCenter(new THREE.Vector3());
     _s.setFromVector3(_v.copy(this.camera.position).sub(this.controls.target));
     const theta = azimuth ?? _s.theta;
     const phi = polar ?? THREE.MathUtils.clamp(_s.phi, 0.72, 1.12);
     const dir = new THREE.Vector3().setFromSphericalCoords(1, phi, theta);
-    const d = Math.max(minDistance, this.fitDistance(box, target, dir, margin));
-    this.flyTo(target.clone().addScaledVector(dir, d), target, duration);
+    const { target, distance } = this.fit(box, dir, margin);
+    this.flyTo(target.clone().addScaledVector(dir, Math.max(minDistance, distance)), target, duration);
   }
 
-  /** The whole plant from the south-west at a 3/4 angle (west is left, the process runs left to right). */
+  /** The whole plant, as large as the free viewport allows (see HOME_VIEWS). */
   home({ duration } = {}) {
-    this.frameBox(this.homeBox, { duration, azimuth: HOME_AZIMUTH, polar: HOME_POLAR, margin: 0.03 });
+    const v = this.homeView();
+    this.flyTo(v.target.clone().addScaledVector(v.dir, v.distance), v.target, duration);
   }
 
   // ----------------------------------------------------------- keyboard

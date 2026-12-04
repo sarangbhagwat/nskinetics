@@ -52,8 +52,8 @@ export const kmolh = (v) => (v == null || !Number.isFinite(v) ? DASH : `${sig(v,
 export { DASH };
 
 /** Button. */
-export function button(text, { icon: ic, cls = '', title, onclick, pressed, label, disabled } = {}) {
-  return h('button', { type: 'button', class: `dl-btn ${cls}`.trim(), title, 'aria-label': label, 'aria-pressed': pressed == null ? null : String(!!pressed), disabled: !!disabled, on: { click: onclick } },
+export function button(text, { icon: ic, cls = '', title, onclick, pressed, label, disabled, 'aria-describedby': describedBy } = {}) {
+  return h('button', { type: 'button', class: `dl-btn ${cls}`.trim(), title, 'aria-label': label, 'aria-describedby': describedBy, 'aria-pressed': pressed == null ? null : String(!!pressed), disabled: !!disabled, on: { click: onclick } },
     ic ? icon(ic) : null, text ? h('span', { text }) : null);
 }
 

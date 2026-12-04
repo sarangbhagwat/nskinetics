@@ -33,7 +33,7 @@ export function createDecanterView(host, lab) {
       legendList([{ label: 'binodal: the two liquid layers', cls: 'dl-lg-binodal' }, { label: 'tie line at the decanter temperature', cls: 'dl-lg-tie', marker: 'circle', markerCls: 'dl-txy__pt' },
         { label: 'decanter feed z', cls: 'dl-lg-none', marker: 'square', markerCls: 'dl-mt__spec' }, { label: 'bubble and dew curves', cls: 'dl-lg-bubble' }]),
       leverHost),
-    h('section', { class: 'dl-card', 'aria-labelledby': 'dl-dc3' }, h('h3', { id: 'dl-dc3', class: 'dl-h3', text: 'What if the decanter ran warmer or colder?' }), tSlider, whatIfHost));
+    h('section', { class: 'dl-card dl-present-hide', 'aria-labelledby': 'dl-dc3' }, h('h3', { id: 'dl-dc3', class: 'dl-h3', text: 'What if the decanter ran warmer or colder?' }), tSlider, whatIfHost));
   host.append(top, body);
   const txy = txyChart(txyHost);
   let lastSid = null;
@@ -49,8 +49,12 @@ export function createDecanterView(host, lab) {
       top.appendChild(note('info', h('p', {}, h('strong', { text: `Scenario “${raw.scenarios[sid]?.label ?? sid}” makes no isobutanol, ` }),
         'so the decanter loop (stripper, decanter, drying column) carries no flow and has no design here.'),
       pick ? h('p', {}, `${ibo.length} scenario${ibo.length > 1 ? 's' : ''} of the data make isobutanol: ${ibo.map((x) => raw.scenarios[x]?.label ?? x).join('; ')}. `,
-        button(`Switch the plant to “${raw.scenarios[pick]?.label ?? pick}”`, { cls: 'dl-btn--primary dl-btn--small', onclick: () => lab.switchScenario(pick, 'to show the isobutanol decanter loop') }),
-        h('span', { class: 'dl-small dl-muted', text: ' This changes the scenario of the whole twin; the lab tells you and offers the way back.' })) : null));
+        button(`Switch the plant to “${raw.scenarios[pick]?.label ?? pick}”`, { cls: 'dl-btn--primary dl-btn--small', 'aria-describedby': 'dl-switch-help',
+          title: 'Switches the whole twin to this scenario: the 3D plant, the top-bar figures and every panel, not only this lab',
+          onclick: () => lab.switchScenario(pick, 'to show the isobutanol decanter loop') }),
+        h('p', { id: 'dl-switch-help', class: 'dl-small' }, h('strong', { text: 'This switches the whole twin, ' }),
+          `not only this lab: the 3D plant, the top-bar figures (production, prices) and every other panel will show “${raw.scenarios[pick]?.label ?? pick}”. `,
+          `A “Switch back to ${raw.scenarios[sid]?.label ?? sid}” button then stays at the top of the lab.`)) : null));
       return;
     }
     body.hidden = false;
@@ -71,7 +75,7 @@ export function createDecanterView(host, lab) {
     const dryerBack = dec.sources.find((s) => s.unit.id === dryer?.id) ?? null;
     const mixer = dec.feedPath.find((u) => u.kind === 'mixer') ?? null;
     const cooler = dec.feedPath.find((u) => u.kind === 'heat_exchanger') ?? null;
-    const W = 380, H = 300;
+    const W = 360, H = 312;   // logical units; text 12 px (see .dl-schem__* in distillation.css)
     const svg = svgEl('svg', { class: 'dl-svg dl-schem__svg', viewBox: `0 0 ${W} ${H}`, role: 'group', 'aria-label': 'Schematic of the decanter loop; units and streams are buttons that select them in 3D' });
     svg.appendChild(svgEl('defs', {}, svgEl('marker', { id: 'dl-arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' }, svgEl('path', { d: 'M0,0L10,5L0,10Z', class: 'dl-schem__head' }))));
     const unitBox = (u, x, y, w, hgt, sub, shape = 'rect') => {
@@ -80,7 +84,7 @@ export function createDecanterView(host, lab) {
       if (shape === 'column') g.appendChild(svgEl('rect', { x, y, width: w, height: hgt, rx: w / 2 }));
       else g.appendChild(svgEl('rect', { x, y, width: w, height: hgt, rx: 4 }));
       g.appendChild(svgEl('text', { x: x + w / 2, y: y + hgt / 2 - (sub ? 2 : -4), 'text-anchor': 'middle', class: 'dl-schem__label', text: u.label }));
-      if (sub) g.appendChild(svgEl('text', { x: x + w / 2, y: y + hgt / 2 + 11, 'text-anchor': 'middle', class: 'dl-schem__sub', text: sub }));
+      if (sub) g.appendChild(svgEl('text', { x: x + w / 2, y: y + hgt / 2 + 12, 'text-anchor': 'middle', class: 'dl-schem__sub', text: sub }));
       const act = () => { lab.select3D(u.id, { cutaway: u.kind === 'distillation_column' }); };
       g.addEventListener('click', act);
       g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act(); } });
@@ -93,44 +97,45 @@ export function createDecanterView(host, lab) {
       g.appendChild(svgEl('path', { d, class: 'dl-schem__pipe', 'marker-end': 'url(#dl-arrow)' }));
       g.appendChild(svgEl('path', { d, class: 'dl-schem__hit' }));
       const txt = lines ?? [`${sig((st?.F_mass ?? 0) / 1000, 3)} t/h`, `${wt(st && st.F_mass ? (st.comp?.Isobutanol ?? 0) / st.F_mass : null)} IBO`];
-      txt.forEach((t, i) => g.appendChild(svgEl('text', { x: lx, y: ly + i * 11, 'text-anchor': anchor, class: 'dl-schem__num', text: t })));
+      txt.forEach((t, i) => g.appendChild(svgEl('text', { x: lx, y: ly + i * 13, 'text-anchor': anchor, class: 'dl-schem__num', text: t })));
       const act = () => lab.select3D(id, { type: 'stream' });
       g.addEventListener('click', act);
       g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act(); } });
       svg.appendChild(g);
     };
-    // geometry
-    const colW = 34, colH = 92;
-    const sx = 20, sy = 96;                         // stripper
-    const mx = 120, my = 30;                        // mixer + cooler
-    const dx = 236, dy = 120;                       // decanter
-    const ryx = 318, ryy = 30;                      // dryer
+    // geometry (logical units; laid out so that 12 px labels never overlap)
+    const colW = 40, colH = 100;
+    const sx = 14, sy = 120;                        // stripper
+    const mx = 112, my = 44, mw = 60, mh = 34;      // mixer + cooler
+    const dx = 206, dy = 150, dw = 64, dh = 38;     // decanter
+    const ryx = 310, ryy = 50;                      // dryer
+    const sxc = sx + colW / 2, mxc = mx + mw / 2, rxc = ryx + colW / 2;
     // feed to stripper
-    stream(stripper?.unit?.ins?.[0], `M${sx + colW / 2},${sy + colH + 34}L${sx + colW / 2},${sy + colH + 2}`, sx + colW / 2 + 6, sy + colH + 24, 'start',
+    stream(stripper?.unit?.ins?.[0], `M${sxc},${sy + colH + 40}L${sxc},${sy + colH + 2}`, sxc + 6, sy + colH + 36, 'start',
       [`feed ${sig((sc.streams[stripper?.unit?.ins?.[0]]?.F_mass ?? 0) / 1000, 3)} t/h`]);
     unitBox(stripper?.unit, sx, sy, colW, colH, null, 'column');
-    // stripper overhead to mixer
-    stream(stripper?.stream, `M${sx + colW / 2},${sy - 2}L${sx + colW / 2},${my + 14}L${mx - 2},${my + 14}`, sx + 2, my - 4, 'start', null);
-    unitBox(mixer ? mixer : cooler, mx, my, 52, 28, mixer && cooler ? `+ ${cooler.label}` : null);
-    // mixer/cooler to decanter
-    stream(dec.feed.id, `M${mx + 26},${my + 30}L${mx + 26},${dy + 16}L${dx - 2},${dy + 16}`, mx + 30, dy - 8, 'start', null);
-    unitBox(dec.unit, dx, dy, 60, 34, degC(dec.T, 0));
+    // stripper overhead to mixer (label above the pipe, left of the mixer)
+    stream(stripper?.stream, `M${sxc},${sy - 2}L${sxc},${my + mh / 2}L${mx - 2},${my + mh / 2}`, sx + 2, my - 18, 'start', null);
+    unitBox(mixer ? mixer : cooler, mx, my, mw, mh, mixer && cooler ? `+ ${cooler.label}` : null);
+    // mixer/cooler to decanter (label left of the vertical pipe, above the stripper)
+    stream(dec.feed.id, `M${mxc},${my + mh + 2}L${mxc},${dy + dh / 2}L${dx - 2},${dy + dh / 2}`, mxc - 6, my + mh + 22, 'end', null);
+    unitBox(dec.unit, dx, dy, dw, dh, degC(dec.T, 0));
     // organic to dryer
-    stream(dec.organic.id, `M${dx + 50},${dy - 2}L${dx + 50},${ryy + colH / 2}L${ryx - 2},${ryy + colH / 2}`, dx + 46, dy - 36, 'end',
+    stream(dec.organic.id, `M${dx + dw - 14},${dy - 2}L${dx + dw - 14},${ryy + colH / 2}L${ryx - 2},${ryy + colH / 2}`, dx + dw - 20, dy - 32, 'end',
       ['organic', `${sig(dec.organic.st.F_mass / 1000, 3)} t/h`, `${wt(dec.organic.bin.w)}`]);
     unitBox(dryer, ryx, ryy, colW, colH, null, 'column');
     // dryer overhead back to the mixer
-    if (dryerBack) stream(dryerBack.stream, `M${ryx + colW / 2},${ryy - 2}L${ryx + colW / 2},${14}L${mx + 26},${14}L${mx + 26},${my - 2}`, (ryx + mx) / 2 + 20, 7, 'middle',
+    if (dryerBack) stream(dryerBack.stream, `M${rxc},${ryy - 2}L${rxc},${22}L${mxc},${22}L${mxc},${my - 2}`, (rxc + mxc) / 2, 14, 'middle',
       [`overhead ${sig((sc.streams[dryerBack.stream]?.F_mass ?? 0) / 1000, 3)} t/h, ${wt((sc.streams[dryerBack.stream]?.comp?.Isobutanol ?? 0) / (sc.streams[dryerBack.stream]?.F_mass || 1))}`]);
     // product
-    if (dec.product) stream(dec.product.id, `M${ryx + colW / 2},${ryy + colH + 2}L${ryx + colW / 2},${ryy + colH + 60}`, ryx + colW / 2 - 4, ryy + colH + 74, 'end',
+    if (dec.product) stream(dec.product.id, `M${rxc},${ryy + colH + 2}L${rxc},${ryy + colH + 56}`, W - 4, ryy + colH + 72, 'end',
       ['product', `${sig(dec.product.st.F_mass / 1000, 3)} t/h`, `${wt(dec.product.purity_w)}`]);
     // aqueous to recycle
-    stream(dec.aqueous.id, `M${dx + 10},${dy + 36}L${dx + 10},${H - 30}L${sx + colW + 60},${H - 30}`, dx + 4, H - 48, 'end',
+    stream(dec.aqueous.id, `M${dx + 14},${dy + dh + 2}L${dx + 14},${H - 12}L${sx + colW + 50},${H - 12}`, dx + 8, H - 34, 'end',
       [`aqueous → ${dec.aqueous.dest?.label ?? 'recycle'}`, `${sig(dec.aqueous.st.F_mass / 1000, 3)} t/h, ${wt(dec.aqueous.bin.w)}`]);
     // stripper bottoms
     const sb = stripper?.unit?.outs?.find((o) => o && o !== stripper.stream);
-    if (sb) stream(sb, `M${sx + colW},${sy + colH - 8}L${sx + colW + 40},${sy + colH - 8}`, sx + colW + 4, sy + colH + 4, 'start', [`bottoms ${wt((sc.streams[sb]?.comp?.Isobutanol ?? 0) / (sc.streams[sb]?.F_mass || 1))}`]);
+    if (sb) stream(sb, `M${sx + colW},${sy + colH - 10}L${sx + colW + 36},${sy + colH - 10}`, sx + colW + 4, sy + colH + 8, 'start', [`bottoms ${wt((sc.streams[sb]?.comp?.Isobutanol ?? 0) / (sc.streams[sb]?.F_mass || 1))}`]);
     schemHost.replaceChildren(svg);
     const highlight = () => bus.emit('scene:highlight', { units: [stripper?.unit?.id, mixer?.id, cooler?.id, dec.unit.id, dryer?.id].filter(Boolean), streams: [stripper?.stream, dec.feed.id, dec.organic.id, dec.aqueous.id, dryerBack?.stream, dec.product?.id].filter(Boolean) });
     schemNote.replaceChildren(

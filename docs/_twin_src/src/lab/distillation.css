@@ -130,7 +130,7 @@
 .dl-tip__row b { font-weight: 650; font-variant-numeric: tabular-nums; }
 
 /* legend */
-.dl-legend { list-style: none; margin: 6px 0 4px; padding: 0; display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: 11.5px; color: var(--muted); }
+.dl-legend { list-style: none; margin: 6px 0 4px; padding: 0; display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: 12.5px; color: var(--muted); }
 .dl-legend li { display: inline-flex; align-items: center; gap: 5px; }
 .dl-legend__sw { flex: none; overflow: visible; }
 .dl-lg-eq { stroke: var(--lk, var(--c-ethanol)); stroke-width: 2.6; }
@@ -231,20 +231,20 @@
 
 /* schematic */
 .dl-schem { width: 100%; }
-.dl-schem__svg { display: block; width: 100%; max-width: 440px; margin: 0 auto; }
+.dl-schem__svg { display: block; width: 100%; max-width: 520px; margin: 0 auto; }
 .dl-schem__unit rect { fill: var(--surface-2); stroke: var(--text); stroke-width: 1.4; }
 .dl-schem__unit { cursor: pointer; }
 .dl-schem__unit:hover rect, .dl-schem__unit:focus-visible rect { stroke: var(--accent); stroke-width: 2.4; }
 .dl-schem__unit:focus-visible { outline: none; }
-.dl-schem__label { fill: var(--text); font-size: 11px; font-weight: 700; }
-.dl-schem__sub { fill: var(--muted); font-size: 9.5px; }
+.dl-schem__label { fill: var(--text); font-size: 12.5px; font-weight: 700; }
+.dl-schem__sub { fill: var(--muted); font-size: 11.5px; }
 .dl-schem__pipe { fill: none; stroke: var(--c-isobutanol); stroke-width: 2.2; }
 .dl-schem__hit { fill: none; stroke: transparent; stroke-width: 12; }
 .dl-schem__head { fill: var(--c-isobutanol); }
 .dl-schem__stream { cursor: pointer; }
 .dl-schem__stream:hover .dl-schem__pipe, .dl-schem__stream:focus-visible .dl-schem__pipe { stroke: var(--accent); stroke-width: 3; }
 .dl-schem__stream:focus-visible { outline: none; }
-.dl-schem__num { fill: var(--text); font-size: 9.5px; font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
+.dl-schem__num { fill: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
 
 /* questions */
 .dl-qs { margin: 0; padding: 0 0 0 20px; display: grid; gap: 12px; }
@@ -260,3 +260,29 @@ textarea.dl-copyarea.dl-copyarea { width: 100%; font-family: var(--font-mono); f
 @media (prefers-reduced-motion: reduce) {
   .dl-root * { transition: none !important; animation: none !important; }
 }
+
+/* ---------------------------------------------------------------- shared line charts: readable text
+   (src/ui/charts.js draws 10.5-11 px text and 2 px lines in chart units; the lab enlarges the whole chart) */
+.dl-root .dl-mini { zoom: 1.15; }
+@container dl (min-width: 500px) { .dl-root .dl-mini { zoom: 1.35; } }
+
+/* ---------------------------------------------------------------- present mode (projector)
+   Toggled by the "Present" header button (aria-pressed, localStorage tw.lab.present).
+   Controls and secondary tables are hidden; a one-line results strip stays; diagrams
+   fill the panel (sizes in dl_svg.js: chartScale and miniHeight); text >= 16 px. */
+.dl-present-strip { display: none; }
+.dl-root--present .dl-present-strip { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 8px; font-variant-numeric: tabular-nums; }
+.dl-root--present .dl-present-strip small { color: var(--muted); font-weight: 600; }
+.dl-root.dl-root--present .dl-present-hide,
+.dl-root.dl-root--present .dl-o2, .dl-root.dl-root--present .dl-o3, .dl-root.dl-root--present .dl-o5,
+.dl-root.dl-root--present .dl-table, .dl-root.dl-root--present .dl-tablewrap,
+.dl-root.dl-root--present .dl-slider { display: none !important; }
+.dl-root.dl-root--present .dl-mtgrid, .dl-root.dl-root--present .dl-azgrid, .dl-root.dl-root--present .dl-decgrid { grid-template-columns: minmax(0, 1fr); }
+.dl-root.dl-root--present .dl-mtgrid > .dl-col { display: contents; }
+.dl-root.dl-root--present .dl-mini { zoom: 1.55; }
+.dl-root.dl-root--present .dl-minis { grid-template-columns: minmax(0, 1fr); }
+.dl-root.dl-root--present .dl-schem__svg { max-width: 760px; }
+.dl-root.dl-root--present { font-size: 16px; }
+.dl-root.dl-root--present :is(p, li, td, th, small, label, dd, dt, summary, h3, h4, .dl-btn, .dl-tab, .dl-seg__btn, .dl-select, .dl-note, .dl-legend, .dl-mt__caption) { font-size: 16px; }
+.dl-root.dl-root--present .dl-h3 { font-size: 18px; }
+.dl-root .dl-present-btn[aria-pressed="true"] { background: var(--accent); color: var(--accent-contrast); border-color: var(--accent); }

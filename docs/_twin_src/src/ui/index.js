@@ -37,7 +37,7 @@ import { mountAbout, shortcutList } from './about.js';
 import { openCompareDialog } from './compare.js';
 import { OVERLAYS } from '../core/overlays.js';
 
-const LS = { theme: 'tw.theme', welcome: 'tw.welcome.dismissed', side: 'tw.panel.side', insp: 'tw.panel.inspector' };
+const LS = { theme: 'tw.theme', welcome: 'tw.welcome.dismissed', side: 'tw.panel.side', insp: 'tw.panel.inspector', inspUser: 'tw.panel.inspector.user' };
 const BREAK = { phone: 600, compact: 1000 };
 
 export function createUI(root, ctx) {
@@ -69,7 +69,9 @@ export function createUI(root, ctx) {
   const main = h('main', { class: 'tw-main' }, viewport, vpUI, rail, side, inspEl, inspToggle, bottomNav);
   const skip = h('a', { class: 'tw-skip', href: '#tw-viewport', text: 'Skip to the 3D view',
     on: { click: (e) => { e.preventDefault(); viewport.tabIndex = -1; viewport.focus(); } } });
-  const shell = h('div', { class: 'tw-shell' }, skip, topbarEl, main);
+  const skipWs = h('a', { class: 'tw-skip', href: '#tw-workspaces', text: 'Skip to the workspaces',
+    on: { click: (e) => { e.preventDefault(); (rail.querySelector('[role="tab"][tabindex="0"]') ?? rail.querySelector('[role="tab"]'))?.focus(); } } });
+  const shell = h('div', { class: 'tw-shell' }, skip, skipWs, topbarEl, main);
   const toastRegion = h('div', { class: 'tw-toasts', 'aria-live': 'polite', 'aria-relevant': 'additions' });
   const dialogLayer = h('div', { class: 'tw-dialogs' });
   const tipEl = h('div', { class: 'tw-tooltip', role: 'tooltip', hidden: true });
@@ -102,8 +104,13 @@ export function createUI(root, ctx) {
   // -------------------------------------------------------------- layout
   const panels = {
     side: { open: true, width: 360, wide: false, ...store.get(LS.side, {}) },
-    insp: { open: true, width: 380, ...store.get(LS.insp, {}) },
+    insp: { open: false, width: 380, ...store.get(LS.insp, {}) },
   };
+  // The inspector starts collapsed (more room for the 3D view) and opens on
+  // the first selection, unless the user has explicitly opened or closed it:
+  // that choice (tw.panel.inspector.user) is kept across visits.
+  const inspUser = store.get(LS.inspUser, null);
+  panels.insp.open = inspUser ?? !!state.selection;
   let mode = 'wide';
   let scene = null;
   let isReady = false;
@@ -188,6 +195,12 @@ export function createUI(root, ctx) {
     store.set(LS.side, { width: panels.side.width, wide: panels.side.wide });
     store.set(LS.insp, { width: panels.insp.width });
   };
+  let inspUserChoice = inspUser;
+  /** A panel change the user asked for (button, shortcut): remembered for the inspector. */
+  function userPanel(which, open) {
+    if (which === 'insp') { inspUserChoice = open; store.set(LS.inspUser, open); }
+    setPanel(which, open);
+  }
   function setPanel(which, open) {
     const p = panels[which];
     if (p.open === open) { layout(); return; }
@@ -197,7 +210,7 @@ export function createUI(root, ctx) {
   }
   sideClose.addEventListener('click', () => { setPanel('side', false); railTabs.get(state.workspace)?.focus(); });
   sideExpand.addEventListener('click', () => { panels.side.wide = !panels.side.wide; panels.side.autoWide = false; persist(); layout(); });
-  inspToggle.addEventListener('click', () => { setPanel('insp', true); inspEl.querySelector('.tw-insp__body')?.focus({ preventScroll: true }); });
+  inspToggle.addEventListener('click', () => { userPanel('insp', true); inspEl.querySelector('.tw-insp__body')?.focus({ preventScroll: true }); });
 
   function resizer(handle, which, sign) {
     let startX = 0; let startW = 0;
@@ -328,7 +341,7 @@ export function createUI(root, ctx) {
     bottomNav.replaceChildren(
       btn(ws?.title ?? 'Workspaces', 'menu', panels.side.open, () => setPanel('side', !panels.side.open)),
       btn('3D view', 'plant', !panels.side.open && !panels.insp.open, () => { panels.side.open = false; panels.insp.open = false; layout(); }),
-      btn('Inspector', 'panelRight', panels.insp.open, () => setPanel('insp', !panels.insp.open)),
+      btn('Inspector', 'panelRight', panels.insp.open, () => userPanel('insp', !panels.insp.open)),
     );
   }
 
@@ -339,7 +352,8 @@ export function createUI(root, ctx) {
     if (open && sel && !panels.insp.open) setPanel('insp', true);
   }
   bus.on('state:selection', ({ value }) => {
-    if (value && !panels.insp.open && mode === 'wide') setPanel('insp', true);
+    // selections from the 3D view: open the inspector unless the user closed it
+    if (value && !panels.insp.open && mode === 'wide' && inspUserChoice !== false) setPanel('insp', true);
   });
 
   // ------------------------------------------------------------- the rest
@@ -361,7 +375,7 @@ export function createUI(root, ctx) {
 
   const topbar = createTopbar(topbarEl, ctx, ui);
   const legend = createLegend(vpUI, ctx, ui);
-  const inspector = createInspector(inspEl, ctx, ui, { close: () => setPanel('insp', false) });
+  const inspector = createInspector(inspEl, ctx, ui, { close: () => userPanel('insp', false) });
 
   registerWorkspace({ id: 'explore', title: 'Explore', icon: 'explore', order: 0, mount: (el) => mountExplore(el, ctx, ui) });
   let econ = null;
@@ -406,7 +420,7 @@ export function createUI(root, ctx) {
       setState({ overlay: ids[(i + (k === 'O' ? -1 : 1) + ids.length) % ids.length] });
     } else if (k === 'c') ui.openCompare();
     else if (k === '[') setPanel('side', !panels.side.open);
-    else if (k === ']') setPanel('insp', !panels.insp.open);
+    else if (k === ']') userPanel('insp', !panels.insp.open);
     else if (k === '/') { if (openWorkspace('explore')) requestAnimationFrame(() => workspaces.get('explore')?.el.querySelector('input[type="search"]')?.focus()); }
     else if (k === ',' || k === '.') {
       const ids = ctx.data.scenarioIds;

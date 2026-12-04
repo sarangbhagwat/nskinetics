@@ -11,29 +11,49 @@ import { h } from './dom.js';
 import { section, kv, pill } from './widgets.js';
 import { num } from './format.js';
 
-export const SHORTCUTS = [
-  ['?', 'Show this list'],
-  ['/', 'Search units and streams (Explore)'],
-  ['1 – 9', 'Open a workspace by its position in the left rail'],
-  ['[  ]', 'Collapse or open the workspace panel / the inspector'],
-  ['Esc', 'Close a dialog or menu; otherwise clear the selection'],
-  ['H', 'Home view: the whole plant'],
-  ['O  Shift+O', 'Next / previous colour overlay'],
-  ['L', 'Labels on or off'],
-  ['F', 'Flow animation on or off'],
-  ['X', 'Cutaway view on or off'],
-  ['T', 'Theme: auto, light, dark'],
-  [',  .', 'Previous / next scenario'],
-  ['C', 'Compare all scenarios'],
-  ['Tab', 'Move between controls; Enter or Space activates'],
-  ['← →', 'In a chart: move the read-out cursor (Shift: bigger steps)'],
+/** Keyboard help, by where the keys act: [group, [[keys, action]]]. Keys separated by two spaces render as separate <kbd>. */
+export const SHORTCUT_GROUPS = [
+  ['Anywhere (outside text fields)', [
+    ['?', 'Show this list'],
+    ['/', 'Search units and streams (Explore)'],
+    ['1 – 9', 'Open a workspace by its position in the left rail'],
+    ['[  ]', 'Collapse or open the workspace panel / the inspector'],
+    ['Esc', 'Close a dialog or menu; otherwise clear the selection'],
+    ['H', 'Home view: the whole plant'],
+    ['O  Shift+O', 'Next / previous colour overlay'],
+    ['L', 'Labels on or off'],
+    ['F', 'Flow animation on or off'],
+    ['X', 'Cutaway view on or off'],
+    ['T', 'Theme: auto, light, dark'],
+    [',  .', 'Previous / next scenario'],
+    ['C', 'Compare all scenarios'],
+    ['Tab', 'Move between controls; Enter or Space activates. The first Tab offers "Skip to the 3D view" and "Skip to the workspaces"'],
+  ]],
+  ['In the 3D view (click it or use "Skip to the 3D view" first)', [
+    ['←  →  ↑  ↓', 'Orbit around the plant (Shift: finer steps)'],
+    ['+  −', 'Zoom in / out'],
+    ['F', 'Frame the selected unit or stream (the whole plant if nothing is selected)'],
+    ['H', 'Home view'],
+    ['Esc', 'Clear the selection'],
+  ]],
+  ['During a guided tour', [
+    ['←  →', 'Previous / next stop of the tour'],
+    ['Esc', 'Leave the tour'],
+  ]],
+  ['Charts, tables and lists', [
+    ['←  →', 'In a chart: move the read-out cursor (Shift: bigger steps; Home, End: ends)'],
+    ['↑  ↓', 'In a table with clickable rows: move between rows; Enter inspects the row'],
+    ['←  →', 'In the indicator strip (top) and in tab rows: move between items'],
+  ]],
 ];
+/** Flat list, kept for callers that want one table. */
+export const SHORTCUTS = SHORTCUT_GROUPS.flatMap(([, rows]) => rows);
 
 export function shortcutList() {
-  return h('table', { class: 'tw-table tw-table--dense tw-shortcuts' },
-    h('caption', { class: 'tw-sr', text: 'Keyboard shortcuts' }),
+  return h('div', { class: 'tw-shortcuts' }, ...SHORTCUT_GROUPS.map(([g, rows]) => h('table', { class: 'tw-table tw-table--dense' },
+    h('caption', { class: 'tw-shortcuts__group', text: g }),
     h('thead', {}, h('tr', {}, h('th', { scope: 'col', text: 'Key' }), h('th', { scope: 'col', text: 'Action' }))),
-    h('tbody', {}, ...SHORTCUTS.map(([k, v]) => h('tr', {}, h('td', {}, ...k.split(/\s{2,}/).map((x) => h('kbd', { text: x }))), h('td', { text: v })))));
+    h('tbody', {}, ...rows.map(([k, v]) => h('tr', {}, h('td', {}, ...k.split(/\s{2,}/).map((x) => h('kbd', { text: x }))), h('td', { text: v })))))));
 }
 
 const DOCS = 'https://nskinetics.readthedocs.io/en/latest/';

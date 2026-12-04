@@ -206,3 +206,18 @@ export function money(x, perYear = false) {
   if (a >= 1e3) return `${formatValue(x / 1e3, ['sig3'])}${NBSP}k$${sfx}`;
   return `${formatValue(x, ['sig3'])}${NBSP}$${sfx}`;
 }
+
+/** Abbreviations used in scenario names, expanded for students. */
+export const JARGON = [
+  ['PI', 'profitability index (the campaign that optimised the plant for profit)'],
+  ['TRY', 'titer, rate and yield'],
+];
+/** Expansions of the abbreviations found in a text: [[abbr, meaning]]. */
+export function jargonIn(text) {
+  const t = String(text ?? '');
+  return JARGON.filter(([a]) => new RegExp(`(^|[^A-Za-z])${a}([^A-Za-z]|$)`).test(t));
+}
+/** "PI = profitability index …; TRY = titer, rate and yield", or ''. */
+export function jargonLine(text) {
+  return jargonIn(text).map(([a, m]) => `${a} = ${m}`).join('; ');
+}

@@ -282,6 +282,26 @@ export function mountTours(el, rt) {
 
   // ---------------------------------------------------------- player
   let els = null;
+  // The player fills the visible height of the panel, so its navigation sits
+  // at the bottom edge on short stops too: --lrn-port is that height.
+  let portObserver = null;
+  function trackPort() {
+    if (portObserver || typeof ResizeObserver !== 'function') return;
+    let scroller = null;
+    for (let p = root.parentElement; p; p = p.parentElement) {
+      const oy = getComputedStyle(p).overflowY;
+      if (oy === 'auto' || oy === 'scroll') { scroller = p; break; }
+    }
+    if (!scroller) return;
+    const fit = () => {
+      if (root.offsetParent === null) return;
+      const above = root.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientTop + scroller.scrollTop;
+      root.style.setProperty('--lrn-port', `${Math.max(0, Math.floor(scroller.clientHeight - above))}px`);
+    };
+    portObserver = new ResizeObserver(fit);
+    portObserver.observe(scroller);
+    fit();
+  }
   function player() {
     const tour = session.tour;
     const n = tour.stops.length;
@@ -315,25 +335,32 @@ export function mountTours(el, rt) {
       onclick: () => { ctl.pauseAuto(); ctl.goTo(i); },
     }, h('span', { class: 'lrn-stoplist__n', text: String(i + 1) }), h('span', { class: 'lrn-stoplist__t', text: s.title }),
     h('span', { class: 'lrn-stoplist__seen' })))));
+    // The navigation is the last child and sticks to the bottom of the panel:
+    // Back, the position and Next stay in view however long the stop is.
     const el2 = h('article', { class: 'lrn-tour-player', 'aria-label': `Tour: ${tour.title}` },
-      h('div', { class: 'lrn-player__bar' },
-        button({ icon: 'chevronLeft', label: 'All tours', small: true, kind: 'ghost' }, () => ctl.exit()),
-        h('span', { class: 'lrn-auto__wrap' }, autoNote, autoBtn)),
-      h('div', { class: 'lrn-eyebrow' }, icon('route'), h('span', { text: tour.title })),
-      dots,
-      autoBar,
-      h('div', { class: 'lrn-stop' }, count, heading, chips, notice, body, question),
-      h('div', { class: 'lrn-nav' }, back, next),
-      h('div', { class: 'lrn-actions lrn-actions--quiet' },
-        button({ icon: 'restart', label: 'Restart', small: true, kind: 'ghost' }, () => { ctl.pauseAuto(); ctl.restart(); }),
-        button({ icon: 'close', label: 'Leave the tour', small: true, kind: 'ghost' }, () => ctl.exit())),
-      section(rt.progress, 'tour.stops', `All ${n} stops`, stopsList, { open: false }));
+      h('div', { class: 'lrn-player__main' },
+        h('div', { class: 'lrn-player__bar' },
+          button({ icon: 'chevronLeft', label: 'All tours', small: true, kind: 'ghost' }, () => ctl.exit()),
+          h('span', { class: 'lrn-auto__wrap' }, autoNote, autoBtn)),
+        h('div', { class: 'lrn-eyebrow' }, icon('route'), h('span', { text: tour.title })),
+        dots,
+        autoBar,
+        h('div', { class: 'lrn-stop' }, heading, chips, notice, body, question),
+        h('div', { class: 'lrn-actions lrn-actions--quiet' },
+          button({ icon: 'restart', label: 'Restart', small: true, kind: 'ghost' }, () => { ctl.pauseAuto(); ctl.restart(); }),
+          button({ icon: 'close', label: 'Leave the tour', small: true, kind: 'ghost' }, () => ctl.exit())),
+        section(rt.progress, 'tour.stops', `All ${n} stops`, stopsList, { open: false })),
+      h('footer', { class: 'lrn-tourfoot' },
+        h('div', { class: 'lrn-nav', role: 'group', 'aria-label': 'Tour navigation' }, back, count, next),
+        h('p', { class: 'lrn-tourfoot__keys' }, h('kbd', { text: '←' }), ' ', h('kbd', { text: '→' }), ' keys step through stops · ', h('kbd', { text: 'Esc' }), ' leaves')));
     // any interaction with the player other than the auto-play button pauses auto-play
     for (const type of ['pointerdown', 'wheel', 'touchstart']) {
       el2.addEventListener(type, (ev) => { if (!ev.target.closest?.('.lrn-auto')) ctl.pauseAuto(); }, { passive: true });
     }
     els = { el: el2, dots, autoBtn, autoNote, autoBar, heading, count, chips, notice, body, question, back, next, stopsList };
     clear(root).append(el2);
+    root.classList.add('is-playing');
+    trackPort();
     ctl.watchPlayer(el2);
   }
 
@@ -382,7 +409,7 @@ export function mountTours(el, rt) {
       mark.replaceChildren(rec.seen.includes(k) && k !== i ? icon('check') : '');
     });
     els.count.textContent = `Stop ${i + 1} of ${n}`;
-    els.heading.textContent = stop.title;
+    els.heading.replaceChildren(h('span', { class: 'lrn-visually-hidden', text: `Stop ${i + 1} of ${n}: ` }), stop.title);
 
     // what this stop set in the plant
     clear(els.chips);
@@ -395,8 +422,8 @@ export function mountTours(el, rt) {
         onclick: () => { ctl.pauseAuto(); rt.show(stop.focus); },
       }, icon('locate'), rt.refTitle(stop.focus)));
     }
-    if (stop.overlay && stop.overlay !== 'none') {
-      els.chips.append(h('span', { class: 'lrn-meta__item' }, icon('eye'), `Overlay: ${stop.overlay.replace(/_/g, ' ')}`));
+    if (v.overlay && v.overlay !== 'none') {
+      els.chips.append(h('span', { class: 'lrn-meta__item' }, icon('eye'), `Overlay: ${v.overlay.replace(/_/g, ' ')}`));
     }
 
     // scenario notices: a switch made by the tour, or a mismatch made by the student
@@ -452,7 +479,7 @@ export function mountTours(el, rt) {
       ctl.focusNext = false;
       return;
     }
-    if (ev.type === 'exit') { els = null; lastTourId = ev.id; catalogue(); return; }
+    if (ev.type === 'exit') { els = null; lastTourId = ev.id; root.classList.remove('is-playing'); catalogue(); return; }
     if (ev.type === 'auto') { renderAuto(); return; }
     if (ev.type === 'user-scenario') renderStop();
   });
@@ -462,7 +489,7 @@ export function mountTours(el, rt) {
   if (session.active) { player(); renderStop({ focus: false }); } else catalogue();
 
   return {
-    show() { if (session.active) ctl.watchPlayer(els?.el || null); },
+    show() { if (session.active) { trackPort(); ctl.watchPlayer(els?.el || null); } },
     hide() {},
     open(id, stop) { return ctl.start(id, stop); },
   };
