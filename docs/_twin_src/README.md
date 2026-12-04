@@ -17,7 +17,9 @@ tools, like `docs/_demo_src`.
 | --- | --- |
 | `export_plant_data.py` | Runs the real BioSTEAM flowsheet and writes `data/plant_data.json` (needs the `isobutanol` extra). |
 | `data/plant_data.json` | Everything the twin shows: topology, per-scenario stream and unit results, fermentation trajectories, TEA, phase-equilibrium curves. Committed, so the twin rebuilds without the simulation stack. |
-| `data/kinetics_reference.json` | RoadRunner reference trajectories used by the JavaScript kinetics tests. |
+| `data/kinetics_reference.json`, `data/kinetics_range_audit.json`, `data/fermentation_reference.json` | Test fixtures: RoadRunner output for reference cases, for every end of every lab input range, and for the ten plant scenarios. They hold sampled rows plus column ranges; `tests/reference_io.mjs` reads them. Not bundled into the page. |
+| `tools/gen_envelopes.mjs` | Writes `src/scene/generated/envelopes.json`, the outline of every unit in every scenario (run by the build). |
+| `tests/e2e/` | Browser checks, run by hand with Playwright: `scene_check.mjs` (3D scene), `app_check.mjs` (whole page, all workspaces and scenarios, deep links, no WebGL), `lab_check.mjs` (fermentation lab without WebGL). |
 | `src/core/app.js` | Shared context: event bus, state, data access. |
 | `src/kinetics/` | JavaScript port of the *S. cerevisiae* fed-batch model and of the `V406` feeding and aeration logic. Pure functions, no DOM. |
 | `src/equipment/` | Procedural 3D equipment library (one builder per equipment kind). |
@@ -37,7 +39,20 @@ npm install            # three + esbuild (dev only; node_modules is gitignored)
 npm test               # node --test tests/*.test.mjs
 npm run bench          # strict kinetics timing budgets (opt-in)
 npm run build          # -> ../source/_static/digital_twin.html
+node tests/e2e/scene_check.mjs ../source/_static/digital_twin.html   # needs Playwright
+node tests/e2e/app_check.mjs                                         # needs Playwright
 ```
+
+`npm test` asserts no wall-clock time (it bounds the integrator's work
+instead), so it passes on a loaded machine; `npm run bench` asserts the timing
+budgets. `tests/build.test.mjs` fails when the committed page is not the build
+of the source: rebuild and commit the page with every source change. The
+kinetics fixtures are regenerated with `tests/make_kinetics_reference.py`
+(reference cases) and `tests/make_range_audit_cases.mjs` followed by
+`tests/make_kinetics_reference.py --audit` (range audit); set
+`NSK_REFERENCE_DIR` to validate freshly generated files before they replace
+the stored ones. A negative-control test shows the fixtures still reject a
+0.1 % change in a rate constant.
 
 Regenerate the data (a few minutes per scenario; one simulating process at a
 time, see `docs/source/case_studies/isobutanol/running_analyses.rst`):

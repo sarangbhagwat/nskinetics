@@ -74,12 +74,16 @@ const workspaces = (page) => page.evaluate(() => [...document.querySelectorAll('
 async function walk(page, label) {
   const bad = [];
   for (const id of await workspaces(page)) {
-    await page.click(`#${id}`);
+    const t0 = Date.now();
+    // A DOM click: Playwright's own click waits for the page to go quiet, which
+    // a software-rendered 3D view may not do in time.
+    await page.evaluate((tab) => document.getElementById(tab).click(), id);
     await page.waitForTimeout(350);
     const text = await page.evaluate((tab) => {
       const panel = document.getElementById(document.getElementById(tab).getAttribute('aria-controls'));
       return panel ? panel.innerText : null;
     }, id);
+    if (process.env.TWIN_E2E_VERBOSE) console.log(`       ${label} ${id}: ${Date.now() - t0} ms`);
     if (text == null || text.trim().length < 40) bad.push(`${label} ${id}: empty`);
     else {
       // Glossary and exercises legitimately print the words "null" (hypothesis) or "undefined" nowhere; keep it strict.
@@ -101,6 +105,7 @@ try {
     const bad = [];
     const tracePriced = [];
     for (const sc of scenarios) {
+      const t0 = Date.now();
       await page.selectOption('.tw-select--scenario', sc);
       await page.waitForTimeout(900);
       bad.push(...await walk(page, sc));
@@ -108,6 +113,7 @@ try {
       const m = kpi.match(BAD);
       if (m) bad.push(`${sc} top bar: "${kpi.slice(Math.max(0, m.index - 40), m.index + 30).replace(/\s+/g, ' ')}"`);
       // A selling price above 50 $/kg can only be a trace product's.
+      if (process.env.TWIN_E2E_VERBOSE) console.log(`     ${sc}: ${Date.now() - t0} ms`);
       for (const t of kpi.matchAll(/MPSP[^\n]*\n\s*([\d,.]+)\s*\$\/kg/g)) if (Number(t[1].replace(/,/g, '')) > 50) tracePriced.push(`${sc}: ${t[0].replace(/\s+/g, ' ')}`);
     }
     check('every workspace renders clean text in every scenario', bad.length === 0, bad.slice(0, 6).join('\n       '));
