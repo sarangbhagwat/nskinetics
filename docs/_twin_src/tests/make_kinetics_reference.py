@@ -165,6 +165,17 @@ def build_cases(defaults):
                           threshold_conc=189.19244688495075, spike_conc=600.0,
                           max_n_spikes=1, tau_max=120.0),
              aeration=v406_aeration),
+        dict(id='opt_PI_TRY_informed_no_ALS', coarse=True,
+             description='opt_PI_TRY_informed with the isobutanol branch entry switched off '
+                         '(k_13 = 0) and its weak Pdc: pyruvate piles up to ~59 g/L, then '
+                         'drains through r3 after the glucose is gone and must stop AT zero. '
+                         'r3 is even in pyruvate (pyr^4), so a stepper that jumps over the '
+                         'narrow zero keeps draining it to large negative values.',
+             parameters={**TRY, 'k_13': 0.0}, initial=dict(s_glu=193.9, x=0.0035),
+             feeding=dict(target_conc=194.19244688495075,
+                          threshold_conc=189.19244688495075, spike_conc=600.0,
+                          max_n_spikes=1, tau_max=120.0),
+             aeration=v406_aeration),
         dict(id='opt_IBO_titer_retry', coarse=True,
              description='Strain-design scenario opt_IBO_titer at 295 -> 300 g/L with 46 '
                          'spikes allowed: the culture stalls with sugar left, so the '

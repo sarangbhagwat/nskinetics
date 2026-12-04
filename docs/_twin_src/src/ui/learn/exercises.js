@@ -13,7 +13,7 @@ import { parseAnswer, checkAnswer, toleranceText } from './answers.js';
 import {
   exerciseView, pickScenario, answerText, answerKeyRow, answerKeyTSV, answerKeyMarkdown,
 } from './model.js';
-import { h, icon, button, clear, roving, focusHeading, copyText, levelBadge, LEVELS } from './dom.js';
+import { h, append, icon, button, clear, roving, focusHeading, copyText, levelBadge, LEVELS } from './dom.js';
 
 const STATUS = {
   new: { label: 'Not started', icon: 'ring' },
@@ -34,6 +34,9 @@ export function mountExercises(el, rt) {
   let confirmReset = false;
   let returnFocus = null;  // exercise id whose row gets the focus back in the catalogue
   let stale = false;       // the catalogue needs a re-render when it is shown again
+  let shown = true;        // the workspace is the visible one
+  let printSheet = null;   // builds the printable answer key, when it is on screen
+  let printEl = null;      // its container under <body>
 
   const byId = (id) => rt.exercises.find((e) => e.id === id);
   const filtered = () => rt.exercises.filter((ex) => (!filters.course || ex.course === filters.course)
@@ -84,6 +87,7 @@ export function mountExercises(el, rt) {
 
   function catalogue({ focus = null } = {}) {
     current = null;
+    printSheet = null;
     const list = filtered();
     const total = rt.exercises.length;
     const solved = rt.exercises.filter((e) => rt.progress.status(e.id) === 'solved').length;
@@ -153,6 +157,7 @@ export function mountExercises(el, rt) {
       : returnFocus ? root.querySelector(`.lrn-exrow[data-exercise="${returnFocus}"]`) : null;
     returnFocus = null;
     if (target && root.offsetParent !== null) { try { target.focus(); } catch (err) { /* not focusable */ } }
+    syncPrint();
   }
 
   // ==================================================== answer key
@@ -189,6 +194,10 @@ export function mountExercises(el, rt) {
               r.tolerance ? h('span', { class: 'lrn-key__tol', text: r.tolerance }) : null],
           r.scenario && r.scenario !== active ? h('span', { class: 'lrn-key__sc', text: `in scenario ${rt.scenarioShort(r.scenario)}` }) : null),
         wide ? h('td', { class: 'lrn-key__soltext', text: r.error ? '' : r.solution }) : null))));
+    printSheet = rows.length ? () => [
+      h('h1', { class: 'lrn-print__title', text: `Answer key · scenario ${rt.scenarioLabel(active)}` }),
+      table(true),
+    ] : null;
     const openWide = rt.ctx.ui && typeof rt.ctx.ui.openDialog === 'function'
       ? button({ label: 'Open as full table', small: true, icon: 'open' }, () => {
         rt.ctx.ui.openDialog({
@@ -199,7 +208,7 @@ export function mountExercises(el, rt) {
     return h('section', { class: 'lrn-key', 'aria-label': 'Answer key' },
       h('div', { class: 'lrn-note lrn-note--instructor', role: 'note' }, icon('eye'),
         h('div', null, h('strong', { text: 'Instructor view. ' }),
-          `Answers for scenario ${rt.scenarioLabel(active)}. An exercise that is tied to another scenario is answered in its own. This table prints with the page.`)),
+          `Answers for scenario ${rt.scenarioLabel(active)}. An exercise that is tied to another scenario is answered in its own. Printing the page while this view is open prints the full table.`)),
       h('div', { class: 'lrn-actions' },
         button({ label: 'Copy as TSV', small: true, icon: 'copy' }, () => copy(answerKeyTSV(rows, COURSES), 'Table (TSV)')),
         button({ label: 'Copy as Markdown', small: true, icon: 'copy' }, () => copy(answerKeyMarkdown(rows, COURSES), 'Table (Markdown)')),
@@ -282,6 +291,7 @@ export function mountExercises(el, rt) {
     const c = current;
     const { ex } = c;
     const type = typeOf(ex);
+    syncPrint();
     const list = filtered();
     const pos = list.findIndex((e) => e.id === ex.id);
     const rec = rt.progress.exercise(ex.id);
@@ -551,21 +561,24 @@ export function mountExercises(el, rt) {
   });
   rt.progress.on((what) => { if (!current && what.kind === 'reset') catalogue(); });
 
-  // Printing the page with the answer key open prints the worked solutions too.
-  let openedForPrint = [];
-  window.addEventListener('beforeprint', () => {
-    openedForPrint = [...root.querySelectorAll('.lrn-key__sol:not([open])')];
-    for (const d of openedForPrint) d.open = true;
-  });
-  window.addEventListener('afterprint', () => { for (const d of openedForPrint) d.open = false; openedForPrint = []; });
+  // While the answer key is on screen, a hidden sheet directly under <body>
+  // holds the full table; the print style sheet shows only that sheet, so
+  // the browser's own Print command prints the key whatever the shell layout.
+  function syncPrint() {
+    const want = shown && rt.instructor && !current && printSheet;
+    if (!want) { if (printEl) { printEl.remove(); printEl = null; } return; }
+    if (!printEl) printEl = document.body.appendChild(h('div', { class: 'lrn lrn-print', 'aria-hidden': 'true' }));
+    clear(printEl);
+    append(printEl, printSheet());
+  }
 
   const pending = rt.pending.exercise;
   rt.pending.exercise = undefined;
   if (pending && byId(pending)) openExercise(pending); else catalogue();
 
   return {
-    show() { if (!current && stale) { stale = false; catalogue(); } },
-    hide() {},
+    show() { shown = true; if (!current && stale) { stale = false; catalogue(); } else syncPrint(); },
+    hide() { shown = false; syncPrint(); },
     /** Open one exercise by id, or the catalogue when `id` is null. */
     open(id) {
       if (!id) { if (current) closeExercise(); return true; }

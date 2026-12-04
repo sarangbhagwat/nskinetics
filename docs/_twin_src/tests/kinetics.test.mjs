@@ -360,6 +360,24 @@ test('monotone quantities are monotone; nothing goes negative', { skip: !REF }, 
   }
 });
 
+test('positivity: a step cannot jump over the zero of an even rate law (pyruvate through r3)', { skip: !REF }, () => {
+  // r3 ~ pyr^4/(pyr^4 + K_3) has the same value at +pyr and -pyr. With ALS off and
+  // a weak Pdc, pyruvate piles up and then drains at full rate into that zero; a
+  // step that lands beyond it would pass the error test and keep draining
+  // (found in the fermentation lab: -122 g/L pyruvate, 145 g/L ethanol, yield 0.73).
+  const c = REF.cases.find((k) => k.id === 'opt_PI_TRY_informed_no_ALS');
+  assert.ok(c, 'reference case opt_PI_TRY_informed_no_ALS is missing');
+  const out = K.simulateBatch(c.inputs);
+  assert.equal(out.status, 'ok', out.message);
+  assert.ok(Math.max(...out.series.pyruvate) > 50, 'pyruvate should pile up in this case');
+  for (const key of CONCENTRATIONS) assert.ok(Math.min(...out.series[key]) >= -1e-9, `${key} went negative`);
+  const last = out.t.length - 1;
+  assert.ok(out.series.ethanol_yield[last] < 0.511, `ethanol yield ${out.series.ethanol_yield[last]}`);
+  const end = c.expected.end_state;
+  assert.ok(Math.abs(out.series.ethanol[last] - end['[s_EtOH]']) < 0.05, `ethanol at the end ${out.series.ethanol[last]} vs ${end['[s_EtOH]']}`);
+  assert.ok(Math.abs(out.series.pyruvate[last] - end['[s_pyr]']) < 1e-4, `pyruvate at the end ${out.series.pyruvate[last]}`);
+});
+
 test('stiffness: the fast pools relax in seconds, the batch takes days', { skip: !REF }, (t) => {
   // Spectral radius of the Jacobian (power iteration on a finite-difference
   // Jacobian) along the trajectory: the reason an implicit, L-stable

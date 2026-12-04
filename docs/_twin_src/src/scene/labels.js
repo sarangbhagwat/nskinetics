@@ -20,8 +20,8 @@ import * as THREE from 'three';
 const CSS = `
 .tws-labels{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:1;contain:strict;
   font:500 11px/1.25 var(--font-ui,"Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif);
-  --tws-bg:rgba(255,255,255,.9);--tws-fg:#16212b;--tws-muted:#52616e;--tws-border:rgba(22,33,43,.22);--tws-accent:#0a6a8c;--tws-area:rgba(22,33,43,.74);--tws-area-fg:#fff}
-.tws-labels.tws-dark{--tws-bg:rgba(18,26,34,.86);--tws-fg:#e6edf3;--tws-muted:#a3b1bd;--tws-border:rgba(226,233,239,.24);--tws-accent:#62c4e6;--tws-area:rgba(226,233,239,.86);--tws-area-fg:#0e141a}
+  --tws-bg:rgba(255,255,255,.9);--tws-fg:#16212b;--tws-muted:#52616e;--tws-border:rgba(22,33,43,.22);--tws-accent:#0a6a8c;--tws-area:rgba(30,44,56,.62);--tws-area-fg:#fff}
+.tws-labels.tws-dark{--tws-bg:rgba(18,26,34,.86);--tws-fg:#e6edf3;--tws-muted:#a3b1bd;--tws-border:rgba(226,233,239,.24);--tws-accent:#62c4e6;--tws-area:rgba(226,233,239,.72);--tws-area-fg:#0e141a}
 .tws-label{position:absolute;left:0;top:0;white-space:nowrap;will-change:transform,opacity;opacity:0;transition:opacity .14s linear;
   padding:1px 5px;border-radius:4px;background:var(--tws-bg);color:var(--tws-fg);border:1px solid var(--tws-border);box-shadow:0 1px 2px rgba(0,0,0,.18)}
 .tws-label b{font:600 11px/1.25 var(--font-mono,ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,monospace);letter-spacing:.01em}
@@ -29,7 +29,7 @@ const CSS = `
 .tws-label.tws-detail i{display:inline}
 .tws-label.tws-pin{border-color:var(--tws-accent);box-shadow:0 0 0 1px var(--tws-accent),0 2px 6px rgba(0,0,0,.25);z-index:2}
 .tws-label.tws-pin i{display:inline}
-.tws-area{background:var(--tws-area);color:var(--tws-area-fg);border:0;font-weight:600;font-size:12px;padding:2px 8px;border-radius:10px;letter-spacing:.02em}
+.tws-area{background:var(--tws-area);color:var(--tws-area-fg);border:0;font-weight:600;font-size:11.5px;padding:2px 8px;border-radius:10px;letter-spacing:.02em;box-shadow:none}
 .tws-area b{font:700 12px/1.25 var(--font-ui,system-ui,sans-serif);margin-right:6px;opacity:.85}
 .tws-area i{color:inherit;margin:0;display:inline}
 .tws-stream{background:transparent;border:0;box-shadow:none;color:var(--tws-fg);font-size:10.5px;text-shadow:0 0 3px var(--tws-bg),0 0 3px var(--tws-bg),0 0 2px var(--tws-bg)}

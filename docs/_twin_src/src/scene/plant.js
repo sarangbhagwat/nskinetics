@@ -248,12 +248,15 @@ export class Plant {
     }
   }
 
-  /** Emphasise a set of units and dim the rest; an empty/null set clears it. */
-  setHighlight(ids) {
-    const set = ids && ids.size ? ids : null;
+  /**
+   * Emphasise a set of units and dim the rest. `active` false clears it; an
+   * active highlight with no units (streams only) dims every unit.
+   */
+  setHighlight(ids, active = !!ids?.size) {
     for (const e of this.entries.values()) {
-      e.highlighted = !!set && set.has(e.id);
-      e.dimmed = !!set && !set.has(e.id);
+      const inSet = !!active && !!ids?.has(e.id);
+      e.highlighted = inSet;
+      e.dimmed = !!active && !inSet;
       this.applyVisual(e);
     }
   }

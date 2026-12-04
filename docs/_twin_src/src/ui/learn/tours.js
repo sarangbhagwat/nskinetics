@@ -78,20 +78,42 @@ export function initTours(rt) {
     if (slot && slot.nodeType === 1) { bar.classList.add('lrn-tourbar--slotted'); slot.append(bar); } else document.body.append(bar);
     document.body.append(live);
   }
+  /** Insets of the shell's panels over the 3D view (`ui:layout`), in px. */
+  let insets = { left: 0, right: 0, bottom: 0 };
+  let gotLayout = false;
   function placeBar() {
-    // centre the bar on the 3D viewport when the shell exposes it
+    // Centre the bar on the free part of the 3D viewport: the shell's panels
+    // overlay the viewport and report how much they cover with `ui:layout`.
     if (bar.classList.contains('lrn-tourbar--slotted') || bar.hidden) return;
     const vp = rt.ctx.ui?.viewport;
     const vw = document.documentElement.clientWidth;
-    let centre = vw / 2;
+    const vh = document.documentElement.clientHeight;
+    let left = 0; let right = vw; let bottom = 0;
     if (vp && typeof vp.getBoundingClientRect === 'function') {
       const r = vp.getBoundingClientRect();
-      if (r.width > 200) centre = r.left + r.width / 2;
+      if (r.width > 200) { left = Math.max(0, r.left); right = Math.min(vw, r.right); bottom = Math.max(0, vh - r.bottom); }
     }
+    if (!gotLayout && vp && vp.nodeType === 1) {
+      // the shell also publishes the insets as custom properties of the viewport's parent
+      const cs = getComputedStyle(vp);
+      const px = (name) => { const v = parseFloat(cs.getPropertyValue(name)); return Number.isFinite(v) && v > 0 ? v : 0; };
+      insets = { left: px('--inset-left'), right: px('--inset-right'), bottom: px('--inset-bottom') };
+    }
+    const freeLeft = left + insets.left; const freeRight = right - insets.right;
+    if (freeRight - freeLeft >= 260) { left = freeLeft; right = freeRight; }
+    bottom += Math.min(insets.bottom, Math.max(0, vh - 120));
+    bar.style.maxWidth = `${Math.round(Math.min(460, right - left - 16))}px`;
+    bar.style.bottom = `calc(${Math.round(bottom) + 14}px + env(safe-area-inset-bottom, 0px))`;
     const half = bar.offsetWidth / 2;
-    centre = Math.min(Math.max(centre, half + 8), vw - half - 8);
+    const centre = Math.min(Math.max((left + right) / 2, half + 8), vw - half - 8);
     bar.style.left = `${Math.round(centre)}px`;
   }
+  rt.bus.on('ui:layout', (ev) => {
+    const px = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+    insets = { left: px(ev?.left), right: px(ev?.right), bottom: px(ev?.bottom) };
+    gotLayout = true;
+    placeBar();
+  });
   function updateBar() {
     if (!session.active) { bar.hidden = true; return; }
     attachBar();

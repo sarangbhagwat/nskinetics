@@ -171,7 +171,7 @@ details[open] > summary .lrn-sec__chev { transform: rotate(90deg); }
 .lrn-term--chip { text-decoration: none; cursor: pointer; }
 .lrn-term--chip:hover { text-decoration: none; color: var(--text); }
 .lrn-pop {
-  position: fixed; z-index: 2147483000; left: 8px; top: 8px; max-width: calc(100vw - 16px);
+  position: fixed; z-index: 1000; left: 8px; top: 8px; max-width: calc(100vw - 16px);
   padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius);
   background: var(--surface); color: var(--text); box-shadow: var(--shadow);
   font: 0.8125rem/1.45 var(--font-ui); pointer-events: none;
@@ -299,7 +299,7 @@ details[open] > summary .lrn-sec__chev { transform: rotate(90deg); }
 
 /* floating tour bar */
 .lrn-tourbar {
-  position: fixed; z-index: 900; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
+  position: fixed; z-index: 60; left: 50%; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
   display: flex; align-items: center; gap: 4px; width: max-content; max-width: min(460px, calc(100vw - 16px)); padding: 5px;
   border: 1px solid var(--border); border-radius: 999px; background: var(--surface); box-shadow: var(--shadow);
 }
@@ -437,10 +437,13 @@ details[open] > summary .lrn-sec__chev { transform: rotate(90deg); }
 .lrn-key__links { display: flex; flex-wrap: wrap; gap: 2px; margin: 2px 0 0 -8px; }
 .lrn-key__val { display: block; font-family: var(--font-mono); font-weight: 650; }
 .lrn-key__tol, .lrn-key__sc { display: block; color: var(--muted); font-size: 0.75rem; }
-.lrn-key__table--wide { table-layout: auto; }
-.lrn-key__table--wide th, .lrn-key__table--wide td { padding-right: 14px; }
-.lrn-key__table--wide .lrn-key__ans { white-space: normal; min-width: 9em; }
-.lrn-key__soltext { min-width: 22em; color: var(--text); }
+.lrn-key__table--wide { table-layout: fixed; min-width: 620px; }
+.lrn-key__table--wide th, .lrn-key__table--wide td { padding-right: 14px; overflow-wrap: break-word; }
+.lrn-key__table--wide thead th:nth-child(1) { width: 20%; }
+.lrn-key__table--wide thead th:nth-child(2) { width: 17%; }
+.lrn-key__table--wide thead th:nth-child(3) { width: 21%; }
+.lrn-key__table--wide .lrn-key__ans { white-space: normal; }
+.lrn-key__soltext { color: var(--text); }
 .lrn-key--dialog { overflow-x: auto; }
 
 /* ============================================================= Glossary */
@@ -482,13 +485,16 @@ details[open] > summary .lrn-sec__chev { transform: rotate(90deg); }
 }
 
 /* ================================================================= print */
-/* With the instructor's answer key open, printing the page prints the key. */
+/* While the instructor's answer key is on screen a hidden sheet with the full
+   table sits directly under <body>; printing the page prints only that sheet. */
+.lrn-print { display: none; }
 @media print {
   .lrn-tourbar, .lrn-pop { display: none !important; }
-  html:has(.lrn-key:not(.lrn-key--dialog)) body * { visibility: hidden !important; }
-  html:has(.lrn-key:not(.lrn-key--dialog)) .lrn-key, html:has(.lrn-key:not(.lrn-key--dialog)) .lrn-key * { visibility: visible !important; }
-  html:has(.lrn-key:not(.lrn-key--dialog)) .lrn-key { position: absolute; left: 0; top: 0; width: 100%; padding: 12px; background: #fff; color: #000; }
-  .lrn-key .lrn-actions, .lrn-key__links, .lrn-key__status, .lrn-key__manual { display: none !important; }
-  .lrn-key__sol > p { display: block !important; }
-  .lrn-key__table tr { break-inside: avoid; }
+  body:has(> .lrn-print) > :not(.lrn-print) { display: none !important; }
+  body:has(> .lrn-print) { height: auto !important; overflow: visible !important; background: #fff !important; }
+  .lrn-print { display: block; padding: 0; color: #000; background: #fff; font-size: 10pt; }
+  .lrn-print__title { margin: 0 0 8pt; font-size: 13pt; font-weight: 650; }
+  .lrn-print .lrn-key__table { min-width: 0; font-size: 9pt; }
+  .lrn-print .lrn-key__table tr { break-inside: avoid; }
+  .lrn-print .lrn-key__table thead { display: table-header-group; }
 }

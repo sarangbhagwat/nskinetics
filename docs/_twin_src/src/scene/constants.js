@@ -42,4 +42,4 @@ export const PIPE_R_MIN = 0.07;      // visibility floor of a flowing pipe
 export const PIPE_R_MAX = 0.24;
 export const PIPE_R_IDLE = 0.045;    // zero-flow pipe (ghosted)
 export const PIPE_SIDES = 8;
-export const DASH_PERIOD = 2.6;      // metres between two flow dashes
+export const DASH_PERIOD = 3.6;      // metres between two flow dashes

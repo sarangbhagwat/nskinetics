@@ -46,13 +46,13 @@ vFlow = vec3(aFlow.x / uPeriod, fract(uTime * aFlow.y / uPeriod), aFlow.z);`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
 uniform vec3 uDash;
-uniform float uFlowOn, uDashGlow;
+uniform float uFlowOn, uDashGlow, uDashMix;
 varying vec3 vFlow;`)
       .replace('#include <color_fragment>', `#include <color_fragment>
 float twPh = fract(vFlow.x - vFlow.y);
-float twAmt = smoothstep(0.06, 0.5, twPh) * (1.0 - smoothstep(0.5, 0.58, twPh))
+float twAmt = smoothstep(0.12, 0.42, twPh) * (1.0 - smoothstep(0.42, 0.5, twPh))
   * vFlow.z * uFlowOn * (1.0 - smoothstep(0.1, 0.36, fwidth(vFlow.x)));
-diffuseColor.rgb = mix(diffuseColor.rgb, uDash, twAmt * 0.72);`)
+diffuseColor.rgb = mix(diffuseColor.rgb, uDash, twAmt * uDashMix);`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 totalEmissiveRadiance += uDash * twAmt * uDashGlow;`);
   };
@@ -206,7 +206,7 @@ export class PipeSystem {
     this.group.name = 'pipes';
     this.uniforms = {
       uTime: { value: 0 }, uPx: { value: 0.001 }, uPeriod: { value: DASH_PERIOD },
-      uDash: { value: new THREE.Color(0xffffff) }, uDashGlow: { value: 0 }, uFlowOn: { value: 1 },
+      uDash: { value: new THREE.Color(0xffffff) }, uDashGlow: { value: 0 }, uDashMix: { value: 0.5 }, uFlowOn: { value: 1 },
     };
     this.matSolid = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.2 }), this.uniforms, 1.15);
     this.matIdle = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.0,
@@ -302,6 +302,7 @@ export class PipeSystem {
   setTheme(theme) {
     this.uniforms.uDash.value.setHex(theme.dash);
     this.uniforms.uDashGlow.value = theme.dashEmissive;
+    this.uniforms.uDashMix.value = theme.dashMix;
     this.matHalo.hover.color.setHex(theme.hover);
     this.matHalo.select.color.setHex(theme.select);
   }

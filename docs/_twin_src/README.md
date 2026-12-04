@@ -410,3 +410,12 @@ export function registerDistillationLab(ctx)
   `buildEquipment` accepts `cutawayFollow: false` to stop the section wedge
   turning towards the camera. Colours are vertex attributes on merged meshes,
   so overlays must go through `tintEquipment`, never per-mesh colours.
+- **UI shell.** `registerWorkspace` also accepts `short` (rail label) and
+  `wide` (workspace may use the expanded panel width); `icon` is an icon-set
+  name from `src/ui/dom.js`, an SVG string or a Node. The `ui` object also
+  has `select(sel, {focus, open})`, `openCompare()`, `openHelp()`,
+  `layout()`, `setPanel(...)`, `mode` and `showWelcome()`. The shell emits
+  `ui:layout` `{left, right, top, bottom, mode}` (CSS pixels of the viewport
+  covered by chrome) and calls `scene.setInsets(...)` then `scene.resize()`
+  on every layout change. `scene.pipeLegend()` returns
+  `[{label, color, dashed?, description?}]`.

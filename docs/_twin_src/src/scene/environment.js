@@ -240,12 +240,12 @@ export class Environment {
       decalGeos.push(mesh);
     }
     {
-      const scale = 50;
+      const scale = 20;
       const tex = this.track(compassTexture(scale));
       const mat = this.track(new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true,
         polygonOffsetFactor: -5, polygonOffsetUnits: -20, opacity: 0.6 }));
       const s = scale * 2;
-      const x = bounds.x0 + 1, z = bounds.z1 - s - 1;
+      const x = bounds.x0 + 5, z = bounds.z1 - s - 5;
       const mesh = new THREE.Mesh(this.track(rect(x, z, x + s, z + s)), mat);
       mesh.renderOrder = 2;
       this.decalMaterials.push(mat);
@@ -257,13 +257,13 @@ export class Environment {
     const box = (cx, cy, cz, sx, sy, sz, kind = 0) => boxes.push([cx, cy, cz, sx, sy, sz, kind]);
     const top = Y_EW + TIER_STEP + 0.45;
     const zc = RACK_HALF - 0.15;
-    const bay = 6;
+    const bay = 8;
     for (let x = site.x0 + 3; x <= site.x1 - 3 + 1e-6; x += bay) {
-      box(x, top / 2, -zc, 0.3, top, 0.3); box(x, top / 2, zc, 0.3, top, 0.3);
-      box(x, Y_EW - 0.42, 0, 0.24, 0.3, 2 * zc); box(x, Y_EW + TIER_STEP - 0.42, 0, 0.24, 0.3, 2 * zc);
+      box(x, top / 2, -zc, 0.26, top, 0.26); box(x, top / 2, zc, 0.26, top, 0.26);
+      box(x, Y_EW - 0.42, 0, 0.2, 0.26, 2 * zc); box(x, Y_EW + TIER_STEP - 0.42, 0, 0.2, 0.26, 2 * zc);
     }
     const L = site.x1 - site.x0 - 6;
-    for (const z of [-zc, zc]) { box(this.centre.x, top, z, L, 0.22, 0.22); box(this.centre.x, Y_EW - 0.42, z, L, 0.2, 0.2); }
+    for (const z of [-zc, zc]) box(this.centre.x, top, z, L, 0.2, 0.2);
     for (const p of pads) {
       for (const sr of p.subracks) {
         const zs = SUB_WIDTH / 2 - 0.1, h = Y_EW + 0.3;
@@ -271,11 +271,9 @@ export class Environment {
         const step = (sr.x1 - sr.x0 - 2) / n;
         for (let i = 0; i <= n; i++) {
           const x = sr.x0 + 1 + i * step;
-          box(x, h / 2, sr.z - zs, 0.22, h, 0.22); box(x, h / 2, sr.z + zs, 0.22, h, 0.22);
-          box(x, Y_EW - 0.4, sr.z, 0.2, 0.24, 2 * zs);
+          box(x, h / 2, sr.z - zs, 0.18, h, 0.18); box(x, h / 2, sr.z + zs, 0.18, h, 0.18);
+          box(x, Y_EW - 0.4, sr.z, 0.16, 0.2, 2 * zs);
         }
-        box((sr.x0 + sr.x1) / 2, h, sr.z - zs, sr.x1 - sr.x0 - 2, 0.16, 0.16);
-        box((sr.x0 + sr.x1) / 2, h, sr.z + zs, sr.x1 - sr.x0 - 2, 0.16, 0.16);
       }
     }
     for (const ch of layout.channels) {
@@ -283,11 +281,11 @@ export class Environment {
       // pipe bridge over the aisle road: portals wide enough for a truck
       const h = Y_NS + 0.45, half = 3.4;
       const z0 = ch.lo < 0 ? ch.lo : RACK_HALF + 1.2, z1 = ch.hi > 0 ? ch.hi : -RACK_HALF - 1.2;
-      const n = Math.max(1, Math.round(Math.abs(z1 - z0) / bay));
+      const n = Math.max(1, Math.round(Math.abs(z1 - z0) / 10));
       for (let i = 0; i <= n; i++) {
         const z = z0 + (z1 - z0) * (i / n);
-        box(ch.c - half, h / 2, z, 0.22, h, 0.22); box(ch.c + half, h / 2, z, 0.22, h, 0.22);
-        box(ch.c, Y_NS - 0.38, z, 2 * half, 0.24, 0.2);
+        box(ch.c - half, h / 2, z, 0.18, h, 0.18); box(ch.c + half, h / 2, z, 0.18, h, 0.18);
+        box(ch.c, Y_NS - 0.38, z, 2 * half, 0.2, 0.16);
       }
     }
     // fence
@@ -368,8 +366,6 @@ export class Environment {
       this.steelKinds.forEach((k, i) => this.steel.setColorAt(i, c.copy(k ? fenceC : steelC)));
       this.steel.instanceColor.needsUpdate = true;
       this.lampGroup.visible = palette.lamps > 0;
-      this.scene.fog.near = this.radius * palette.fogNear;
-      this.scene.fog.far = this.radius * palette.fogFar;
       this.placeSun();
       if (this.truckList) this.setTrucks(this.truckList);
     }
@@ -422,9 +418,19 @@ export class Environment {
     }
   }
 
-  update(camera) {
+  /**
+   * Per frame: the sky follows the camera, and the fog starts behind what is
+   * being looked at, so a close-up is crisp and the overview still fades
+   * into the horizon.
+   */
+  update(camera, target) {
     this.sky.position.copy(camera.position);
     this.sky.scale.setScalar(camera.far * 0.9);
+    if (this.palette && target) {
+      const d = camera.position.distanceTo(target);
+      this.scene.fog.near = d + this.radius * this.palette.fogNear;
+      this.scene.fog.far = d + this.radius * this.palette.fogFar;
+    }
   }
 
   dispose() {
