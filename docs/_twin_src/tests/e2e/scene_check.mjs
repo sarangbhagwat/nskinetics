@@ -48,7 +48,15 @@
 //      the flow animation; a theme change is announced with
 //      `scene:theme-applied` once the pipe colours are those of the new
 //      theme; without WebGL the scene throws one clear error and leaves
-//      nothing in the viewport.
+//      nothing in the viewport;
+//  12. performance where the renderer is slow (software WebGL, 1280x720),
+//      from the long tasks of the main thread: (a) in the 10 s after each of
+//      three scenario switches less than 2.5 s of long tasks, none over 1 s
+//      later than 2 s after the switch; (b) five workspace tabs without a
+//      long task over 500 ms (full app only); (c) after a 300 px pan drag
+//      the scene stops asking for frames within 3 s; (d) a theme switch is
+//      announced within 2 s without a long task over 1.5 s; (e) a hover pick
+//      costs less than 5 ms on average over 20 points; idle draws nothing.
 // Exit code 0 when everything passes, 1 otherwise.
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -97,6 +105,11 @@ await page.addInitScript(() => {
     localStorage.setItem('tw.panel.inspector', '{"open":false}');
     localStorage.setItem('tw.panel.inspector.user', 'false');
   } catch { /* storage unavailable: the harness has no welcome */ }
+  // long tasks of the main thread (check 12): [start, duration] in ms
+  window.__longTasks = [];
+  try {
+    new PerformanceObserver((list) => { for (const e of list.getEntries()) window.__longTasks.push([e.startTime, e.duration]); }).observe({ entryTypes: ['longtask'] });
+  } catch { /* no long-task timing in this browser */ }
 });
 const errors = [];
 const generic = [];              // "X failed, drawing a generic vessel" warnings of the equipment library
@@ -499,12 +512,12 @@ try {
     await wait(1500);
     const idle = calls;
     C.setState({flowAnimation: true});
-    await wait(1000);
+    await wait(4000);                                           // a slow renderer draws the animation every few seconds only
     const running = calls - idle;
     window.requestAnimationFrame = raf;
     C.setState({flowAnimation: flow});
     if (idle > 4) out.push('the idle scene asked for ' + idle + ' animation frames in 1.5 s');
-    if (!C.state.reducedMotion && running < 2) out.push('the flow animation asked for only ' + running + ' frames in 1 s');
+    if (!C.state.reducedMotion && running < 3) out.push('the flow animation asked for only ' + running + ' frames in 4 s');
     // (b) a theme change is announced once the scene has taken the new colours
     const was = S.debug.theme(), other = was === 'dark' ? 'light' : 'dark', setting = C.state.theme;
     const before = JSON.stringify(S.pipeLegend().map((e) => e.color));
@@ -523,6 +536,131 @@ try {
     S.renderOnce();
     return out;`);
   check('robustness: the frame loop sleeps when idle and wakes for the flow animation; scene:theme-applied follows a theme change', robust.length === 0, robust.join('; '));
+
+  // ------------------------------------------------------- 12. performance
+  // The page must stay usable where the renderer is slow (this check runs on
+  // software WebGL): long tasks of the main thread are counted while the
+  // scene does what a visitor makes it do.
+  {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await inPage('C.setState({scenario: C.data.defaultScenario ?? C.data.scenarioIds[0], overlay: "none", selection: null, hover: null, flowAnimation: true}); await S.debug.whenIdle(); S.home({duration: 0}); S.renderOnce();');
+    await page.waitForTimeout(3000);
+    const perf = [];
+    const tasksSince = (t0) => page.evaluate((t) => window.__longTasks.filter((e) => e[0] + e[1] > t).map((e) => [Math.round(e[0] - t), Math.round(e[1])]), t0);
+    const now = () => page.evaluate(() => performance.now());
+    const home = await inPage('const s = S.stats(); return {drawCalls: s.drawCalls, triangles: s.triangles, pace: S.debug.pace()};');
+    console.log(`home view, nothing selected: ${home.drawCalls} draw calls, ${home.triangles} triangles a frame; a frame costs the page ${home.pace.cost} ms here, the flow animation draws every ${home.pace.interval} ms`);
+
+    // (a) three scenario switches, 10 s each
+    const others = first.scenarios.filter((id) => id !== first.scenarios[0]).slice(0, 2).concat(first.scenarios[0]);
+    for (const sc of others) {
+      const t0 = await now();
+      await inPage('C.setState({scenario: arg});', sc);
+      await page.waitForTimeout(10000);
+      const tasks = (await tasksSince(t0)).filter((e) => e[0] < 10000);
+      const total = tasks.reduce((sum, e) => sum + e[1], 0);
+      const late = Math.max(0, ...tasks.filter((e) => e[0] > 2000).map((e) => e[1]));
+      console.log(`  scenario -> ${sc}: long tasks ${total} ms in 10 s, longest ${Math.max(0, ...tasks.map((e) => e[1]))} ms, longest after 2 s ${late} ms`);
+      if (total >= 2500) perf.push(`${sc}: ${total} ms of long tasks in the 10 s after the switch`);
+      if (late > 1000) perf.push(`${sc}: a long task of ${late} ms later than 2 s after the switch`);
+    }
+
+    // (b) five workspace tabs (the full app only)
+    const tabs = await page.evaluate(() => [...document.querySelectorAll('[id^="tw-tab-"]')].filter((el) => el.offsetParent !== null).map((el) => el.id));
+    if (tabs.length >= 2) {
+      let worst = 0;
+      for (let i = 0; i < 5; i++) {
+        const t0 = await now();
+        await page.evaluate((id) => document.getElementById(id).click(), tabs[(i + 1) % tabs.length]);
+        await page.waitForTimeout(1500);
+        worst = Math.max(worst, ...(await tasksSince(t0)).map((e) => e[1]));
+      }
+      console.log(`  five workspace tabs: longest long task ${worst} ms`);
+      if (worst > 500) perf.push(`a workspace tab made a long task of ${worst} ms`);
+      await page.evaluate((id) => document.getElementById(id).click(), tabs[0]);
+      await page.waitForTimeout(800);
+    } else console.log('  five workspace tabs: skipped, this build has no workspace tabs (scene harness)');
+
+    // (c) a 300 px pan drag: the scene stops asking for frames
+    await inPage('C.setState({flowAnimation: false, selection: null, hover: null}); await S.debug.whenIdle(); S.home({duration: 0}); S.renderOnce();');
+    await page.waitForTimeout(1200);
+    const spot = await inPage(`
+      const r = S.debug.renderer.domElement.getBoundingClientRect();
+      for (let gy = 0.3; gy < 0.9; gy += 0.1) for (let gx = 0.85; gx > 0.3; gx -= 0.05) {
+        const x = Math.round(r.left + r.width * gx), y = Math.round(r.top + r.height * gy);
+        const a = document.elementFromPoint(x, y), b = document.elementFromPoint(x - 300, y);
+        if (a && a.tagName === 'CANVAS' && b && b.tagName === 'CANVAS') return {x, y};
+      }
+      return null;`);
+    if (spot) {
+      await page.evaluate(() => {
+        const raf = window.requestAnimationFrame;
+        window.__frames = { n: 0, last: 0, raf };
+        window.requestAnimationFrame = (fn) => { window.__frames.n += 1; window.__frames.last = performance.now(); return raf.call(window, fn); };
+      });
+      await page.mouse.move(spot.x, spot.y);
+      await page.mouse.down({ button: 'right' });
+      await page.mouse.move(spot.x - 150, spot.y, { steps: 3 });
+      await page.mouse.move(spot.x - 300, spot.y, { steps: 3 });
+      await page.mouse.up({ button: 'right' });
+      const up = await now();
+      await page.waitForTimeout(4500);
+      const pan = await page.evaluate((t) => { const f = window.__frames; window.requestAnimationFrame = f.raf; return { frames: f.n, settled: Math.round(f.last - t), quiet: Math.round(performance.now() - f.last) }; }, up);
+      console.log(`  300 px pan: ${pan.frames} frames asked for, the last one ${Math.max(0, pan.settled)} ms after the button came up`);
+      if (pan.settled > 3000 || pan.quiet < 1000) perf.push(`a pan still asked for frames ${pan.settled} ms after the drag`);
+      if (pan.frames < 2) perf.push('the pan drag moved nothing');
+    } else perf.push('no free 300 px of canvas for the pan drag');
+
+    // (d) theme switch
+    {
+      const t0 = await now();
+      const told = await inPage(`
+        const was = S.debug.theme(), setting = C.state.theme, t0 = performance.now();
+        let at = null;
+        const off = C.bus.on('scene:theme-applied', () => { at ??= performance.now() - t0; });
+        C.setState({theme: was === 'dark' ? 'light' : 'dark'});
+        for (let i = 0; i < 100 && at === null; i++) await new Promise((r) => setTimeout(r, 50));
+        off?.();
+        await new Promise((r) => setTimeout(r, 5000));
+        C.setState({theme: setting});
+        await new Promise((r) => setTimeout(r, 3000));
+        return at;`);
+      const worst = Math.max(0, ...(await tasksSince(t0)).filter((e) => e[0] < 5000).map((e) => e[1]));
+      console.log(`  theme switch: scene:theme-applied after ${told === null ? '-' : Math.round(told)} ms, longest long task ${worst} ms`);
+      if (told === null || told > 2000) perf.push(`scene:theme-applied came after ${told} ms`);
+      if (worst > 1500) perf.push(`the theme switch made a long task of ${worst} ms`);
+    }
+
+    // (e) hover: what the pick costs while the pointer moves, over 20 points (second pass: the trees exist)
+    const hover = await inPage(`
+      const r = S.debug.renderer.domElement.getBoundingClientRect();
+      S.home({duration: 0}); S.renderOnce();
+      const pts = [];
+      for (let i = 0; i < 20; i++) pts.push([r.left + r.width * (0.4 + 0.5 * ((i * 37) % 20) / 20), r.top + r.height * (0.15 + 0.45 * ((i * 53) % 20) / 20)]);
+      const pass = () => { const t = performance.now(); let hits = 0; for (const [x, y] of pts) if (S.debug.hoverPick(x, y)) hits += 1; return {mean: (performance.now() - t) / pts.length, hits}; };
+      const firstPass = pass(), second = pass();
+      const unit = S.listUnits().find((u) => u.active);
+      C.setState({selection: {type: 'unit', id: unit.id}});
+      const selected = pass();
+      C.setState({selection: null});
+      return {first: firstPass.mean, mean: second.mean, hits: second.hits, selected: selected.mean};`);
+    console.log(`  hover pick over 20 points: ${hover.mean.toFixed(2)} ms mean (${hover.first.toFixed(2)} ms on the first pass, ${hover.selected.toFixed(2)} ms with a unit selected), ${hover.hits} of them on something`);
+    if (hover.mean >= 5 || hover.first >= 5 || hover.selected >= 5) perf.push(`a hover pick costs ${Math.max(hover.mean, hover.first, hover.selected).toFixed(1)} ms`);
+
+    // idle: no frames at all
+    const idle = await inPage(`
+      C.setState({flowAnimation: false, hover: null, selection: null}); S.renderOnce();
+      await new Promise((r) => setTimeout(r, 1500));
+      const raf = window.requestAnimationFrame; let n = 0;
+      window.requestAnimationFrame = (fn) => { n += 1; return raf.call(window, fn); };
+      await new Promise((r) => setTimeout(r, 5000));
+      window.requestAnimationFrame = raf;
+      C.setState({flowAnimation: true});
+      return n;`);
+    console.log(`  idle for 5 s (flow animation off): ${idle} frames asked for`);
+    if (idle > 0) perf.push(`${idle} frames asked for while idle`);
+    check('performance on a slow renderer: scenario switches, workspace tabs, pan, theme switch and hover keep the page responsive; idle draws nothing', perf.length === 0, perf.join('; '));
+  }
 
   // (c) no WebGL: one clear error, nothing half-built in the viewport, the rest of the page lives
   {

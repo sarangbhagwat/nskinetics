@@ -11,7 +11,7 @@ import * as THREE from 'three';
 import * as F from '../fittings.js';
 import * as G from '../primitives.js';
 import { clamp } from '../design.js';
-import { chemicalKey, mixColor } from '../materials.js';
+import { chemicalKey, mixKey, colorOf } from '../materials.js';
 
 const TAU = Math.PI * 2;
 
@@ -241,7 +241,8 @@ export function distillation_column(b, d) {
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(1, 1, 1);
     const feedDrawn = clamp(Math.round(feedTray / step), 1, drawn);
     // liquid tint by composition: light key / heavy key mass fraction on each tray
-    const cTop = mixColor(liq.keyL, liq.keyH, liq.wTop, c.theme), cBot = mixColor(liq.keyL, liq.keyH, liq.wBot, c.theme);
+    // composition colours as colour keys: they are resolved per theme, also by setEquipmentTheme
+    const cTop = mixKey(liq.keyL, liq.keyH, liq.wTop), cBot = mixKey(liq.keyL, liq.keyH, liq.wBot);
     for (let i = 1; i <= drawn; i++) {
       const y = zoneTop - (i - 0.5) * sp;
       q.setFromAxisAngle(G.UP, i % 2 ? 0 : Math.PI);
@@ -249,19 +250,19 @@ export function distillation_column(b, d) {
       liqMats.push(m.compose(new THREE.Vector3(0, y + 0.02, 0), q, s).clone());
       const isFeed = i === feedDrawn;
       colors.push(isFeed ? [1.0, 0.42, 0.08] : (i < feedDrawn ? [1, 1, 1] : [0.86, 0.9, 0.95]));
-      liqColors.push(mixColor(liq.keyL, liq.keyH, liq.at(drawn > 1 ? 1 - (i - 1) / (drawn - 1) : 1), c.theme).rgb);
+      liqColors.push(mixKey(liq.keyL, liq.keyH, liq.at(drawn > 1 ? 1 - (i - 1) / (drawn - 1) : 1)));
     }
     c.instanced(trayGeometry(r, sp), 'stainless', mats, { colors });
     const film = G.plate(G.chordDisc(r * 0.96, r * 0.62), Math.min(0.05, sp * 0.2));
-    c.instanced(film, 0xffffff, liqMats, { glass: true, alpha: 0.6, colors: liqColors });
+    c.instanced(film, 0xffffff, liqMats, { glass: true, alpha: 0.6, colors: (theme) => liqColors.map((key) => colorOf(key, theme)) });
     // feed pipe (accent) onto the feed tray, sump liquid, reboiler return baffle
     const yf = zoneTop - (feedDrawn - 0.5) * sp + sp * 0.55;
     c.rod([-r, yf, 0], [r * 0.3, yf, 0], rf * 0.7, 'accent');
     c.torus(0, yf, 0, r * 0.985, 0.04, 'accent', { seg: c.seg(r) });
-    F.liquid(c, 0, yT - v.depthBottom * 0.2, 0, r * 0.96, H * 0.06 + v.depthBottom * 0.2, cBot.hex, 0.66);
-    c.cyl(0, yT - v.depthBottom * 0.55, 0, r * 0.8, v.depthBottom * 0.36, cBot.hex, { layer: 'glass', alpha: 0.66, rTop: r * 0.955 });
+    F.liquid(c, 0, yT - v.depthBottom * 0.2, 0, r * 0.96, H * 0.06 + v.depthBottom * 0.2, cBot, 0.66);
+    c.cyl(0, yT - v.depthBottom * 0.55, 0, r * 0.8, v.depthBottom * 0.36, cBot, { layer: 'glass', alpha: 0.66, rTop: r * 0.955 });
     // condensed overhead in the reflux drum (about half full; a third with a partial condenser)
-    c.add(G.segmentSlab(rd * 0.96, -rd * 0.96, partial ? -rd * 0.3 : 0, Ld - 0.4).translate(xd0 + (Ld - 0.4) / 2, yDrum, 0), cTop.hex, { layer: 'glass', alpha: 0.6 });
+    c.add(G.segmentSlab(rd * 0.96, -rd * 0.96, partial ? -rd * 0.3 : 0, Ld - 0.4).translate(xd0 + (Ld - 0.4) / 2, yDrum, 0), cTop, { layer: 'glass', alpha: 0.6 });
     // reflux distributor at the top
     c.rod([r * 0.7, yRef, -r * 0.7], [0, yRef, 0], 0.06, 'pipe');
   });

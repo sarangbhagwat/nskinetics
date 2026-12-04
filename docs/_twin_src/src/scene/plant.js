@@ -383,9 +383,6 @@ export class Plant {
     for (const e of this.entries.values()) {
       if (!e.group.userData.fallback) setEquipmentTheme(e.group, theme);
       this.applyVisual(e, true);
-      // Some colours (liquids coloured from the composition) are baked for the theme when a unit is
-      // built: mark the unit so the next build() makes it afresh and both themes look the same.
-      e.sig = null;
     }
   }
 

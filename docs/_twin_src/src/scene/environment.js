@@ -344,7 +344,7 @@ export class Environment {
     // world boxes of the structural members: sight-line tests of the camera
     this.steelBoxes = boxes.filter((b) => b[6] === 0 || b[6] === 3).map((b) => new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(b[0], b[1], b[2]), new THREE.Vector3(b[3], b[4], b[5])));
     steel.instanceMatrix.needsUpdate = true;
-    steel.castShadow = !this.veiled; steel.receiveShadow = true;
+    steel.castShadow = true; steel.receiveShadow = true;
     steel.frustumCulled = false;
     this.steel = steel;
     this.group.add(steel);
@@ -384,8 +384,7 @@ export class Environment {
     this.mSteel.opacity = this.veiled ? 0.14 : 1;
     this.mSteel.depthWrite = !this.veiled;
     this.mSteel.needsUpdate = true;
-    if (this.steel) this.steel.castShadow = !this.veiled;
-    this.shadowDirty = true;
+    // the shadows stay as they are: isolating a unit is a matter of selection, not of geometry
   }
 
   setTheme(palette) {

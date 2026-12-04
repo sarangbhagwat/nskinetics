@@ -466,6 +466,12 @@ export function registerDistillationLab(ctx)
   moves only the collared "lab batch" tank; `userData.anchors.labBatch` is
   where the scene puts the readout. A low-detail build shares the
   high-detail envelope.
+  `setEquipmentTheme(group, theme)` repaints every theme-dependent colour in
+  place and equals a fresh build in that theme, so a theme change never
+  rebuilds geometry: draw a composition colour with a key from
+  `mixKey(keyA, keyB, w)` (not a literal hex), pass instance colours as a
+  function `theme → colours`, and register anything else with
+  `b.onTheme(fn)`. `colorOf(key, theme)` resolves a key.
 - **Equipment.** Beyond section 3, `group.userData` carries `hasCutaway`,
   `cutaway` (current state), `info` (the numbers actually drawn), `notes`
   (honesty notes such as "drawn 1.46x larger") and each port has a `radius`.

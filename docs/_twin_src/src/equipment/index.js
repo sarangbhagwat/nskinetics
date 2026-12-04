@@ -131,7 +131,7 @@ export function measureEquipment(unit, unitState, options = {}) {
   return out;
 }
 
-export { tintEquipment, setGhost, setEquipmentTheme, disposeEquipment, PALETTE_KEYS, paletteColor, chemicalKey, mixColor } from './materials.js';
+export { tintEquipment, setGhost, setEquipmentTheme, disposeEquipment, PALETTE_KEYS, paletteColor, colorOf, chemicalKey, mixKey, mixColor } from './materials.js';
 export { brothColor, brothProgress } from './kinds/fermentor.js';
 export { bestUnitState } from './design.js';
 export { guessKind } from './classify.js';

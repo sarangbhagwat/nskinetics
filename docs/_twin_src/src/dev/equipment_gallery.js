@@ -22,7 +22,10 @@
 //                         (default: from the first scenario where they are active)
 //   #animate=0  #shadows=0  #az=35&el=22&dist=1   (automation / screenshots)
 //
-// Automation: `window.__gallery` (see the bottom of this file).
+// Automation: `window.__gallery` (see the bottom of this file). Contract
+// checks: `__gallery.report()` (ports, bounds, cutaway, notes) and
+// `__gallery.themeCheck()` (a unit repainted by setEquipmentTheme is drawn
+// exactly like one built fresh in that theme; also the "Theme check" button).
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import plantData from '../../data/plant_data.json';
@@ -356,6 +359,12 @@ button('Labels', () => { api.setLabels(!state.labels); });
 button('Notes', () => { state.notes = !state.notes; showNotes(); });
 button('Ghost', () => { api.ghostAll(!state.ghost); });
 button('Animate', () => { state.animate = !state.animate; });
+button('Theme check', () => {
+  const r = api.themeCheck();
+  console.log('theme check', r);
+  readout.title = [...r.pixelMismatches, ...r.bufferMismatches].join('\n');
+  window.alert(`Theme switch against a fresh build, ${r.units} units, ${r.comparisons} comparisons: ${r.ok ? 'identical' : `${r.pixelMismatches.length} pixel and ${r.bufferMismatches.length} buffer mismatches (see the console)`}`);
+});
 if (!Array.isArray(plantData) && Object.keys(data.scenarios).length > 1) {
   const sel = document.createElement('select');
   sel.style.cssText = 'font:inherit;padding:3px;border-radius:6px';
@@ -401,6 +410,108 @@ const api = {
     render();
     const i = renderer.info;
     return { drawCalls: i.render.calls, triangles: i.render.triangles, geometries: i.memory.geometries, programs: i.programs?.length ?? 0 };
+  },
+  /**
+   * Theme contract: a unit repainted with `setEquipmentTheme` must be drawn
+   * exactly like the same unit built fresh in that theme, so that a theme
+   * change never needs a rebuild. For every unit of the current scenario, in
+   * both directions (light -> dark, dark -> light) and with the cutaway
+   * closed, opened before the switch and opened after it, this compares
+   *   - the pixels of both, rendered alone to an off-screen target, and
+   *   - their colour buffers, instance colours and material colours.
+   * Returns {units, comparisons, pixelMismatches, bufferMismatches, switchMs}.
+   */
+  themeCheck({ ids, size = 256, cutaway = ['closed', 'before', 'after'], directions = [['light', 'dark'], ['dark', 'light']] } = {}) {
+    const units = ids ? data.units.filter((u) => ids.includes(u.id)) : selectedUnits();
+    const target = new THREE.WebGLRenderTarget(size, size, { depthBuffer: true });
+    const probe = new THREE.Scene();
+    probe.background = new THREE.Color(0x808890);
+    const key = new THREE.DirectionalLight(0xffffff, 2.0);
+    key.position.set(-0.5, 1, 0.7);
+    probe.add(new THREE.HemisphereLight(0xffffff, 0x8a8f94, 1.0), key);
+    const cam = new THREE.PerspectiveCamera(35, 1, 0.1, 4000);
+    const shoot = (group) => {
+      const { w, d } = group.userData.footprint, h = group.userData.height;
+      const r = 0.5 * Math.hypot(w, d, h), dist = r / Math.sin((35 * Math.PI) / 360) * 1.02;
+      const az = (35 * Math.PI) / 180, el = (22 * Math.PI) / 180;
+      cam.position.set(Math.sin(az) * Math.cos(el) * dist, h / 2 + Math.sin(el) * dist, Math.cos(az) * Math.cos(el) * dist);
+      cam.near = Math.max(0.05, dist - r * 1.2); cam.far = dist + r * 1.2;
+      cam.lookAt(0, h / 2, 0); cam.updateProjectionMatrix();
+      probe.add(group);
+      renderer.setRenderTarget(target);
+      renderer.render(probe, cam);
+      const px = new Uint8Array(size * size * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, size, size, px);
+      renderer.setRenderTarget(null);
+      probe.remove(group);
+      return px;
+    };
+    const buffers = (group) => {
+      const out = [];
+      group.traverse((o) => {
+        if (!o.isMesh) return;
+        const m = o.material;
+        out.push([o.name || o.type, o.geometry.getAttribute('color')?.array, o.instanceColor?.array, `${m.color?.getHex()}/${m.opacity}/${m.transparent}/${o.visible}`]);
+      });
+      return out;
+    };
+    const sameBuffers = (a, b) => {
+      if (a.length !== b.length) return `mesh count ${a.length} vs ${b.length}`;
+      for (let i = 0; i < a.length; i++) {
+        for (const k of [1, 2]) {
+          const x = a[i][k], y = b[i][k];
+          if (!x !== !y || (x && x.length !== y.length)) return `${a[i][0]}: ${k === 1 ? 'colour' : 'instance colour'} buffer shape`;
+          if (x) for (let j = 0; j < x.length; j++) if (x[j] !== y[j]) return `${a[i][0]}: ${k === 1 ? 'colour' : 'instance colour'} differs by ${Math.abs(x[j] - y[j]).toExponential(1)}`;
+        }
+        if (a[i][3] !== b[i][3]) return `${a[i][0]}: material ${a[i][3]} vs ${b[i][3]}`;
+      }
+      return null;
+    };
+    const result = { scenario: state.scenario, detail: state.detail, units: units.length, comparisons: 0, themed: 0, pixelMismatches: [], bufferMismatches: [], switchMs: 0 };
+    const t0 = performance.now();
+    for (const unit of units) {
+      const st = unitStateOf(unit);
+      for (const [from, to] of directions) {
+        for (const mode of cutaway) {
+          const fresh = buildEquipment(unit, st, { theme: to, detail: state.detail });
+          const sw = buildEquipment(unit, st, { theme: from, detail: state.detail });
+          if (mode === 'closed' && from === directions[0][0]) {
+            // the check only means something if the two themes do differ
+            const a = shoot(sw), b = shoot(fresh);
+            if (a.some((v, i) => v !== b[i])) result.themed++;
+          }
+          if (mode !== 'closed') fresh.userData.setCutaway(true);
+          if (mode === 'before') sw.userData.setCutaway(true);
+          const t = performance.now();
+          setEquipmentTheme(sw, to);
+          result.switchMs += performance.now() - t;
+          if (mode === 'after') sw.userData.setCutaway(true);
+          const bad = sameBuffers(buffers(sw), buffers(fresh));
+          if (bad) result.bufferMismatches.push(`${unit.id} ${from}->${to} cutaway ${mode}: ${bad}`);
+          const a = shoot(sw), b = shoot(fresh);
+          let n = 0;
+          for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++;
+          if (n) result.pixelMismatches.push(`${unit.id} ${from}->${to} cutaway ${mode}: ${n} of ${a.length} bytes differ`);
+          result.comparisons++;
+          disposeEquipment(fresh); disposeEquipment(sw);
+        }
+      }
+    }
+    target.dispose();
+    result.ms = Math.round(performance.now() - t0);
+    result.switchMs = Math.round(result.switchMs * 10) / 10;
+    result.ok = !result.pixelMismatches.length && !result.bufferMismatches.length;
+    render();
+    return result;
+  },
+  /** Time one live theme change of everything on show (ms), then switch back. */
+  themeSwitchTime() {
+    const other = state.theme === 'dark' ? 'light' : 'dark', here = state.theme;
+    const t0 = performance.now();
+    for (const it of items.values()) setEquipmentTheme(it.group, other);
+    const t1 = performance.now();
+    for (const it of items.values()) setEquipmentTheme(it.group, here);
+    return { units: items.size, there: Math.round((t1 - t0) * 10) / 10, back: Math.round((performance.now() - t1) * 10) / 10 };
   },
   /**
    * Contract check of every built unit: ports (count, unit directions, on

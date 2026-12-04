@@ -75,16 +75,37 @@ export const PALETTE_KEYS = Object.keys(P);
 
 const scratch = new THREE.Color();
 
-/** Linear-space [r, g, b] of a palette key or of a hex number. */
+/**
+ * Linear-space [r, g, b] of a colour key in a theme. A key is
+ *   - a palette name ('steel', 'water', ...): its light or dark shade;
+ *   - a mix key (`mixKey`): two palette colours blended, each in the theme's
+ *     shade, so that the blend follows the theme too;
+ *   - a function theme -> [r, g, b] (linear);
+ *   - a hex number: a literal colour, the same in both themes.
+ * Everything a unit is painted with goes through here, both when it is built
+ * and when `setEquipmentTheme` repaints it, so the two always agree.
+ */
 export function colorOf(key, theme = 'light') {
+  if (typeof key === 'function') return key(theme);
+  if (key && typeof key === 'object' && key.mix) {
+    const [ka, kb, w] = key.mix;
+    const a = colorOf(ka, theme), b = colorOf(kb, theme);
+    return [b[0] + (a[0] - b[0]) * w, b[1] + (a[1] - b[1]) * w, b[2] + (a[2] - b[2]) * w];
+  }
   const hex = typeof key === 'number' ? key : (P[key] ?? P.steel)[theme === 'dark' ? 1 : 0];
   scratch.setHex(hex);
   return [scratch.r, scratch.g, scratch.b];
 }
 
-/** [roughness, metalness] of a palette key (hex colours read as painted steel). */
+/** True if a colour key can look different in the other theme (everything but a literal hex colour). */
+export function isThemed(key) {
+  return typeof key !== 'number';
+}
+
+/** [roughness, metalness] of a colour key (hex colours and functions read as painted steel, a mix as its first colour). */
 export function surfaceOf(key) {
-  const p = typeof key === 'number' ? P.steel : (P[key] ?? P.steel);
+  if (key && typeof key === 'object' && key.mix) return surfaceOf(key.mix[0]);
+  const p = typeof key === 'string' ? (P[key] ?? P.steel) : P.steel;
   return [p[2], p[3]];
 }
 
@@ -102,14 +123,24 @@ export function chemicalKey(name) {
 }
 
 /**
- * Colour of a two-component liquid: mass fraction `w` of `keyA` in `keyB`
- * (palette keys), mixed in linear space. Returns {rgb: linear [r, g, b], hex}.
+ * Colour key of a two-component liquid: mass fraction `w` of `keyA` in `keyB`
+ * (palette keys), mixed in linear space. Paint parts with the key itself
+ * (`b.add(geometry, mixKey('ethanol', 'water', 0.4))`): it is resolved for the
+ * theme at build time and again by `setEquipmentTheme`, without a rebuild.
+ */
+export function mixKey(keyA, keyB, w) {
+  return Object.freeze({ mix: Object.freeze([keyA, keyB, Math.max(0, Math.min(1, Number(w) || 0))]) });
+}
+
+/**
+ * The same mix resolved for one theme: {key, rgb: linear [r, g, b], hex}.
+ * `rgb` and `hex` are a snapshot for that theme only; anything that is drawn
+ * must be painted with `key` so that it follows a theme change.
  */
 export function mixColor(keyA, keyB, w, theme = 'light') {
-  const a = colorOf(keyA, theme), b = colorOf(keyB, theme);
-  const t = Math.max(0, Math.min(1, w));
-  const rgb = [b[0] + (a[0] - b[0]) * t, b[1] + (a[1] - b[1]) * t, b[2] + (a[2] - b[2]) * t];
-  return { rgb, hex: new THREE.Color(rgb[0], rgb[1], rgb[2]).getHex() };
+  const key = mixKey(keyA, keyB, w);
+  const rgb = colorOf(key, theme);
+  return { key, rgb, hex: new THREE.Color(rgb[0], rgb[1], rgb[2]).getHex() };
 }
 
 // --------------------------------------------------------------- materials
@@ -169,8 +200,11 @@ export function createFluidMaterial(key, theme, opacity = 0.8) {
 // `group.userData.eq` (set by the builder) lists every vertex-coloured mesh of
 // a unit: {meshes: [mesh], materials: [material], theme, tint, ghost}.
 // A mesh keeps `userData.eqRanges` = [{start, count, key, shade}] (vertex
-// ranges and the palette key they were painted with) and `userData.eqBase`
-// (the untinted colour array).
+// ranges and the colour key they were painted with, see `colorOf`),
+// `userData.eqBase` (the untinted colour array), `userData.eqAO` (the baked
+// contact shading per vertex) and, for instanced meshes whose instance
+// colours depend on the theme, `userData.eqInstanceColors` (theme -> colours).
+// That is all `setEquipmentTheme` needs to repaint a unit in place.
 
 function eqOf(group) {
   return group?.userData?.eq ?? null;
@@ -236,7 +270,14 @@ export function setGhost(group, on, opacity = 0.22) {
   group.userData.onGhost?.(eq.ghost);
 }
 
-/** Repaint a unit for the other theme (keeps tint and ghost state). */
+/**
+ * Repaint a unit for the other theme, in place (no geometry is rebuilt; it
+ * keeps tint, ghost and cutaway state). The result is identical, buffer for
+ * buffer, to the same unit built fresh in that theme: every theme-dependent
+ * colour is resolved again from its colour key, including the composition
+ * colours (`mixKey`), per-instance colours and the materials kinds registered
+ * with `Builder.onTheme`. A cutaway opened later is built in the new theme.
+ */
 export function setEquipmentTheme(group, theme) {
   const eq = eqOf(group);
   if (!eq || eq.theme === theme) return;
@@ -248,15 +289,25 @@ export function setEquipmentTheme(group, theme) {
     const n = mesh.geometry.getAttribute('color').itemSize;
     const ao = mesh.userData.eqAO;
     for (const r of ranges) {
-      if (typeof r.key === 'number') continue;        // literal colours do not change with the theme
+      if (!isThemed(r.key)) continue;                 // literal colours do not change with the theme
       const [cr, cg, cb] = colorOf(r.key, theme);
       for (let v = r.start; v < r.start + r.count; v++) {
-        const f = r.shade * (ao ? ao[v] : 1);
+        // the same arithmetic, in the same order, as mergeParts: a repainted unit is identical to a fresh one
+        let f = r.shade;
+        if (ao) f *= ao[v];
         base[v * n] = cr * f; base[v * n + 1] = cg * f; base[v * n + 2] = cb * f;
       }
     }
-    if (!mesh.userData.eqNoTint || !eq.tint) writeColors(mesh, mesh.userData.eqNoTint ? null : eq.tint, eq.tintStrength ?? 0.85);
+    writeColors(mesh, mesh.userData.eqNoTint ? null : eq.tint, eq.tintStrength ?? 0.85);
+    // per-instance colours that depend on the theme (composition-coloured tray liquid, ...)
+    const perInstance = mesh.userData.eqInstanceColors;
+    if (perInstance && mesh.isInstancedMesh) {
+      const colors = perInstance(theme);
+      for (let i = 0; i < mesh.count; i++) mesh.setColorAt(i, scratch.setRGB(colors[i][0], colors[i][1], colors[i][2]));
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
   }
+  // materials and extras with their own colours (registered with Builder.onTheme / userData.onTheme)
   group.userData.onTheme?.(theme);
 }
 

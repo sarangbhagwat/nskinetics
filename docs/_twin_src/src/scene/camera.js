@@ -28,6 +28,10 @@ const HOME_VIEWS = [[-0.36, 0.93], [-0.62, 0.9], [-0.88, 0.86], [-1.12, 0.82], [
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const _v = new THREE.Vector3(), _s = new THREE.Spherical(), _s2 = new THREE.Spherical();
 
+const GLIDE_TAU = 0.177;      // s: time constant of the glide after a drag (a damping factor of 0.09 at 60 frames a second)
+const GLIDE_MS = 700;         // ms after the last input when the rest of the glide is taken at once
+const INPUTS = ['pointerdown', 'pointermove', 'pointerup', 'wheel'];
+
 export class CameraRig {
   /**
    * @param {HTMLCanvasElement} canvas
@@ -55,6 +59,10 @@ export class CameraRig {
     this.startHandler = () => { this.tween = null; };
     c.addEventListener('change', this.changeHandler);
     c.addEventListener('start', this.startHandler);
+    // The glide after a drag is given GLIDE_MS of real time, counted from the last input.
+    this.lastInput = 0;
+    this.inputHandler = () => { this.lastInput = performance.now(); };
+    for (const type of INPUTS) canvas.addEventListener(type, this.inputHandler, { passive: true });
     this.insets = { left: 0, right: 0, top: 0, bottom: 0 };
     this.rawInsets = null;
     this.size = { w: 1, h: 1 };
@@ -443,12 +451,24 @@ export class CameraRig {
       this.controls.enableDamping = damping;
       return true;
     }
-    return this.controls.update();
+    // The glide takes the same real time at any frame rate, and it ends: what is left of it after
+    // GLIDE_MS is taken in one step (far below a pixel at 60 frames a second), so that a slow renderer
+    // does not go on drawing for half a minute after a drag.
+    const c = this.controls;
+    c.dampingFactor = THREE.MathUtils.clamp(1 - Math.exp(-Math.max(dt, 0.004) / GLIDE_TAU), 0.02, 0.9);
+    const moved = c.update();
+    if (moved && performance.now() - this.lastInput > GLIDE_MS) {
+      c.enableDamping = false;
+      c.update();
+      c.enableDamping = true;
+    }
+    return moved;
   }
 
   dispose() {
     this.controls.removeEventListener('change', this.changeHandler);
     this.controls.removeEventListener('start', this.startHandler);
+    for (const type of INPUTS) this.canvas.removeEventListener(type, this.inputHandler);
     this.controls.dispose();
   }
 }

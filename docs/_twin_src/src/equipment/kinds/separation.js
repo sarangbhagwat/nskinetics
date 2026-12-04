@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import * as F from '../fittings.js';
 import * as G from '../primitives.js';
-import { mixColor } from '../materials.js';
+import { mixKey } from '../materials.js';
 import { clamp } from '../design.js';
 
 // ----------------------------------------------------------- molecular sieve
@@ -183,7 +183,7 @@ export function decanter(b, d) {
     const xm = x0 + L * 0.78 / 2, Lm = L * 0.78;
     // phase colours from the two simulated compositions (mass fraction of isobutanol, the rest water)
     const wOrg = clamp(Number(d.extra.organic_w_Isobutanol ?? 0.875), 0, 1), wAq = clamp(Number(d.extra.aqueous_w_Isobutanol ?? 0.1), 0, 1);
-    const organic = mixColor('isobutanol', 'water', wOrg, c.theme).hex, aqueous = mixColor('isobutanol', 'water', wAq, c.theme).hex;
+    const organic = mixKey('isobutanol', 'water', wOrg), aqueous = mixKey('isobutanol', 'water', wAq);
     c.add(G.segmentSlab(ri, -ri, yi, Lm).translate(xm, yc, 0), aqueous, { layer: 'glass', alpha: 0.6 });
     c.add(G.segmentSlab(ri, yi, ys, Lm).translate(xm, yc, 0), organic, { layer: 'glass', alpha: 0.6 });
     // organic compartment behind the weir

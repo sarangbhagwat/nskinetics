@@ -98,11 +98,13 @@ export async function createScene(container, ctx) {
   let disposed = false, contextLost = false;
   let dirty = true, labelsDirty = true;
   // The frame loop sleeps while nothing moves and nothing is dirty; whatever
-  // changes the picture goes through invalidate(), which wakes it.
-  let raf = 0, looping = false, last = 0;
+  // changes the picture goes through invalidate(), which wakes it. There is
+  // never more than one frame request pending: a wake() from inside frame()
+  // is answered by frame() itself when it ends.
+  let raf = 0, napTimer = 0, looping = false, inFrame = false, last = 0;
   const wake = () => {
-    if (raf || !looping || disposed) return;
-    last = performance.now();
+    if (raf || inFrame || !looping || disposed) return;
+    if (napTimer) { clearTimeout(napTimer); napTimer = 0; } else last = performance.now();     // out of a real sleep: no time has passed for the camera
     raf = requestAnimationFrame(frame);
   };
   const invalidate = () => { dirty = true; wake(); };
@@ -340,7 +342,7 @@ export async function createScene(container, ctx) {
   function applyCutaway() {
     // a batch that plays in the fermentor is watched through the cut shell, whatever the cutaway switch says
     const id = playback ? playback.unit : state.cutaway && state.selection?.type === 'unit' ? state.selection.id : null;
-    if (plant.setCutaway(id)) { env.shadowDirty = true; syncOutline(); invalidate(); }
+    if (plant.setCutaway(id)) { env.shadowDirty = true; picker.forget(); syncOutline(); invalidate(); }
   }
 
   function applyHighlight(payload) {
@@ -384,6 +386,21 @@ export async function createScene(container, ctx) {
   // user has not moved the camera since, so the view follows the free
   // viewport when panels open or close and when the container is resized.
   let refit = (duration) => rig.home({ duration });
+  // The shell reports its panels and its legend one after the other when a workspace opens: frame once, afterwards.
+  let refitTimer = 0, refitDuration = 0;
+  const flushRefit = () => {
+    if (!refitTimer) return;
+    clearTimeout(refitTimer);
+    refitTimer = 0;
+    // a slow renderer gets the new framing in one frame instead of an eased move
+    if (sized) refit?.(state.reducedMotion || slowRenderer() ? 0 : refitDuration);
+    invalidateAll();
+  };
+  const refitSoon = (duration = 350) => {
+    refitDuration = duration;
+    clearTimeout(refitTimer);
+    refitTimer = setTimeout(flushRefit, 60);
+  };
   const userMoved = () => { refit = null; };
   rig.controls.addEventListener('start', userMoved);
 
@@ -578,22 +595,55 @@ export async function createScene(container, ctx) {
     dirty = false;
   }
 
+  // What a frame costs the page: the time from a frame that drew to the next
+  // animation frame the browser grants (the main thread waits for the
+  // graphics process). The least of the last three, so that one slow frame
+  // (new shadows, a shader being compiled) does not count.
+  const costs = [];
+  let drewAt = 0, animatedAt = 0;
+  const frameCost = () => (costs.length ? Math.min(...costs) : 0);
+  /**
+   * Least time between two frames drawn for the flow animation alone. A fast
+   * machine draws every second display frame. A machine that needs longer
+   * than a display frame draws less often, a slow one (software rendering)
+   * much less often: the animation may stutter, the page must stay usable.
+   */
+  const animationInterval = () => { const over = Math.max(0, frameCost() - 17); return Math.min(3000, Math.max(30, 2 * over, (over * over) / 25)); };
+  const slowRenderer = () => frameCost() > 80;
+
   function frame(now) {
     raf = 0;
-    const real = Math.max(0, (now - last) / 1000);
-    const dt = Math.min(0.1, real);
-    last = now;
-    // the camera eases in real time, so a fly-to takes as long on a slow machine as on a fast one
-    const moving = rig.update(Math.min(0.4, real));
-    const animating = flowRunning();
-    if (animating) { time += dt; plant.update(dt, time, true); }
-    if (moving) labelsDirty = true;
-    if (!sized || contextLost) return;                                        // resize() / the restored context wake the loop
-    if (!(dirty || moving || animating)) { lastRender = 0; return; }          // asleep until the next invalidate()
-    raf = requestAnimationFrame(frame);
-    // only the flow animation is running: half rate is plenty and halves the GPU load
-    if (animating && !moving && !dirty && now - lastRender < 30) return;
-    render(now);
+    inFrame = true;
+    let again = false, nap = 0;
+    try {
+      if (drewAt) { costs.push(now - drewAt); if (costs.length > 3) costs.shift(); drewAt = 0; }
+      const real = Math.max(0, (now - last) / 1000);
+      last = now;
+      // the camera eases in real time, so a fly-to takes as long on a slow machine as on a fast one
+      const moving = rig.update(Math.min(0.4, real));
+      const animating = flowRunning();
+      if (moving) labelsDirty = true;
+      if (!animating) animatedAt = 0;
+      if (sized && !contextLost) {                                             // else: resize() / the restored context wake the loop
+        const since = now - lastRender;
+        const due = animating && (!lastRender || since >= animationInterval());
+        if (dirty || moving || due) {
+          if (animating) {
+            const dt = animatedAt ? Math.min(slowRenderer() ? 1 : 0.1, (now - animatedAt) / 1000) : 0;
+            animatedAt = now;
+            time += dt;
+            plant.update(dt, time, true);
+          }
+          render(now);
+          drewAt = now;
+          again = true;                    // one more tick: to go on, or only to learn what this frame cost
+        } else if (animating) nap = animationInterval() - since;
+        else lastRender = 0;               // asleep until the next invalidate()
+      }
+    } finally { inFrame = false; }
+    if (disposed) return;
+    if (again || (dirty && sized && !contextLost) || (nap > 0 && nap < 34)) raf = requestAnimationFrame(frame);
+    else if (nap > 0) napTimer = setTimeout(() => { napTimer = 0; if (!raf && !disposed) raf = requestAnimationFrame(frame); }, nap - 8);
   }
 
   function renderOnce() {
@@ -615,6 +665,7 @@ export async function createScene(container, ctx) {
       if (disposed || plant.scenario === state.scenario) return;
       await plant.build(state.scenario);
       if (disposed) return;
+      picker.forget();
       reroute();
       restyle();
       refreshLabels();
@@ -688,20 +739,6 @@ export async function createScene(container, ctx) {
     invalidateAll();
     // the pipe colours of pipeLegend() are those of the new theme from here on
     bus.emit('scene:theme-applied', { theme: name });
-    // Colours the library bakes for the theme at build time (liquids coloured from the composition) only
-    // change with a rebuild: make the equipment afresh in the background, a few units per frame.
-    switching = switching.then(async () => {
-      if (disposed) return;
-      await plant.build(plant.scenario, yieldNow);
-      if (disposed) return;
-      restyle();
-      refreshLabels();
-      applySelection();
-      applyHover();
-      applyCutaway();
-      env.shadowDirty = true;
-      invalidateAll();
-    }).catch((err) => console.error('[scene] theme rebuild failed', err));
   }
   // the UI may set <html data-theme> in its own handler of the same event: look after all handlers ran
   on('state:theme', () => queueMicrotask(applyTheme));
@@ -794,7 +831,7 @@ export async function createScene(container, ctx) {
     if (key === keepClearKey) return;
     keepClearKey = key;
     rig.setKeepClear(rects);
-    if (sized) refit?.(state.reducedMotion ? 0 : 350);
+    refitSoon();
     invalidateAll();
   }
   const keepClearTimer = setTimeout(watchKeepClear, 0);
@@ -876,7 +913,7 @@ export async function createScene(container, ctx) {
         const l = insets.legend;
         rig.setKeepClear(l && !l.collapsed ? [{ left: l.x, top: l.y, width: l.width, height: l.height }] : []);
       } else requestAnimationFrame(watchKeepClear);          // an older shell: look the legend card up
-      if (sized) refit?.(state.reducedMotion ? 0 : 350);
+      refitSoon();
       invalidateAll();
     },
     /**
@@ -887,7 +924,7 @@ export async function createScene(container, ctx) {
     setKeepClear(rects) {
       keepClearGiven = true;
       rig.setKeepClear(rects);
-      if (sized) refit?.(state.reducedMotion ? 0 : 350);
+      refitSoon();
       invalidateAll();
     },
     /** Oblique close-up of one unit (see focus): closeUp(id, {duration, isolate}). */
@@ -974,7 +1011,11 @@ export async function createScene(container, ctx) {
       channelUse: () => [...(routes.use ?? [])].map(([id, u]) => ({ id, tiers: u.tiers, spans: u.spans.length })),
       routes: () => [...routes.values()].map((r) => ({ id: r.id, mode: r.mode, points: r.points, terminal: r.terminal })),
       env,
-      whenIdle: () => switching,
+      whenIdle: () => switching.then(flushRefit),
+      /** What the hover would pick at a client position (no GPU readback, as while the pointer moves). */
+      hoverPick(x, y) { const hit = picker.pick(x, y, 5, false); return hit ? { type: hit.type, id: hit.id } : null; },
+      /** {cost: ms a frame costs the page, interval: ms between frames of the flow animation alone}. */
+      pace: () => ({ cost: Math.round(frameCost()), interval: Math.round(animationInterval()) }),
       theme: () => themeName,
       ctx,                                           // lets a test drive the state on any build
       overlayIds: OVERLAYS.map((o) => o.id),
@@ -985,6 +1026,8 @@ export async function createScene(container, ctx) {
     if (disposed) return;
     disposed = true;
     cancelAnimationFrame(raf);
+    clearTimeout(napTimer);
+    clearTimeout(refitTimer);
     clearTimeout(keepClearTimer);
     for (const fn of off) fn();
     themeObserver.disconnect();

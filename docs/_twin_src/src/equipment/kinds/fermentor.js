@@ -383,11 +383,11 @@ export function fermentor(b, d) {
   airRing.name = 'air-on';
   airRing.position.copy(airSite);
   b.object(airRing);
-  b.api.onTheme = (theme) => {
+  b.onTheme((theme) => {
     beaconMat.color.copy(paletteColor('accent', theme));
     airMat.color.copy(paletteColor('svcGas', theme));
     if (dyn.ripple) dyn.ripple.material.color.copy(paletteColor('accent', theme));
-  };
+  });
 
   function apply() {
     for (let i = 0; i < N; i++) {

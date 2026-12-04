@@ -9,7 +9,7 @@
 // hover and selection.
 //
 //   equipment  bounding boxes first (118 cheap tests), then real triangles of
-//              the few candidates, nearest first;
+//              the few candidates, nearest first, through a tree per unit;
 //   pipes      analytic distance from the ray to the pipe centrelines.
 //
 // What you point at is what you get: a ray that hits equipment selects that
@@ -23,6 +23,7 @@
 // A click/tap is a press and release without travel; a drag is left to the
 // orbit controls. Hover is evaluated at most once per animation frame.
 import * as THREE from 'three';
+import { collectTriangles, buildBVH, raycastBVH } from './bvh.js';
 
 const _ndc = new THREE.Vector2(), _p = new THREE.Vector3(), _box = new THREE.Box3();
 // px: sample points over the width of the outline (rim 2.6 px and its soft dark edge)
@@ -38,6 +39,7 @@ export class Picker {
   constructor(o) {
     Object.assign(this, o);
     this.raycaster = new THREE.Raycaster();
+    this.trees = new Map();            // unit id -> triangle tree for picking
     this.pointers = new Map();
     this.tap = null;
     this.pendingHover = null;
@@ -48,6 +50,26 @@ export class Picker {
       pointercancel: (e) => this.onCancel(e), pointerleave: (e) => this.onLeave(e),
     };
     for (const [type, fn] of Object.entries(this.handlers)) c.addEventListener(type, fn);
+  }
+
+  /**
+   * The triangles of a unit as it is drawn now, in a tree (see bvh.js). Built
+   * when a ray first enters the box of the unit; forget() drops the trees
+   * when the equipment changed (scenario, cutaway).
+   */
+  treeOf(e) {
+    let tree = this.trees.get(e.id);
+    if (!tree || tree.group !== e.group) {
+      tree = buildBVH(collectTriangles(e.group));
+      tree.group = e.group;
+      this.trees.set(e.id, tree);
+    }
+    return tree;
+  }
+
+  /** The equipment changed shape (or one unit did): build its tree afresh at the next pick. */
+  forget(id = null) {
+    if (id) this.trees.delete(id); else this.trees.clear();
   }
 
   /** Nearest triangle hit of the equipment along the current ray: {type, id, distance, point} or null. */
@@ -63,8 +85,8 @@ export class Picker {
     let unit = null;
     for (const c of cands) {
       if (unit && c.d > unit.distance) break;
-      const hit = this.raycaster.intersectObject(c.e.group, true).find((h) => h.object.visible && !h.object.userData.noPick);
-      if (hit && (!unit || hit.distance < unit.distance)) unit = { type: 'unit', id: c.e.id, distance: hit.distance, point: hit.point.clone() };
+      const t = raycastBVH(this.treeOf(c.e), ray.origin, ray.direction, unit ? unit.distance : Infinity);
+      if (t < (unit ? unit.distance : Infinity)) unit = { type: 'unit', id: c.e.id, distance: t, point: ray.at(t, new THREE.Vector3()) };
     }
     this.cands = cands;
     return unit;
@@ -73,9 +95,11 @@ export class Picker {
   /**
    * @param {number} clientX @param {number} clientY  client coordinates
    * @param {number} [tolPx]  pipe tolerance in pixels
+   * @param {boolean} [readback]  may ask the outline mask (a small GPU readback): for a click or a
+   *   call of the API, never for the hover that runs while the pointer moves
    * @returns {{type, id, distance, point: THREE.Vector3}|null}
    */
-  pick(clientX, clientY, tolPx = 5) {
+  pick(clientX, clientY, tolPx = 5, readback = true) {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width < 2 || rect.height < 2) return null;
     const aim = (dx, dy) => {
@@ -115,12 +139,12 @@ export class Picker {
     const own = this.preferred?.();
     if (own && !(result?.type === 'unit' && result.id === own)) {
       const e = this.plant.entries.get(own);
-      const painted = this.rimAt?.(clientX - rect.left, clientY - rect.top) ?? null;
+      const painted = readback ? this.rimAt?.(clientX - rect.left, clientY - rect.top) ?? null : null;
       if (painted && e) {
         const d = e.box.getCenter(_p).distanceTo(this.raycaster.ray.origin);
         result = { type: 'unit', id: own, distance: d, point: e.box.getCenter(new THREE.Vector3()) };
       } else if (painted === null && !this.unitHit(aim(0, 0), own)) {
-        // no mask to ask (nothing was drawn since the selection changed): sample around the pointer
+        // no mask to ask (hover, or nothing was drawn since the selection changed): sample around the pointer
         for (const [dx, dy] of RIM) {
           const hit = this.unitHit(aim(dx, dy), own);
           if (hit) { result = hit; break; }
@@ -152,7 +176,7 @@ export class Picker {
         const p = this.pendingHover;
         this.pendingHover = null;
         if (!p) return;
-        const hit = this.pick(p.x, p.y, 5);
+        const hit = this.pick(p.x, p.y, 5, false);
         const rect = this.canvas.getBoundingClientRect();
         this.onHover?.(hit ? { type: hit.type, id: hit.id } : null, p.x - rect.left, p.y - rect.top);
       });

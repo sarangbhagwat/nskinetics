@@ -33,7 +33,13 @@ export function boiler_turbogenerator(b, d) {
   const s = scaled(1, steam, 100000, 1 / 3, 0.7, 2.2);
   const st = scaled(1, workKW, 10000, 0.3, 0.7, 2.0);            // turbine set scale
   const S = (v) => v * s;
-  F.pad(b, S(36), S(31), 0.25, S(8.5), S(5));
+  // The boiler island (furnace, back pass, baghouse, fans, stack) grows with the steam rate; the turbine
+  // hall and the transformer grow with the generator, which is far smaller than the boiler in the
+  // steam-hungry scenarios (20 MW on a 430 t/h boiler): they are sized on `st`, not on `s`.
+  const E = (v) => v * st;
+  const tw = E(17), td = E(9), th = E(9), tx = S(1), tz = S(10.5) + td / 2;
+  const zPad0 = S(-10.5), zPad1 = tz + td / 2 + 1.0;
+  F.pad(b, S(36), zPad1 - zPad0, 0.25, S(8.5), (zPad0 + zPad1) / 2);
   const fx0 = S(-4.5), fx1 = S(6), fz0 = S(-4.5), fz1 = S(8.5);
   const levels = [S(6), S(12), S(18), S(24)];
   F.frame(b, fx0, fz0, fx1, fz1, levels, { nx: 2, nz: 3, col: 0.3 });
@@ -72,7 +78,9 @@ export function boiler_turbogenerator(b, d) {
   b.add(G.frustum(bw, bd, S(0.8), S(0.8), by0 - S(5.6)).rotateX(Math.PI).translate(bx, by0, 0), 'insulation', ghost);
   // ---- fuel feed: inclined conveyor gallery to the metering bin on the front (west) wall
   const xFront = fxc - fw / 2;
-  const pIn = [S(-19), 1.3, 0], pTop = [xFront - S(0.9), S(10.6), 0];
+  // (a cleated belt: on a taller boiler it climbs more steeply, up to about 45 degrees, instead of reaching further out)
+  const pTop = [xFront - S(0.9), S(10.6), 0];
+  const pIn = [pTop[0] - 14.6 * (s > 1 ? Math.sqrt(s) : s), 1.3, 0];
   F.duct(b, pIn, pTop, S(1.3), S(1.0), 'galvanized');
   for (const u of [0.2, 0.5, 0.78]) {
     const x = pIn[0] + (pTop[0] - pIn[0]) * u, y = pIn[1] + (pTop[1] - pIn[1]) * u;
@@ -168,8 +176,7 @@ export function boiler_turbogenerator(b, d) {
   if (b.hi) { F.platformRing(b, sx, 0.25 + hStack * 0.6, 0, S(1.35) * 0.9, S(1.35) * 0.9 + 1.0, -1.2, 1.2, {}); F.ladder(b, sx, S(1.2), 0.25, 0.25 + hStack * 0.6, 0, { cage: true }); }
   b.port('out', [sx, yStack, 0], [0, 1, 0], { stub: false, r: S(1.0), index: 0 });
   // ---- turbine hall with the steam turbine-generator set
-  const tz = S(15), tw = S(17) * Math.max(1, st * 0.9), td = S(9), th = S(9), tx = S(1);
-  F.building(b, tx, tz, tw, td, th, { roof: 'gable', layer: 'shell', ghost: 0.16, doors: [{ side: 'w', w: S(3.5), h: S(4.5) }, { side: 's', w: S(1.2), h: S(2.4), off: S(4) }] });
+  F.building(b, tx, tz, tw, td, th, { roof: 'gable', layer: 'shell', ghost: 0.16, doors: [{ side: 'w', w: E(3.5), h: E(4.5) }, { side: 's', w: 1.2, h: 2.4, off: E(4) }] });
   const ty = 0.15 + 2.6 * st + 1.25 * st;                                                                                   // shaft axis above the pedestal table
   b.box(tx, 0.15, tz, 11.5 * st, 2.6 * st, 3.2 * st, 'concrete');                                                             // pedestal (condenser sits within)
   b.box(tx - 2.6 * st, 0.15, tz + 2.6 * st, 3.0 * st, 2.2 * st, 2.0 * st, 'steel');                                           // surface condenser
@@ -189,16 +196,16 @@ export function boiler_turbogenerator(b, d) {
   // main steam line from the superheater outlet to the turbine stop valve
   b.pipe([[bx, by1 - S(1.5), bd / 2 - 0.05], [bx, by1 - S(1.5), S(9.3)], [bx, ty + 2.2 * st, S(9.3)], [cx0 + 0.5 * st, ty + 2.2 * st, tz], [cx0 + 0.5 * st, ty + 0.6 * st, tz]], S(0.28), 'svcSteam', { bend: S(0.9) });
   // generator step-up transformer outside the hall, with bus duct
-  const trx = tx + tw / 2 + S(3.2), trz = tz;
-  b.box(trx, 0.25, trz, S(3.6), 0.2, S(3.0), 'concrete');
-  b.box(trx, 0.45, trz, S(2.2), S(2.2), S(1.5), 'galvanized');
-  for (const sz of [-1, 1]) for (let k = 0; k < (b.hi ? 6 : 3); k++) b.box(trx - S(0.9) + k * S(1.8) / (b.hi ? 5 : 2), 0.7, trz + sz * S(1.0), 0.06, S(1.7), S(0.45), 'steelDark');
-  for (let k = 0; k < 3; k++) { b.cyl(trx + S(-0.6 + 0.6 * k), 0.45 + S(2.2), trz, S(0.09), S(0.8), 'brick', { seg: 8 }); b.cyl(trx + S(-0.6 + 0.6 * k), 0.45 + S(3.0), trz, S(0.05), S(0.15), 'steel', { seg: 6 }); }
-  b.cyl(trx + S(0.9), 0.45 + S(2.2), trz + S(0.4), S(0.25), S(0.5), 'galvanized', { seg: 10 });
-  F.duct(b, [tx + tw / 2 - 0.05, S(2.4), trz], [trx - S(1.1), S(2.4), trz], S(0.6), S(0.4), 'steel');
+  const trx = tx + tw / 2 + E(3.2), trz = tz;
+  b.box(trx, 0.25, trz, E(3.6), 0.2, E(3.0), 'concrete');
+  b.box(trx, 0.45, trz, E(2.2), E(2.2), E(1.5), 'galvanized');
+  for (const sz of [-1, 1]) for (let k = 0; k < (b.hi ? 6 : 3); k++) b.box(trx - E(0.9) + k * E(1.8) / (b.hi ? 5 : 2), 0.7, trz + sz * E(1.0), 0.06, E(1.7), E(0.45), 'steelDark');
+  for (let k = 0; k < 3; k++) { b.cyl(trx + E(-0.6 + 0.6 * k), 0.45 + E(2.2), trz, E(0.09), E(0.8), 'brick', { seg: 8 }); b.cyl(trx + E(-0.6 + 0.6 * k), 0.45 + E(3.0), trz, E(0.05), E(0.15), 'steel', { seg: 6 }); }
+  b.cyl(trx + E(0.9), 0.45 + E(2.2), trz + E(0.4), E(0.25), E(0.5), 'galvanized', { seg: 10 });
+  F.duct(b, [tx + tw / 2 - 0.05, E(2.4), trz], [trx - E(1.1), E(2.4), trz], E(0.6), E(0.4), 'steel');
   b.restPorts('in', (k) => ({ pos: [fx0 - 0.1, 1.4 + k * 0.4, S(3)], dir: [-1, 0, 0], r: 0.08 }));
   b.restPorts('out', (k) => ({ pos: [fx1 + 0.1, 1.4 + k * 0.4, S(3)], dir: [1, 0, 0], r: 0.08 }));
-  b.info = { steam_kg_h: steam, turbogeneratorKW: workKW, stackHeight: hStack, boilerHeight: fy1, boilerScale: s, turbineScale: st };
+  b.info = { steam_kg_h: steam, turbogeneratorKW: workKW, stackHeight: hStack, boilerHeight: fy1, boilerScale: s, turbineScale: st, furnace: { w: fw, d: fd, h: fy1 - fy0 }, turbineHall: { w: tw, d: td, h: th } };
   b.note(`The simulation gives only the steam flow (${Math.round(steam / 1000)} t/h) and the electricity produced (${(workKW / 1000).toFixed(1)} MW). A typical boiler house, turbine hall and stack are drawn; their size grows with those two numbers.`);
   b.labelAnchor = G.V(fxc, levels[3] + 3, 0);
 

@@ -62,7 +62,7 @@ function mergeParts(parts, theme, { rgba = false, ao = true } = {}) {
   const col = new Float32Array(nv * cs);
   const surf = new Uint8Array(nv * 2);
   const idx = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
-  const aoArr = ao ? new Float32Array(nv) : null;
+  const aoArr = ao ? new Float64Array(nv) : null;      // full precision: setEquipmentTheme repeats this arithmetic exactly
   const ranges = [];
   let v0 = 0, i0 = 0;
   for (const p of parts) {
@@ -135,7 +135,6 @@ export class Builder {
     this.env = env;
     this.unit = env.unit;
     this.design = env.design;
-    this.theme = env.theme;
     this.hi = env.detail !== 'low';
     this.defaultLayer = defaultLayer;
     this.layers = { body: [], shell: [], solid: [], glass: [] };
@@ -153,8 +152,20 @@ export class Builder {
     this.notes = [];
     this.api = {};
     this.labelAnchor = null;
+    this.themeFns = [];
     this.anchors = {};             // named points (unit coordinates) published as userData.anchors
   }
+
+  /** The theme the unit is painted in now (it follows setEquipmentTheme, also for a cutaway built later). */
+  get theme() { return this.env.theme; }
+
+  /**
+   * Register fn(theme) for colours this library cannot repaint by itself:
+   * materials a kind creates on its own (beacons, liquid surfaces). Parts
+   * painted through the builder need nothing: they follow the theme through
+   * their colour key (a palette name, a `mixKey`, or a function of the theme).
+   */
+  onTheme(fn) { this.themeFns.push(fn); return this; }
 
   // ------------------------------------------------------------ honesty
   /** Add a drawing note for students (once). */
@@ -429,7 +440,9 @@ export class Builder {
 
   /**
    * Instanced copies of one painted geometry (trays, tubes, modules).
-   * matrices: Matrix4[]; colors: optional per-instance [r, g, b] multipliers.
+   * matrices: Matrix4[]; colors: optional per-instance [r, g, b] multipliers,
+   * either an array (the same in both themes) or a function theme -> array
+   * (re-evaluated by setEquipmentTheme, e.g. composition colours).
    */
   instanced(geometry, key, matrices, opts = {}) {
     const merged = mergeParts([{ geometry, key, shade: opts.shade, alpha: opts.alpha }], this.theme, { ao: false, rgba: !!opts.glass });
@@ -437,8 +450,10 @@ export class Builder {
     const mesh = new THREE.InstancedMesh(merged.geometry, material, matrices.length);
     for (let i = 0; i < matrices.length; i++) mesh.setMatrixAt(i, matrices[i]);
     if (opts.colors) {
+      const colors = typeof opts.colors === 'function' ? opts.colors(this.theme) : opts.colors;
       const c = new THREE.Color();
-      for (let i = 0; i < matrices.length; i++) mesh.setColorAt(i, c.setRGB(...opts.colors[i]));
+      for (let i = 0; i < matrices.length; i++) mesh.setColorAt(i, c.setRGB(...colors[i]));
+      if (typeof opts.colors === 'function') mesh.userData.eqInstanceColors = opts.colors;
     }
     mesh.instanceMatrix.needsUpdate = true;
     mesh.userData.eqRanges = merged.ranges;
@@ -583,7 +598,9 @@ export function assemble(b, kind, opts = {}) {
   const updaters = [...b.updaters];
   const spinning = rotorObjs.map(({ mesh, rotor }) => ({ mesh, rotor }));
 
+  const themeFns = [...b.themeFns];
   function buildCutaway() {
+    env.theme = eq.theme;                 // a cutaway opened after a theme change is built in the current theme
     const cb = new Builder(env, 'solid');
     for (const { fn, matrix } of b.internalFns) cb.at(matrix, () => fn(cb));
     const g = new THREE.Group();
@@ -611,6 +628,7 @@ export function assemble(b, kind, opts = {}) {
     }
     for (const o of cb.extras) g.add(o);
     updaters.push(...cb.updaters);
+    themeFns.push(...cb.themeFns);
     Object.assign(b.api, cb.api);
     content.add(g);
     return g;
@@ -679,7 +697,13 @@ export function assemble(b, kind, opts = {}) {
   });
   if (spinning.length || updaters.length || b.internalFns.length) group.userData.update = update;
   // kind-specific API (e.g. setFermentorFrame) declared by the builder
-  for (const [k, fn] of Object.entries(b.api)) if (k !== 'onCutaway') group.userData[k] = fn;
+  for (const [k, fn] of Object.entries(b.api)) if (k !== 'onCutaway' && k !== 'onTheme') group.userData[k] = fn;
+  // called by setEquipmentTheme after the vertex colours are repainted
+  group.userData.onTheme = (theme) => {
+    env.theme = theme;
+    for (const fn of themeFns) fn(theme);
+    b.api.onTheme?.(theme);
+  };
   group.userData.api = b.api;
   return group;
 }
