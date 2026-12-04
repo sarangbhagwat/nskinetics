@@ -50,7 +50,7 @@ const NODES = [
 const EDGES = [
   ['r1', 'glu', 'pyr', [0, 19], [0, -19], [162, 100, 'end'], 'glycolysis', { inhibition: true }],
   ['r3', 'pyr', 'ald', [0, 19], [0, -19], [184, 218, 'start'], 'Pdc', {}],
-  ['r6', 'ald', 'eth', [0, 19], [0, -19], [184, 350, 'start'], 'Adh1', { inhibition: true }],
+  ['r6', 'ald', 'eth', [0, 19], [0, -19], [160, 372, 'end'], 'Adh1', { inhibition: true }],
   ['r7', 'glu', 'bm', [-33, 0], [30, 0], [102, 48, 'middle'], 'growth', { inhibition: true, oxygen: 'partial' }],
   ['r2', 'pyr', 'tca', [-33, 0], [36, 0], [114, 180, 'middle'], 'TCA', { repression: true, oxygen: 'full' }],
   ['r4', 'ald', 'ace', [-45, 0], [30, 0], [96, 321, 'middle'], 'AcDH', { inhibition: true }],

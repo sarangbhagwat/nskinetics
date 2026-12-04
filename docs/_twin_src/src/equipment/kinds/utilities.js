@@ -30,8 +30,8 @@ const TAU = Math.PI * 2;
 export function boiler_turbogenerator(b, d) {
   const steam = d.num('Flow rate', 'massflow', 100000, 'kg/hr');
   const workKW = d.num('Work', 'power', 10000, 'kW');
-  const s = scaled(1, steam, 100000, 1 / 3, 0.7, 1.5);
-  const st = scaled(1, workKW, 10000, 0.3, 0.7, 1.5);            // turbine set scale
+  const s = scaled(1, steam, 100000, 1 / 3, 0.7, 2.2);
+  const st = scaled(1, workKW, 10000, 0.3, 0.7, 2.0);            // turbine set scale
   const S = (v) => v * s;
   F.pad(b, S(36), S(31), 0.25, S(8.5), S(5));
   const fx0 = S(-4.5), fx1 = S(6), fz0 = S(-4.5), fz1 = S(8.5);
@@ -198,7 +198,8 @@ export function boiler_turbogenerator(b, d) {
   F.duct(b, [tx + tw / 2 - 0.05, S(2.4), trz], [trx - S(1.1), S(2.4), trz], S(0.6), S(0.4), 'steel');
   b.restPorts('in', (k) => ({ pos: [fx0 - 0.1, 1.4 + k * 0.4, S(3)], dir: [-1, 0, 0], r: 0.08 }));
   b.restPorts('out', (k) => ({ pos: [fx1 + 0.1, 1.4 + k * 0.4, S(3)], dir: [1, 0, 0], r: 0.08 }));
-  b.info = { steam_kg_h: steam, turbogeneratorKW: workKW, stackHeight: hStack, boilerHeight: fy1 };
+  b.info = { steam_kg_h: steam, turbogeneratorKW: workKW, stackHeight: hStack, boilerHeight: fy1, boilerScale: s, turbineScale: st };
+  b.note(`The simulation gives only the steam flow (${Math.round(steam / 1000)} t/h) and the electricity produced (${(workKW / 1000).toFixed(1)} MW). A typical boiler house, turbine hall and stack are drawn; their size grows with those two numbers.`);
   b.labelAnchor = G.V(fxc, levels[3] + 3, 0);
 
   b.internals((c) => {
@@ -299,7 +300,7 @@ export function cip_package(b, d) {
   b.restPorts('in', (k) => ({ pos: [-L / 2, 0.8 + k * 0.3, 0], dir: [-1, 0, 0], r: 0.05 }));
   b.restPorts('out', (k) => ({ pos: [L / 2, 0.8 + k * 0.3, 0], dir: [1, 0, 0], r: 0.05 }));
   b.info = { flow_kg_h: d.num('Flow rate', 'massflow', undefined, 'kg/hr'), tanks: tanks.map((t) => t[1]) };
-  b.notes.push('Package unit costed on the NREL basis: drawn at a typical fixed skid size.');
+  b.note('The simulation only costs this cleaning system as a package. A typical skid of tanks and pumps is drawn at a fixed size.');
   b.labelAnchor = G.V(0, yTopH + 1.3, 0);
   b.internals((c) => {
     liquids.forEach(([x, z, key], i) => F.liquid(c, x, yb, z, r, h * (0.55 + 0.15 * i), key, 0.55));
@@ -359,6 +360,7 @@ export function air_package(b, d) {
   b.restPorts('in', (k) => ({ pos: [-L / 2, 0.8 + k * 0.3, W * 0.3], dir: [-1, 0, 0], r: 0.06 }));
   b.restPorts('out', (k) => ({ pos: [L / 2, 0.8 + k * 0.3, W * 0.3], dir: [1, 0, 0], r: 0.06 }));
   b.info = { flow_kg_h: flow, compressorKW: d.powerKW([], undefined) };
+  b.note('The simulation only costs this plant-air system as a package. A typical compressor, dryer and receiver skid is drawn, scaled with the air flow.');
   b.labelAnchor = G.V(0, dv.yTop + 1.6, 0);
   b.internals((c) => {
     // desiccant beds: one drying (moist from the bottom), the other regenerating

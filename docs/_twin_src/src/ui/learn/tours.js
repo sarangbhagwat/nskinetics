@@ -282,11 +282,14 @@ export function mountTours(el, rt) {
 
   // ---------------------------------------------------------- player
   let els = null;
-  // The player fills the visible height of the panel, so its navigation sits
-  // at the bottom edge on short stops too: --lrn-port is that height.
+  // The player is as tall as the visible part of the panel it sits in
+  // (--lrn-port): the stop scrolls inside the player and the navigation
+  // stays at the bottom edge.
   let portObserver = null;
+  let fitPort = null;
   function trackPort() {
-    if (portObserver || typeof ResizeObserver !== 'function') return;
+    if (portObserver) { fitPort(); return; }
+    if (typeof ResizeObserver !== 'function') return;
     let scroller = null;
     for (let p = root.parentElement; p; p = p.parentElement) {
       const oy = getComputedStyle(p).overflowY;
@@ -296,8 +299,11 @@ export function mountTours(el, rt) {
     const fit = () => {
       if (root.offsetParent === null) return;
       const above = root.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientTop + scroller.scrollTop;
-      root.style.setProperty('--lrn-port', `${Math.max(0, Math.floor(scroller.clientHeight - above))}px`);
+      const port = Math.floor(scroller.clientHeight - above);
+      root.classList.toggle('has-port', port > 0);
+      if (port > 0) root.style.setProperty('--lrn-port', `${port}px`);
     };
+    fitPort = fit;
     portObserver = new ResizeObserver(fit);
     portObserver.observe(scroller);
     fit();
@@ -335,8 +341,8 @@ export function mountTours(el, rt) {
       onclick: () => { ctl.pauseAuto(); ctl.goTo(i); },
     }, h('span', { class: 'lrn-stoplist__n', text: String(i + 1) }), h('span', { class: 'lrn-stoplist__t', text: s.title }),
     h('span', { class: 'lrn-stoplist__seen' })))));
-    // The navigation is the last child and sticks to the bottom of the panel:
-    // Back, the position and Next stay in view however long the stop is.
+    // The stop scrolls in `main`; the navigation below it is the last child of
+    // the player: Back, the position and Next stay in view however long the stop is.
     const el2 = h('article', { class: 'lrn-tour-player', 'aria-label': `Tour: ${tour.title}` },
       h('div', { class: 'lrn-player__main' },
         h('div', { class: 'lrn-player__bar' },
@@ -357,7 +363,7 @@ export function mountTours(el, rt) {
     for (const type of ['pointerdown', 'wheel', 'touchstart']) {
       el2.addEventListener(type, (ev) => { if (!ev.target.closest?.('.lrn-auto')) ctl.pauseAuto(); }, { passive: true });
     }
-    els = { el: el2, dots, autoBtn, autoNote, autoBar, heading, count, chips, notice, body, question, back, next, stopsList };
+    els = { el: el2, main: el2.firstChild, shown: -1, dots, autoBtn, autoNote, autoBar, heading, count, chips, notice, body, question, back, next, stopsList };
     clear(root).append(el2);
     root.classList.add('is-playing');
     trackPort();
@@ -408,6 +414,8 @@ export function mountTours(el, rt) {
       const mark = b.querySelector('.lrn-stoplist__seen');
       mark.replaceChildren(rec.seen.includes(k) && k !== i ? icon('check') : '');
     });
+    // a new stop starts at its top, wherever the last one was scrolled to
+    if (els.shown !== i) { els.shown = i; els.main.scrollTop = 0; }
     els.count.textContent = `Stop ${i + 1} of ${n}`;
     els.heading.replaceChildren(h('span', { class: 'lrn-visually-hidden', text: `Stop ${i + 1} of ${n}: ` }), stop.title);
 

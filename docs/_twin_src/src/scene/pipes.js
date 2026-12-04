@@ -267,8 +267,9 @@ export class PipeSystem {
       const st = styleOf(r.id);
       this.styles.set(r.id, st);
       const c = count[st.flowing && !st.veil ? 'solid' : 'idle'];
-      c[0] += tubeVerts(r.points.length) + (r.terminal ? CONE_VERTS : 0);
-      c[1] += tubeIndex(r.points.length) + (r.terminal ? CONE_INDEX : 0);
+      const cone = r.terminal && !r.terminal.noArrow;
+      c[0] += tubeVerts(r.points.length) + (cone ? CONE_VERTS : 0);
+      c[1] += tubeIndex(r.points.length) + (cone ? CONE_INDEX : 0);
     }
     this.hasFlow = false;
     for (const key of ['solid', 'idle']) {
@@ -281,7 +282,7 @@ export class PipeSystem {
         w.flag = ((st.dash ?? st.flowing) ? 1 : 0) + (st.band ? 2 : 0) + (st.gap ? 4 : 0);
         if (st.flowing && !st.veil) this.hasFlow = true;
         writeTube(w, r.points, st.radius, hashPhase(r.id), !!st.duct);
-        if (r.terminal) {
+        if (r.terminal && !r.terminal.noArrow) {
           const t = r.terminal, len = Math.max(0.55, st.radius * 5.5), rb = Math.max(0.2, st.radius * 2.3);
           // an outgoing arrow starts at the pipe end; an incoming one ends at the pipe start
           const p = t.end === 'source' ? t.at : [t.at[0] - t.dir[0] * len, t.at[1] - t.dir[1] * len, t.at[2] - t.dir[2] * len];

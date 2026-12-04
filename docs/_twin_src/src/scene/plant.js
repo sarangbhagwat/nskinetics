@@ -205,7 +205,11 @@ export class Plant {
       if (e.sig !== sig || !e.group) {
         if (e.group) this.disposeGroup(e.group);
         const g = this.safeBuild(unit, state, this.detail);
-        g.position.set(lu.x, 0, lu.z);
+        // Centred along the row; across it the unit stands at the front of its
+        // slot (the side of its pipe way), so a unit that is smaller in this
+        // scenario than the slot keeps short pipes and its pumps close by.
+        const depth = lu.yaw % 2 === 1 ? g.userData.footprint.w : g.userData.footprint.d;
+        g.position.set(lu.x, 0, lu.z + (lu.front ?? 0) * Math.max(0, lu.d - depth) / 2);
         g.rotation.y = lu.yaw * Math.PI / 2;
         g.updateMatrixWorld(true);
         this.group.add(g);
@@ -235,15 +239,16 @@ export class Plant {
     const m = e.group.matrixWorld;
     const tp = (v) => { const p = v.clone().applyMatrix4(m); return [p.x, p.y, p.z]; };
     const td = (v) => { const p = v.clone().transformDirection(m); return [p.x, p.y, p.z]; };
+    const x = e.group.position.x, z = e.group.position.z;
     e.geo = {
-      x: lu.x, z: lu.z, w, d, h: ud.height,
+      x, z, w, d, h: ud.height,
       ports: {
         ins: (ud.ports.ins ?? []).map((p) => ({ p: tp(p.position), d: td(p.direction) })),
         outs: (ud.ports.outs ?? []).map((p) => ({ p: tp(p.position), d: td(p.direction) })),
       },
     };
-    e.box.min.set(lu.x - w / 2, 0, lu.z - d / 2);
-    e.box.max.set(lu.x + w / 2, ud.height, lu.z + d / 2);
+    e.box.min.set(x - w / 2, 0, z - d / 2);
+    e.box.max.set(x + w / 2, ud.height, z + d / 2);
     e.anchor.copy(ud.labelAnchor ?? new THREE.Vector3(0, ud.height + 1, 0)).applyMatrix4(m);
   }
 

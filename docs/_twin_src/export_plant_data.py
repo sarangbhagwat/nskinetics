@@ -44,7 +44,11 @@ file. The parent then merges the parts: static topology from the default
 scenario's part (every other part must have the same topology), the union of
 the chemicals, and one ``scenarios[id]`` record per part. Names, labels and
 descriptions are re-read from the tables of this module at merge time, so
-wording changes only need ``--reuse-parts``.
+wording changes only need ``--reuse-parts``; ``--refresh-notes`` rewrites
+``meta.notes`` alone, from the file itself. Two of the notes are statements
+about the export (how close the MPSPs are to the documented pins, which
+units are inactive) and are derived from the scenario records
+(``make_notes``).
 
 A scenario whose worker fails, does not converge, breaks the fermentor's
 spike-feed balance or is unstable between simulations is NOT written: the
@@ -2591,14 +2595,30 @@ def run_surface_worker(scenario, part_path, targets=None, caps=None, budget_min=
 
 #%% Parent: one worker subprocess per scenario, then merge
 
+#: Two of the notes state facts of the export itself and are filled in from
+#: the scenario records by ``make_notes``: how far the MPSPs are from the
+#: documented pins, and which units are inactive.
+PIN_NOTE = (
+    'The numbers come from the PyPI builds of BioSTEAM, ThermoSTEAM, '
+    'Bioindustrial-Park and hensmith listed under versions. The MPSP pins of '
+    'the documentation were computed with git clones of those packages; '
+    '{deviation}')
+INACTIVE_NOTE = (
+    'Units that carry no flow in a scenario are zero-cost placeholders, '
+    'flagged scenarios[id].units[uid].active = false. Which units these are '
+    'differs from scenario to scenario (the purification and storage of a '
+    'product that is not made, the spike-feed evaporation of a batch that '
+    'takes no spike, a separation train that receives no broth, a pump with '
+    'nothing to move), so read the flag of the scenario shown. {inactive}')
+#: A stated bound of the pin deviations is the first of these, in percent,
+#: that is not below the largest deviation of the export.
+PIN_DEVIATION_BOUNDS = (0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0)
+
 NOTES = (
     'Every number is read from a converged BioSTEAM simulation of '
     'nskinetics.biorefineries.isobutanol (default build: both separation '
     'trains, all broth routed to the ethanol + isobutanol train).',
-    'The numbers come from the PyPI builds of BioSTEAM, ThermoSTEAM, '
-    'Bioindustrial-Park and hensmith listed under versions; they may differ '
-    'from the pins in the documentation, which were computed with git '
-    'clones of those packages, by about 1 %.',
+    PIN_NOTE,
     'MPSP is the purity-adjusted minimum product selling price ($/kg of the '
     'main chemical) at a 15 % IRR with the other product at its market '
     'price; MESP is the ethanol MPSP in $/GGE. IRR and NPV are at market '
@@ -2610,9 +2630,7 @@ NOTES = (
     'purchased utilities.',
     'Titers and productivities are per litre of water; yields are g per g '
     'of glucose added.',
-    'Units that carry no flow in a scenario (active = false) are zero-cost '
-    'placeholders: the isobutanol purification units when no isobutanol is '
-    'made, and the ethanol-only separation train in every scenario shown.',
+    INACTIVE_NOTE,
     'Some model units do not conserve mass by construction (combustion '
     'oxygen that is not drawn from an inlet, the kinetic model\'s carbon '
     'closure, the fire-water tank); each scenario lists them under '
@@ -2650,6 +2668,57 @@ NOTES = (
     'those constructions are flagged extra.mccabe_thiele_valid = false with '
     'the reason.',
 )
+
+def make_notes(scenarios, units):
+    """Return ``meta.notes``: ``NOTES`` with the two notes that describe the
+    export filled in from it.
+
+    Parameters
+    ----------
+    scenarios : dict
+        The scenario records, as under ``scenarios`` of the output.
+    units : list of dict
+        The static unit records (for the order of the ids).
+    """
+    deviations = [abs(d) for record in scenarios.values()
+                  for d in record['validation']['pin_deviation'].values()
+                  if d is not None]
+    if deviations:
+        worst = 100.0 * max(deviations)
+        bound = next((b for b in PIN_DEVIATION_BOUNDS if b >= worst), None)
+        deviation = (
+            (f'every MPSP of this export is within {bound:g} % of its pin'
+             if bound is not None else
+             f'the MPSPs of this export are up to {worst:.2g} % from their pins')
+            + ' (validation.pin_deviation of each scenario).')
+    else:
+        deviation = 'this export has no scenario with a documented pin.'
+    IDs = [u['id'] for u in units]
+    off = {scenario: {ID for ID in IDs if not record['units'][ID]['active']}
+           for scenario, record in scenarios.items()}
+    always = [ID for ID in IDs if all(ID in s for s in off.values())]
+    some = [ID for ID in IDs if ID not in always and any(ID in s for s in off.values())]
+    count = lambda IDs: f'{len(IDs)} unit{"" if len(IDs) == 1 else "s"}'
+    listed = lambda IDs: f' ({", ".join(IDs)})' if IDs else ''
+    if len(scenarios) > 1:
+        inactive = (f'In this export {count(always)} {"is" if len(always) == 1 else "are"} '
+                    f'inactive in every scenario{listed(always)} and {count(some)} in '
+                    f'some of them only{listed(some)}.')
+    else:
+        inactive = (f'In this export {count(always)} {"is" if len(always) == 1 else "are"} '
+                    f'inactive{listed(always)}.')
+    fill = {PIN_NOTE: {'deviation': deviation}, INACTIVE_NOTE: {'inactive': inactive}}
+    return [note.format(**fill[note]) if note in fill else note for note in NOTES]
+
+
+def refresh_notes(path):
+    """Rewrite ``meta.notes`` of an exported file from the data in it (what
+    ``merge`` would write), leaving everything else as it is."""
+    with open(path, encoding='utf-8') as f:
+        data = json.load(f)
+    data['meta']['notes'] = make_notes(data['scenarios'], data['units'])
+    return write_json(path, data, depth=4)
+
 
 UNIT_CONVENTIONS = (
     'Streams: kg/h, kmol/h, m3/h, K, Pa, kJ/h, $/kg, $/h. Units: $ (costs), '
@@ -2910,7 +2979,7 @@ def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO,
         'python': base['meta']['python'],
         'operating_hours': base['meta']['operating_hours'],
         'cepci': base['meta']['cepci'], 'price_year': base['meta']['price_year'],
-        'notes': list(NOTES),
+        'notes': [],   # make_notes, once the records are final
         'unit_conventions': UNIT_CONVENTIONS,
         'scenario_order': list(parts),
         'utility_agents': base['meta']['utility_agents'],
@@ -2949,6 +3018,7 @@ def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO,
         'thermo': thermo['thermo'] if thermo else None,
         'feeding_surface': surfaces or None,
     }
+    meta['notes'] = make_notes(data['scenarios'], data['units'])
     reference = {
         'generated': meta['generated'], 'versions': meta['versions'],
         'description': 'RoadRunner trajectories of V406 as simulated inside '
@@ -3012,12 +3082,20 @@ def main(argv=None):
                              '[g/L] (default: SURFACE_GRIDS)')
     parser.add_argument('--surface-caps', nargs='+', type=int, default=None,
                         help='spike caps of the surface grid (default: SURFACE_GRIDS)')
+    parser.add_argument('--refresh-notes', action='store_true',
+                        help='only rewrite meta.notes of the existing --out file '
+                             'from the data in it (after a wording change; '
+                             'nothing is simulated or merged)')
     parser.add_argument('--worker', default=None, help=argparse.SUPPRESS)
     parser.add_argument('--thermo-worker', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--surface-worker', default=None, help=argparse.SUPPRESS)
     parser.add_argument('--part', default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
+    if args.refresh_notes:
+        size = refresh_notes(args.out)
+        print(f'rewrote meta.notes of {args.out} ({size/1e6:.2f} MB)')
+        return 0
     if args.worker is not None:
         return run_worker(args.worker, args.part, n_sims=args.n_sims,
                           pin_tolerance=args.pin_tolerance,

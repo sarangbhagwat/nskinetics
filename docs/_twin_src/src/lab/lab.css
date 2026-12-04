@@ -50,7 +50,7 @@
 .lab-kpi__label { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lab-kpi__value { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lab-kpi__unit, .lab-tile__unit { font-size: 11px; font-weight: 400; color: var(--muted); }
-.lab-kpi__delta { min-height: 15px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lab-kpi__delta { min-height: 15px; line-height: 15px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lab-kpi__delta.is-moved { color: var(--text); font-weight: 600; }
 
 /* layout */
@@ -74,7 +74,7 @@
 .lab-table tbody tr:last-child > * { border-bottom: 0; }
 .lab-th__unit { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
 .lab-num { display: block; font-size: 14px; font-weight: 600; }
-.lab-delta { display: block; min-height: 15px; font-size: 11px; color: var(--muted); }
+.lab-delta { display: block; min-height: 15px; line-height: 15px; font-size: 11px; color: var(--muted); }
 .lab-delta.is-moved { color: var(--text); }
 .lab-theory { display: block; min-height: 15px; font-size: 11px; color: var(--muted); white-space: nowrap; }
 .lab-swatch, .lab-legend__swatch { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; vertical-align: -1px; flex: none; }
@@ -91,7 +91,7 @@
 .lab-tile { display: flex; flex-direction: column; min-width: 0; padding: 5px 7px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); text-align: left; color: inherit; font: inherit; }
 .lab-tile__label { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lab-tile__value { font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.lab-tile__delta { min-height: 15px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lab-tile__delta { min-height: 15px; line-height: 15px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lab-tile--btn { cursor: pointer; }
 .lab-tile--btn.is-on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .lab-status { padding: 8px 10px; border: 1px solid var(--border); border-left: 4px solid var(--muted); border-radius: var(--radius); background: var(--surface-2); }
@@ -316,6 +316,7 @@ button.lab-legend__toggle { cursor: pointer; }
    results table, the tiles and the status box go away; the main chart takes
    the height of the view and its text is 16 px or more (set in chart.js). */
 .lab-present-btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); font-weight: 600; }
+.lab-present-btn[aria-pressed="true"]:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 86%, var(--text)); }
 .lab--present .lab-left, .lab--present .lab-results, .lab--present .lab-status { display: none; }
 .lab--present .lab-right > .lab-stage { margin-top: var(--lab-gap); }
 .lab--present .lab-legend { font-size: 15px; }
@@ -343,6 +344,6 @@ button.lab-legend__toggle { cursor: pointer; }
 .lab--pwide .lab-kpi__label { font-size: 13px; overflow: visible; }
 .lab--pwide .lab-kpi__value { font-size: 18px; }
 .lab--pwide .lab-kpi__unit { font-size: 13px; }
-.lab--pwide .lab-kpi__delta { min-height: 0; font-size: 13px; }
+.lab--pwide .lab-kpi__delta { min-height: 0; font-size: 13px; line-height: inherit; }
 .lab--pwide .lab-kpi__delta:not(.is-moved) { display: none; }
 .lab--present .lab-path__svg { max-width: 760px; }

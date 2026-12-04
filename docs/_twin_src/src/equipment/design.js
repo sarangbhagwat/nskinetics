@@ -30,7 +30,10 @@ export class Design {
   constructor(unitState) {
     this.state = unitState ?? {};
     // a unit BioSTEAM bypasses (extra.bypassed) has no design results either
-    this.active = unitState ? unitState.active !== false && unitState.extra?.bypassed !== true : false;
+    this.bypassed = unitState?.extra?.bypassed === true;
+    this.active = unitState ? unitState.active !== false && !this.bypassed : false;
+    // design results present? (mixers, splitters and valves never have any, running or not)
+    this.hasDesign = !!unitState?.design && Object.keys(unitState.design).length > 0;
     this.map = new Map();
     const design = this.state.design;
     if (design && typeof design === 'object') {
@@ -106,6 +109,17 @@ export class Design {
     const p = this.state.power;
     return typeof p === 'number' && Number.isFinite(p) && p > 0 ? p : fallback;
   }
+}
+
+/** A volume in plain words, for drawing notes. */
+export function fmtVolume(v) {
+  if (v < 0.95) return `${Math.max(1, Math.round(v * 1000))} litres`;
+  return v < 100 ? `${v.toFixed(1)} m³` : `${Math.round(v)} m³`;
+}
+
+/** A length in plain words, for drawing notes. */
+export function fmtLength(v) {
+  return `${v < 10 ? v.toFixed(2) : v.toFixed(1)} m`;
 }
 
 /** Clamp helper used all over the sizing rules. */

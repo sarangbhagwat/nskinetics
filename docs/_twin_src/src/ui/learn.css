@@ -261,16 +261,23 @@ details[open] > summary .lrn-sec__chev { transform: rotate(90deg); }
 .lrn-tourcard.is-done .lrn-progress__text { color: var(--good); font-weight: 600; }
 
 .lrn-tour-player { display: flex; flex-direction: column; flex: 1 0 auto; }
-/* The tour player fills the visible height of its panel (--lrn-port, measured
-   by tours.js) and its navigation is pinned to the bottom edge: Back, the
-   position and Next never need scrolling to. */
-.lrn-tours.is-playing { display: flex; flex-direction: column; min-height: var(--lrn-port, 0px); padding-bottom: 0; box-sizing: border-box; }
+/* The tour player is as tall as the visible part of its panel (--lrn-port,
+   measured by tours.js): the stop scrolls inside .lrn-player__main and the
+   navigation below it is always in view, never over the text. */
+.lrn-tours.is-playing { display: flex; flex-direction: column; padding-bottom: 0; box-sizing: border-box; }
 .lrn-player__main { flex: 1 0 auto; padding-bottom: 14px; }
-.lrn-tourfoot {
-  position: sticky; bottom: 0; z-index: 3; margin: 0 -14px; padding: 8px 14px calc(8px + env(safe-area-inset-bottom, 0px));
-  background: var(--surface); border-top: 1px solid var(--border);
-  box-shadow: 0 -6px 12px -10px color-mix(in srgb, var(--text) 45%, transparent);
+.lrn-tours.is-playing.has-port { height: var(--lrn-port); min-height: 220px; overflow: hidden; }
+.lrn-tours.is-playing.has-port .lrn-tour-player { flex: 1 1 auto; min-height: 0; }
+.lrn-tours.is-playing.has-port .lrn-player__main {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  margin: -4px -14px 0; padding: 4px 14px 14px;
 }
+.lrn-tourfoot {
+  flex: none; z-index: 3; margin: 0 -14px; padding: 8px 14px calc(8px + env(safe-area-inset-bottom, 0px));
+  background: var(--surface); border-top: 1px solid var(--border);
+}
+/* without a measured panel height the navigation sticks to the bottom edge instead */
+.lrn-tours.is-playing:not(.has-port) .lrn-tourfoot { position: sticky; bottom: 0; }
 .lrn-tourfoot .lrn-nav { margin-top: 0; }
 .lrn-tourfoot__keys { margin: 6px 0 0 !important; color: var(--muted); font-size: 0.75rem; text-align: center; }
 @media (hover: none) and (pointer: coarse) { .lrn-tourfoot__keys { display: none; } }

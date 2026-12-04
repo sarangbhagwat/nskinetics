@@ -221,3 +221,12 @@ export function jargonIn(text) {
 export function jargonLine(text) {
   return jargonIn(text).map(([a, m]) => `${a} = ${m}`).join('; ');
 }
+
+/**
+ * Float noise to zero: x when |x| >= rel * scale, else 0 (scale: the size of
+ * the quantities x was computed from, e.g. consumed and produced electricity).
+ */
+export function cleanZero(x, scale, rel = 1e-9) {
+  if (typeof x !== 'number' || !Number.isFinite(x)) return x;
+  return Math.abs(x) < rel * Math.max(Math.abs(scale ?? 0), 1) ? 0 : x;
+}

@@ -28,6 +28,7 @@ const TAU = Math.PI * 2;
  */
 export function anaerobic_reactor(b, d) {
   const V = d.num('Total volume', 'volume', 900);
+  // tall and slender (H/D 3.5) for the internal circulation; taller than 26 m the tank is made wider instead
   let D = Math.cbrt(4 * V / (Math.PI * 3.5)), H = 3.5 * D;
   if (H > 26) { H = 26; D = Math.sqrt(4 * V / (Math.PI * H)); }
   const r = D / 2;
@@ -93,6 +94,7 @@ export function anaerobic_reactor(b, d) {
   b.restPorts('in', (k) => ({ pos: [-(r - 0.03), y0 + 1.6 + k * 0.5, 0], dir: [-1, 0, 0], r: 0.1 }));
   b.restPorts('out', (k) => ({ pos: [0, y0 + 1.4 + k * 0.5, -(r - 0.03)], dir: [0, 0, -1], r: 0.1 }));
   b.info = { totalVolume: V, diameter: D, height: H, HRT_h: d.raw('HRT')?.[0] };
+  b.note('The tank holds the simulated total volume. Its tall, slender shape and the equipment around it are typical of this reactor type; the simulation gives only the volume.');
   b.labelAnchor = G.V(0, yTop + 2.2, 0);
 
   let bubbles = null;
@@ -155,9 +157,9 @@ export function anaerobic_reactor(b, d) {
  *        outs biogas, permeate, waste sludge, vent.
  */
 export function membrane_bioreactor(b, d) {
-  const trains = d.count('Treatment train', 2, 1, 6);
-  const per = d.count('Cassette per train', 12, 2, 24);
-  const modules = d.count('Module per cassette', 44, 1, 100);
+  const trainsData = d.count('Treatment train', 2, 1), perData = d.count('Cassette per train', 12, 1);
+  const trains = Math.min(trainsData, 12), per = Math.min(perData, 60);
+  const modules = d.count('Module per cassette', 44, 1);
   const cl = 2.1, cw = 1.75, chh = 2.5;                      // cassette envelope (m), typical of 40-48 module cassettes
   const pitch = cl + 0.35;
   const Lt = per * pitch + 1.6, Wt = cw + 1.5, wall = 0.35, Hw = 4.2;
@@ -243,6 +245,8 @@ export function membrane_bioreactor(b, d) {
   b.port('in', [xw - 1.6, yb + Hw * 0.5, 0], [-1, 0, 0], { r: 0.12, len: 0.5, index: 5 });
   b.restPorts('in', (k) => ({ pos: [xw - 1.6, yb + 0.6, (k - 1) * 0.8], dir: [-1, 0, 0], r: 0.08 }));
   b.restPorts('out', (k) => ({ pos: [Lt / 2 + wall, yb + 1 + k * 0.5, 0], dir: [1, 0, 0], r: 0.08 }));
+  b.note(`${trains < trainsData || per < perData ? `${trains} of ${trainsData} trains and ${per} of ${perData} cassettes per train are drawn` : `All ${trains} membrane trains and all ${per} cassettes per train of the simulation are drawn`}. Each cassette stands for ${modules} membrane modules.`);
+  b.note('The concrete tank is sized to fit the cassettes; pumps, blowers and chemical tanks are drawn at typical sizes.');
   b.info = { trains, cassettesPerTrain: per, modulesPerCassette: modules, totalModules: d.count('Total membrane modules', trains * per * modules), tankLength: Lt, volume: d.extraNum('volume', undefined) };
   b.labelAnchor = G.V(0, yt + 3.0, 0);
 
@@ -290,75 +294,134 @@ function mergeBoxes(list) {
 
 // -------------------------------------------------------------------- filter
 /**
- * Polishing (anaerobic) filter: a covered tank filled with random plastic
+ * Polishing (anaerobic) filters: covered tanks filled with random plastic
  * packing on which a biofilm grows; the water flows up through the media.
- * Sized from "Volume [ft3]" at H/D = 0.6.
+ *
+ * Drawn from the design: `extra.number_of_filters` tanks of
+ * `extra.filter_diameter`, each holding its share of the media volume
+ * ("Volume [ft3]"), so the media depth is volume / (number x area). Without
+ * those results (unit inactive) one tank of the design volume at H/D = 0.6.
  * Ports: ins influent, recycle, air; outs biogas, effluent, sludge, vent.
  */
 export function filter(b, d) {
   const V = d.num('Volume', 'volume', 240, 'ft3');
-  const D = Math.cbrt(4 * V / (Math.PI * 0.6)), H = 0.6 * D, r = D / 2;
+  const nData = Math.round(d.extraNum('number_of_filters', 0));
+  const dData = d.extraNum('filter_diameter', 0);
+  const known = nData >= 1 && dData > 0;
+  const N = known ? Math.min(nData, 48) : 1;
+  const D = known ? dData : Math.cbrt(4 * V / (Math.PI * 0.6));
+  const r = D / 2;
+  const hmReal = known ? V / (nData * Math.PI * r * r) : 0.6 * D * 0.66;      // media depth
+  const hm = Math.max(hmReal, 0.4);
+  const yPl = 0.55;                                           // bottom plenum under the media support
+  const H = known ? yPl + hm + 0.75 : 0.6 * D;                // + freeboard
+  const rows = N <= 3 ? 1 : N <= 12 ? 2 : N <= 27 ? 3 : 4;
+  const cols = Math.ceil(N / rows);
+  const px = D + 1.4, pz = D + 2.2;
+  const xOf = (i) => (i - (cols - 1) / 2) * px, zOf = (j) => (j - (rows - 1) / 2) * pz;
+  const sites = [];
+  for (let k = 0; k < N; k++) sites.push({ x: xOf(Math.floor(k / rows)), z: zOf(k % rows), row: k % rows, col: Math.floor(k / rows) });
   const y0 = 0.35;
-  F.padRound(b, r + 0.7, 0.35);
-  F.pad(b, 5.0, 3.4, 0.25, r + 2.8, 0);
-  const sh = b.shell(0, y0, 0, { gap: 2.0 });
-  // concrete wall with a low conical gas-tight cover
-  sh.lathe([[0, 0], [r, 0], [r, H], [r + 0.12, H], [r + 0.12, H + 0.15], [r * 0.2, H + 0.15 + r * 0.16], [0, H + 0.15 + r * 0.16]], 'concrete');
-  const yt = y0 + H + 0.15 + r * 0.16;
+  const cover = 0.15 + r * 0.16;
+  const yt = y0 + H + cover;
   const rp = clamp(r * 0.05, 0.09, 0.18);
-  // influent and recycle enter the bottom distribution header
-  b.port('in', [-(r - 0.03), y0 + 0.5, -0.5], [-1, 0, 0], { r: rp, len: 0.6, index: 0 });
-  b.port('in', [-(r - 0.03), y0 + 0.5, 0.5], [-1, 0, 0], { r: rp * 0.8, len: 0.6, index: 1 });
-  b.port('in', [-(r - 0.03) * Math.cos(0.5), y0 + 0.5, -(r - 0.03) * Math.sin(0.5) - 0.0], [-Math.cos(0.5), 0, -Math.sin(0.5)], { r: rp * 0.7, len: 0.6, index: 2 });
-  // biogas from the cover apex
-  b.pipe([[0, yt - 0.02, 0], [0, yt + 0.6, 0], [r + 0.5, yt + 0.6, -r * 0.4], [r + 0.5, 2.8, -r * 0.4], [r + 5.4, 2.8, -r * 0.4]], rp * 0.8, 'svcGas', { bend: rp * 3 });
-  b.port('out', [r + 5.4, 2.8, -r * 0.4], [1, 0, 0], { r: rp * 0.8, index: 0 });
-  b.cyl(r * 0.45, y0 + H + 0.15 + r * 0.16 * 0.45, 0, 0.18, 0.5, 'red', { seg: 8 });                // pressure/vacuum relief
-  // effluent overflow -> pump at grade
-  const ye = y0 + H * 0.9;
-  b.pipe([[r - 0.05, ye, 0.5], [r + 0.5, ye, 0.5], [r + 0.5, 0.95, 0.5], [r + 1.3, 0.95, 0.5]], rp, 'pipe', { bend: rp * 3 });
-  b.at({ x: r + 2.05, y: 0.25, z: 0.5 }, () => {
+  const rh = N > 1 ? rp * 1.3 : rp;                           // common headers
+  const yIn = y0 + 0.5, yG = yt + 0.6, ye = y0 + H - 0.4, yE = 0.95;
+  const xW = xOf(0) - r - 1.0, xE = xOf(cols - 1) + r + 0.9, xP = xOf(cols - 1) + r + 1.5;
+  const zIn = (j) => zOf(j) - r - 0.5, zEf = (j) => zOf(j) + r + 0.5;
+
+  for (const s of sites) {
+    const { x, z } = s;
+    F.padRound(b, r + 0.5, 0.35, x, z);
+    const sh = b.shell(x, y0, z, { gap: 2.0 });
+    // concrete wall with a low conical gas-tight cover
+    sh.lathe([[0, 0], [r, 0], [r, H], [r + 0.12, H], [r + 0.12, H + 0.15], [r * 0.2, H + cover], [0, H + cover]], 'concrete');
+    // influent from the row header, biogas from the cover apex, effluent overflow down to the row header
+    b.rod([x, yIn, z - r + 0.03], [x, yIn, zIn(s.row)], rp * 0.8, 'pipe');
+    b.pipe([[x, yt - 0.02, z], [x, yG, z]], rp * 0.7, 'svcGas');
+    b.pipe([[x + r * 0.6, ye, z + r * 0.78], [x + r * 0.6, ye, zEf(s.row)], [x + r * 0.6, yE, zEf(s.row)]], rp * 0.8, 'pipe', { bend: rp * 2.5 });
+    b.cyl(x + r * 0.45, y0 + H + cover * 0.5, z, 0.18, 0.5, 'red', { seg: 8 });                    // pressure/vacuum relief
+    const a0 = 2.3;
+    F.ladder(b, x + (r + 0.13) * Math.sin(a0), z + (r + 0.13) * Math.cos(a0), 0.35, y0 + H + 0.15, a0, {});
+    if (H > 2.4) F.manway(b, [x + (r - 0.02) * Math.sin(0.7), y0 + 1.0, z + (r - 0.02) * Math.cos(0.7)], [Math.sin(0.7), 0, Math.cos(0.7)], 0.32);
+  }
+  // row headers (influent north of each row, effluent south, biogas over the covers) and the cross headers joining them
+  for (let j = 0; j < rows; j++) {
+    const inRow = sites.filter((s) => s.row === j);
+    const xLast = inRow[inRow.length - 1].x;
+    b.rod([xW, yIn, zIn(j)], [xLast, yIn, zIn(j)], rh, 'pipe');
+    b.rod([xOf(0), yG, zOf(j)], [xE, yG, zOf(j)], rh * 0.8, 'svcGas');
+    b.rod([xOf(0) + r * 0.6, yE, zEf(j)], [xP, yE, zEf(j)], rh, 'pipe');
+  }
+  if (rows > 1) {
+    b.rod([xW, yIn, zIn(0)], [xW, yIn, zIn(rows - 1)], rh, 'pipe');
+    b.rod([xE, yG, zOf(0)], [xE, yG, zOf(rows - 1)], rh * 0.8, 'svcGas');
+    b.rod([xP, yE, zEf(0)], [xP, yE, zEf(rows - 1)], rh, 'pipe');
+    for (const [x, y, z, rr, key] of [[xW, yIn, zIn(0), rh, 'pipe'], [xW, yIn, zIn(rows - 1), rh, 'pipe'], [xE, yG, zOf(rows - 1), rh * 0.8, 'svcGas'], [xP, yE, zEf(0), rh, 'pipe']]) b.sphere(x, y, z, rr * 1.03, key, { seg: 8 });
+  }
+  // influent, recycle and air enter the first row header at the west end
+  b.port('in', [xW, yIn, zIn(0)], [-1, 0, 0], { r: rh, len: 0.6, index: 0 });
+  b.port('in', [xW + 0.5, yIn, zIn(0)], [0, 0, -1], { r: rp * 0.8, len: 0.6, index: 1 });
+  b.port('in', [xW + 1.1, yIn, zIn(0)], [0, 0, -1], { r: rp * 0.7, len: 0.6, index: 2 });
+  // biogas: down from the header and out to the east
+  b.pipe([[xE, yG, zOf(0)], [xE, 2.8, zOf(0)], [xE + 4.9, 2.8, zOf(0)]], rh * 0.8, 'svcGas', { bend: rp * 3 });
+  b.port('out', [xE + 4.9, 2.8, zOf(0)], [1, 0, 0], { r: rh * 0.8, index: 0 });
+  // effluent header -> pump at grade
+  const zP = zEf(rows - 1);
+  F.pad(b, 5.0, 3.0, 0.25, xP + 1.9, zP);
+  b.at({ x: xP + 0.75, y: 0.25, z: zP }, () => {
     const ps = F.pumpSet(b, 1.5, { plinth: 0.12 });
     b.rod([-0.75, ps.suction.y, 0], ps.suction, ps.rs, 'pipe');
-    b.rod([-0.75, 0.7, 0], [-0.75, ps.suction.y, 0], rp, 'pipe');
+    b.rod([-0.75, 0.7, 0], [-0.75, ps.suction.y, 0], rh, 'pipe');
     b.pipe([ps.discharge, [ps.discharge.x, 1.6, ps.discharge.z], [3.3, 1.6, ps.discharge.z]], ps.rd, 'pipe', { bend: 0.15 });
     b.port('out', [3.3, 1.6, ps.discharge.z], [1, 0, 0], { r: Math.max(0.09, ps.rd), index: 1 });
   });
-  b.port('out', [0, y0 + 0.35, r - 0.03], [0, 0, 1], { r: rp * 0.8, len: 0.6, index: 2 });
-  b.rod([-r * 0.5, y0 + H + 0.15 + r * 0.16 * 0.5 - 0.05, 0], [-r * 0.5, yt + 1.2, 0], rp * 0.8, 'galvanized');
-  b.port('out', [-r * 0.5, yt + 1.2, 0], [0, 1, 0], { r: rp * 0.8, len: 0.3, index: 3 });
-  // access stair, hatch
-  const a0 = 2.3;
-  F.ladder(b, (r + 0.13) * Math.sin(a0), (r + 0.13) * Math.cos(a0), 0.35, y0 + H + 0.15, a0, {});
-  F.manway(b, [(r - 0.02) * Math.sin(0.7), y0 + 1.0, (r - 0.02) * Math.cos(0.7)], [Math.sin(0.7), 0, Math.cos(0.7)], 0.32);
-  b.restPorts('in', (k) => ({ pos: [-(r - 0.03), y0 + 1.3 + k * 0.4, 0], dir: [-1, 0, 0], r: 0.08 }));
-  b.restPorts('out', (k) => ({ pos: [0, y0 + 1.3 + k * 0.4, -(r - 0.03)], dir: [0, 0, -1], r: 0.08 }));
-  b.info = { volume: V, diameter: D, height: H, packing_m3: (d.raw('Packing LDPE')?.[0] ?? 0) + (d.raw('Packing HDPE')?.[0] ?? 0) };
+  // sludge drain (first tank of the south row) and vent (first tank)
+  const s0 = sites.find((s) => s.col === 0 && s.row === rows - 1) ?? sites[0];
+  b.port('out', [s0.x - r * 0.6, y0 + 0.3, s0.z + r * 0.78], [0, 0, 1], { r: rp * 0.8, len: 0.25 * r + 0.6, index: 2 });
+  b.rod([sites[0].x - r * 0.5, y0 + H + cover * 0.5 - 0.05, sites[0].z], [sites[0].x - r * 0.5, yt + 1.2, sites[0].z], rp * 0.8, 'galvanized');
+  b.port('out', [sites[0].x - r * 0.5, yt + 1.2, sites[0].z], [0, 1, 0], { r: rp * 0.8, len: 0.3, index: 3, medium: 'gas' });
+  b.restPorts('in', (k) => ({ pos: [xW + 1.7 + k * 0.5, yIn, zIn(0)], dir: [0, 0, -1], r: 0.08 }));
+  b.restPorts('out', (k) => ({ pos: [xE + 4.9, 2.2 - k * 0.4, zOf(0)], dir: [1, 0, 0], r: 0.08, stub: false }));
+  b.info = {
+    filters: N, diameter: D, mediaDepth: hm, tankHeight: H, volume: V,
+    packing_m3: (d.raw('Packing LDPE')?.[0] ?? 0) + (d.raw('Packing HDPE')?.[0] ?? 0),
+  };
+  if (known) {
+    b.note(`${N < nData ? `${N} of ${nData}` : `All ${N}`} filter tanks of the simulation are drawn, each ${D.toFixed(1)} m across with ${hmReal.toFixed(1)} m of packing.`);
+    if (hm > hmReal) b.note(`The packing is drawn ${hm.toFixed(1)} m deep so that it can be seen.`);
+    b.note('The space under and above the packing is drawn at typical proportions; the simulation gives only the packing volume, the number of tanks and their diameter.');
+  } else {
+    b.note('This unit has no design results in this scenario: one tank of a default size is drawn.');
+  }
   b.labelAnchor = G.V(0, yt + 2.2, 0);
 
   b.internals((c) => {
     const ri = r - 0.06;
-    F.liquid(c, 0, y0 + 0.03, 0, ri, H * 0.92, 'water', 0.35);
-    c.cyl(0, y0 + H * 0.16, 0, ri, 0.06, 'steelDark');                                               // media support grid
-    // packing: two grades of random plastic media (lower LDPE, upper HDPE)
-    const n = c.hi ? 520 : 160;
+    const per = c.hi ? clamp(Math.round(1400 / N), 70, 520) : clamp(Math.round(400 / N), 30, 160);
     const piece = G.cylinder(1, 1, 1, 6, true).translate(0, -0.5, 0);
-    for (const [u0, u1, key] of [[0.18, 0.5, 'packing'], [0.5, 0.84, 'accent']]) {
-      const mats = [];
-      const q = new THREE.Quaternion(), e = new THREE.Euler(), p = new THREE.Vector3(), s = new THREE.Vector3();
-      for (let i = 0; i < n; i++) {
-        const a = (i * 2.399963) % TAU, rad = ri * 0.96 * Math.sqrt((i + 0.5) / n);
-        const y = y0 + H * (u0 + (u1 - u0) * ((i * 0.6180339) % 1));
-        const sz = 0.16 + 0.1 * ((i * 0.317) % 1);
-        e.set((i * 1.3) % 3.1, (i * 2.1) % 3.1, (i * 0.7) % 3.1);
-        mats.push(new THREE.Matrix4().compose(p.set(rad * Math.sin(a), y, rad * Math.cos(a)), q.setFromEuler(e), s.set(sz, sz * 0.9, sz)));
+    const q = new THREE.Quaternion(), e = new THREE.Euler(), p = new THREE.Vector3(), sc = new THREE.Vector3();
+    const yM0 = y0 + yPl, yM1 = yM0 + (known ? hm : H * 0.66);
+    const grades = [[yM0, (yM0 + yM1) / 2, 'packing', []], [(yM0 + yM1) / 2, yM1, 'accent', []]];
+    for (const s of sites) {
+      F.liquid(c, s.x, y0 + 0.03, s.z, ri, H - 0.3, 'water', 0.35);
+      c.cyl(s.x, yM0 - 0.06, s.z, ri, 0.06, 'steelDark');                                           // media support grid
+      // packing: two grades of random plastic media (lower LDPE, upper HDPE)
+      for (const [ya, yb2, key, mats] of grades) {
+        for (let i = 0; i < per; i++) {
+          const a = (i * 2.399963) % TAU, rad = ri * 0.96 * Math.sqrt((i + 0.5) / per);
+          const y = ya + (yb2 - ya) * ((i * 0.6180339) % 1);
+          const sz = 0.16 + 0.1 * ((i * 0.317) % 1);
+          e.set((i * 1.3) % 3.1, (i * 2.1) % 3.1, (i * 0.7) % 3.1);
+          mats.push(new THREE.Matrix4().compose(p.set(s.x + rad * Math.sin(a), y, s.z + rad * Math.cos(a)), q.setFromEuler(e), sc.set(sz, sz * 0.9, sz)));
+        }
+        // rim of media against the wall so the bed reads as full from the side
+        c.cyl(s.x, ya, s.z, ri * 0.995, yb2 - ya, key, { layer: 'glass', alpha: 0.28, open: true });
       }
-      c.instanced(piece, key, mats);
-      // rim of media against the wall so the bed reads as full from the side
-      c.cyl(0, y0 + H * u0, 0, ri * 0.995, H * (u1 - u0), key, { layer: 'glass', alpha: 0.28, open: true });
+      // bottom distribution laterals
+      for (let k = -2; k <= 2; k++) { const z = k * ri * 0.36, hw = Math.sqrt(ri * ri - z * z) * 0.92; c.rod([s.x - hw, y0 + 0.4, s.z + z], [s.x + hw, y0 + 0.4, s.z + z], 0.06, 'steelDark'); }
     }
-    // bottom distribution laterals
-    for (let k = -2; k <= 2; k++) { const z = k * ri * 0.36, hw = Math.sqrt(ri * ri - z * z) * 0.92; c.rod([-hw, y0 + 0.4, z], [hw, y0 + 0.4, z], 0.06, 'steelDark'); }
+    for (const [, , key, mats] of grades) c.instanced(piece, key, mats);
   });
 }
 
@@ -370,7 +433,8 @@ export function filter(b, d) {
  * Ports: ins sludge feeds; out 0 filtrate (effluent), out 1 thickened sludge.
  */
 export function belt_thickener(b, d) {
-  const n = d.count('Number of thickeners', 1, 1, 4);
+  const nData = d.count('Number of thickeners', 1, 1);
+  const n = Math.min(nData, 12);
   const flow = d.state.F_mass_in > 0 ? d.state.F_mass_in : 60000;
   const s = scaled(1, flow / n, 80000, 0.3, 0.8, 1.35);
   const L = 5.6 * s, W = 2.4 * s, yBelt = 1.5 * s;
@@ -435,6 +499,7 @@ export function belt_thickener(b, d) {
   b.restPorts('in', (k) => ({ pos: [xf, yfb + hf * (0.3 + 0.15 * k), rf - 0.02], dir: [0, 0, 1], r: 0.08 }));
   b.restPorts('out', (k) => ({ pos: [L / 2 + 0.2, 0.6 + k * 0.4, zlast + W / 2], dir: [0, 0, 1], r: 0.08 }));
   b.info = { machines: n, beltWidth: W - 0.1, beltLength: L };
+  b.note(`${n < nData ? `${n} of ${nData}` : n === 1 ? 'The one' : `All ${n}`} belt thickener${nData > 1 ? 's' : ''} of the simulation ${n < nData ? 'are' : nData > 1 ? 'are' : 'is'} drawn. The machine size is typical for the sludge flow; the simulation gives only the number of machines.`);
   b.labelAnchor = G.V(0, yfb + hf + 2.2, 0);
   b.internals((c) => {
     F.liquid(c, xf, yfb, 0, rf, hf * 0.8, 'sludge', 0.55);
@@ -453,8 +518,9 @@ export function belt_thickener(b, d) {
  */
 export function reverse_osmosis(b, d) {
   const Q = d.num(['Volumetric flow', 'Flow rate'], 'volflow', 150, 'm3/hr');
-  const nv = clamp(Math.ceil(Q / 8), 3, 60);
-  const rows = clamp(Math.ceil(Math.sqrt(nv / 1.5)), 2, 6);
+  const nNeed = Math.max(3, Math.ceil(Q / 8));
+  const nv = Math.min(nNeed, 360);
+  const rows = clamp(Math.ceil(Math.sqrt(nv / 1.5)), 2, 8);
   const cols1 = Math.max(1, Math.ceil(nv * 2 / 3 / rows)), cols2 = Math.max(1, Math.ceil(nv / 3 / rows));
   const rv = 0.13, Lv = 6.6, pv = 0.36;
   const yR0 = 0.75;
@@ -516,6 +582,7 @@ export function reverse_osmosis(b, d) {
   b.port('out', [xE + 1.6, 0.5, Wr / 2 + 1.0], [1, 0, 0], { r: 0.08, index: 1 });
   b.restPorts('in', (k) => ({ pos: [xp - 1.0, 0.8 + k * 0.3, zD], dir: [-1, 0, 0], r: 0.06 }));
   b.restPorts('out', (k) => ({ pos: [xE + 1.0, 1.4 + k * 0.3, -Wr / 2], dir: [1, 0, 0], r: 0.06 }));
+  b.note(`The simulation gives only the water flow (${Math.round(Q)} m³/h). It is drawn as ${(cols1 + cols2) * rows} membrane pressure vessels at about 8 m³/h each, a typical loading${nv < nNeed ? ` (${nv} of ${nNeed} needed)` : ''}.`);
   b.info = { flow_m3h: Q, pressureVessels: (cols1 + cols2) * rows, stages: 2, waterRecovery: d.extraNum('water_recovery', undefined) };
   b.labelAnchor = G.V(0, yTop + 1.6, 0);
   b.internals((c) => {
@@ -589,7 +656,7 @@ export function biogas_upgrading(b, d) {
   b.restPorts('in', (k) => ({ pos: [-L / 2, y0 + 0.5 + k * 0.3, -W * 0.3], dir: [-1, 0, 0], r: 0.06 }));
   b.restPorts('out', (k) => ({ pos: [L / 2, y0 + 1.5 + k * 0.3, 0], dir: [1, 0, 0], r: 0.06 }));
   b.info = { feed_kg_h: flow, process: 'H2S removal + compression + membrane CO2 separation' };
-  b.notes.push('No BioSTEAM design results for this unit: representative skid scaled by inlet flow.');
+  b.note('The simulation does not size this unit. A typical biogas-upgrading skid is drawn, scaled with the biogas flow.');
   b.labelAnchor = G.V(0, y0 + 5.5 * s + 1.2, 0);
   b.internals((c) => {
     xa.forEach((x, i) => {

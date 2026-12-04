@@ -28,8 +28,9 @@ import { clamp } from '../design.js';
 export function molecular_sieve(b, d) {
   const flow = d.num('Flow rate', 'massflow', 10000, 'kg/hr');
   const area = flow / 2.4 / 3600 / 0.3;
-  const D = clamp(Math.sqrt(4 * area / Math.PI), 1.2, 4.5), r = D / 2;
-  const H = clamp(2.2 * D, 4, 9);
+  const Dcalc = Math.sqrt(4 * area / Math.PI);
+  const D = clamp(Dcalc, 1.2, 6), r = D / 2;
+  const H = clamp(2.2 * D, 4, 11);
   const sp = D + 2.2;                                  // bed pitch
   const xs = [-sp / 2, sp / 2];
   const hd = G.headDepth(r, 'ellip');
@@ -97,7 +98,10 @@ export function molecular_sieve(b, d) {
   b.restPorts('in', (k) => ({ pos: [xW, 0.9 + k * 0.4, -0.5], dir: [-1, 0, 0], r: 0.08 }));
   b.restPorts('out', (k) => ({ pos: [xs[1] + r + 2.6, 0.7 + k * 0.4, 0], dir: [1, 0, 0], r: 0.08 }));
   b.info = { feed_kg_h: flow, beds: 2, bedDiameter: D, bedHeight: H, adsorbent: 'zeolite 3A' };
-  b.notes.push('Two beds drawn: left adsorbing (wet zone advancing downward), right regenerating under vacuum.');
+  b.note('Two beds are drawn, as in a real unit: in the cutaway the left bed is drying the vapour (the wet zone moves down) while the right bed is being regenerated under vacuum.');
+  b.note(`The simulation gives only the vapour flow (${flow < 10 ? flow.toFixed(1) : Math.round(flow)} kg/h). The bed diameter is worked out from it for a typical vapour speed of 0.3 m/s; the bed height and the rest are typical proportions.`);
+  if (D > Dcalc + 1e-6) b.note(`Almost nothing flows through this unit in this scenario, so the beds are drawn at a minimum of ${D.toFixed(1)} m across instead of the ${Dcalc < 0.1 ? 'few centimetres' : `${Dcalc.toFixed(2)} m`} the flow would need.`);
+  else if (D < Dcalc - 1e-6) b.note(`The beds are drawn ${D.toFixed(1)} m across; the flow would need ${Dcalc.toFixed(1)} m.`);
   b.labelAnchor = G.V(0, yH + 1.6, 0);
 
   b.internals((c) => {
@@ -167,7 +171,9 @@ export function decanter(b, d) {
   b.restPorts('in', (i) => ({ pos: [x0 + L * (0.12 + 0.08 * i), yc + r - 0.02, 0], dir: [0, 1, 0], r: rp * 0.8 }));
   b.restPorts('out', (i) => ({ pos: [x0 + L * (0.7 - 0.1 * i), yc + r - 0.02, 0], dir: [0, 1, 0], r: rp * 0.8 }));
   b.info = { length: trueL, diameter: trueD, drawnScale: k, organic_w_isobutanol: d.extra.organic_w_Isobutanol, aqueous_w_isobutanol: d.extra.aqueous_w_Isobutanol };
-  if (k > 1.001) b.notes.push(`Design drum is ${trueL.toFixed(2)} m x ${trueD.toFixed(2)} m; drawn ${k.toFixed(2)}x larger to stay visible.`);
+  if (k > 1.001) b.note(`Drawn ${k.toFixed(1)} times larger than its simulated size (${trueL.toFixed(2)} m long, ${trueD.toFixed(2)} m across) so that it can be seen.`);
+  else b.note('The drum is drawn at its simulated length and diameter.');
+  b.note('The nozzles, weir and coalescer plates inside are typical; the simulation gives only the drum size and the two liquid compositions.');
   b.labelAnchor = G.V(0, yc + r + 1.5, 0);
 
   b.internals((c) => {

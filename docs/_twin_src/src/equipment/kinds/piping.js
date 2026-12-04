@@ -58,6 +58,7 @@ export function mixer(b) {
   F.pipeSupport(b, xa + 0.22, Y, 0, R);
   F.pipeSupport(b, xb - 0.22, Y, 0, R);
   b.info = { inlets: nIn, outlets: nOut, branches: nb };
+  b.note('A mixer is only a point where streams join. It is drawn as a short pipe manifold with an in-line static mixer, at a fixed size chosen so it can be seen; it has no simulated size.');
   b.labelAnchor = G.V(0, Y + 0.9, 0);
   b.internals((c) => {
     // helical mixing elements, alternately left- and right-handed
@@ -100,6 +101,7 @@ export function splitter(b) {
   F.pipeSupport(b, xa + 0.22, Y, 0, R);
   F.pipeSupport(b, xb - 0.95, Y, 0, R);
   b.info = { inlets: nIn, outlets: nOut };
+  b.note('A splitter is only a point where one stream is divided. It is drawn as a short pipe header with valves, at a fixed size chosen so it can be seen; it has no simulated size.');
   b.labelAnchor = G.V(0, Y + 1.0, 0);
 }
 
@@ -115,6 +117,7 @@ export function valve(b) {
   b.restPorts('out', (k) => ({ pos: [0.45, Y, 0.15 + k * 0.1], dir: [0, 0, 1], r: R * 0.6 }));
   F.pipeSupport(b, -L / 2 + 0.3, Y, 0, R);
   F.pipeSupport(b, L / 2 - 0.3, Y, 0, R);
+  b.note('This valve is drawn at a fixed size chosen so it can be seen; the simulation gives only the pressure drop across it.');
   b.labelAnchor = G.V(0, Y + 1.2, 0);
 }
 
@@ -128,11 +131,13 @@ export function pump(b, d) {
   const kW = d.powerKW(['Motor size', 'Power'], 4);
   const L = clamp(1.5 + 0.5 * Math.log10(1 + kW), 1.5, 3.0);
   const p = F.pumpSet(b, L);
-  b.port('in', p.suction, [-1, 0, 0], { stub: false, r: p.rs });
-  b.port('out', p.discharge, [0, 1, 0], { stub: false, r: p.rd });
+  b.port('in', p.suction, [-1, 0, 0], { stub: false, r: p.rs, shape: 'nozzle' });
+  b.port('out', p.discharge, [0, 1, 0], { stub: false, r: p.rd, shape: 'nozzle' });
   b.restPorts('in', (k) => ({ pos: [-L * 0.3, p.axisY, -L * 0.16 - 0.02], dir: [0, 0, -1], r: p.rs * 0.6, len: 0.15 + k * 0.1 }));
   b.restPorts('out', (k) => ({ pos: [-L * 0.3 + L * 0.03, p.axisY, L * 0.2], dir: [0, 0, 1], r: p.rd * 0.6, len: 0.15 + k * 0.1 }));
   b.info = { motorPower: kW, drawnLength: L };
-  b.notes.push('Pumps are drawn larger than life (1.5 m minimum) to stay visible.');
+  b.note(kW < 1
+    ? `This pump is drawn ${L.toFixed(1)} m long so that it can be seen. With a motor of ${kW < 0.1 ? 'well under 1 kW' : `${kW.toFixed(1)} kW`}, the real pump would be small enough to carry.`
+    : `Pumps are drawn a little larger than life (${L.toFixed(1)} m long for this ${Math.round(kW)} kW motor) so that they can be seen among the big vessels.`);
   b.labelAnchor = G.V(0, p.top + 0.5, 0);
 }

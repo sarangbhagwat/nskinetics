@@ -23,6 +23,7 @@ export const THEMES = {
     sun: 0xfff1d6, sunIntensity: 3.1, sunDir: [-0.42, 0.78, 0.46],
     envIntensity: 0.5, exposure: 0.95, lamps: 0,
     truck: 0xe8ecef, truckTank: 0xc7d0d6, truckDark: 0x39424a,
+    concrete: 0xb7bbb4, wall: 0xdbd6ca, roof: 0x5f6a72, glass: 0x35566b, tote: 0xf2f2ec, sign: 0xd9a514,
     // Pipe classes. Chosen with a colour-vision-deficiency simulation (Machado
     // et al. 2009, severity 1): every pair stays apart (CIELAB dE > 20) for
     // normal vision, deuteranopia and protanopia, on the ground and pad
@@ -48,6 +49,7 @@ export const THEMES = {
     sun: 0xffd2a1, sunIntensity: 2.4, sunDir: [-0.55, 0.52, 0.5],
     envIntensity: 0.9, exposure: 1.25, lamps: 1,
     truck: 0xaab4bb, truckTank: 0x8a959c, truckDark: 0x1c2227,
+    concrete: 0x6b747a, wall: 0x8b8f8c, roof: 0x2c343a, glass: 0xf0c060, tote: 0xb9bdb6, sign: 0xc9981a,
     pipe: {
       liquid: 0x2f86f0, gas: 0xe6c030, solid: 0x8a5a2a, mixed: 0xf58ad6,
       utility: 0xbff3fb, product: 0x36de8a, idle: 0x7b7e86,
@@ -64,23 +66,24 @@ export const THEMES = {
 /**
  * Legend of the default pipe colours (overlay "none"), for the UI.
  *
- * Every class differs from the others by more than its colour: `cue` says
- * how in words, `pattern` is the line pattern a legend swatch can use
- * ('solid' | 'dashed' | 'dotted' | 'thick'), `dashed` marks the no-flow class.
+ * Every class differs from the others by more than its colour: `cue` is the
+ * line style a legend swatch shows for it ('solid' | 'thick' | 'banded' |
+ * 'thin-dashed', from the vocabulary of the UI legend), `cueText` says in
+ * words what the 3D view draws, `dashed` marks the no-flow class.
  * @param {'light'|'dark'} theme
- * @returns {Array<{key, label, color, pattern, dashed, cue, description}>}
+ * @returns {Array<{key, label, color, cue, cueText, dashed, description}>}
  */
 export function pipeLegendFor(theme) {
   const p = THEMES[theme === 'dark' ? 'dark' : 'light'].pipe;
   const hex = (n) => `#${n.toString(16).padStart(6, '0')}`;
-  const item = (key, label, cue, description, pattern = 'solid') => ({ key, label, color: hex(p[key]), pattern, dashed: pattern === 'dashed', cue, description: `${description} In 3D: ${cue}.` });
+  const item = (key, label, cueText, description, cue = 'solid') => ({ key, label, color: hex(p[key]), cue, cueText, dashed: cue === 'thin-dashed', description: `${description} In 3D: ${cueText}.` });
   return [
     item('liquid', 'Process liquid', 'round pipe, light dashes moving with the flow', 'Liquid process stream (mash, beer, stillage, condensate).'),
     item('gas', 'Vapor / gas', 'round pipe, light dashes moving with the flow', 'Vapor or gas stream (column overheads, vents, air, biogas).'),
     item('solid', 'Solids', 'square duct instead of a round pipe', 'Conveyed solids (corn, wet cake, DDGS): an enclosed conveyor.', 'thick'),
     item('mixed', 'Mixed phases', 'round pipe, light dashes moving with the flow', 'Stream carrying more than one phase.'),
     item('product', 'Product', 'round pipe, light dashes moving with the flow', 'Stream sold at the plant gate (ethanol, isobutanol, DDGS, corn oil).'),
-    item('utility', 'Utility', 'dark rings along the pipe', 'Utility stream of the flowsheet (steam, water, air, natural gas).', 'dotted'),
-    item('idle', 'No flow', 'thin, translucent, broken line; nothing moves', 'No flow in this scenario.', 'dashed'),
+    item('utility', 'Utility', 'dark rings along the pipe', 'Utility stream of the flowsheet (steam, water, air, natural gas).', 'banded'),
+    item('idle', 'No flow', 'thin, translucent, broken line; nothing moves', 'No flow in this scenario.', 'thin-dashed'),
   ];
 }

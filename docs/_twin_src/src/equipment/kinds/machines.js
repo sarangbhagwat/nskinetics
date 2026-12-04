@@ -78,6 +78,9 @@ export function compressor(b, d) {
   b.restPorts('in', (k) => ({ pos: [xf, 1.0 + k * 0.4, 0.9 * s], dir: [0, 0, 1], r: 0.1 }));
   b.restPorts('out', (k) => ({ pos: [L / 2, 1.0 + k * 0.4, W / 2 - 0.3], dir: [1, 0, 0], r: 0.1 }));
   b.info = { shaftPowerKW: kW, stages, type: d.raw('Type')?.[0] ?? 'Centrifugal' };
+  const nPar = Math.round(d.raw('Compressors in parallel')?.[0] ?? 1);
+  b.note(`The simulation gives the compressor's power (${Math.round(kW)} kW), not its dimensions. A typical three-stage machine with coolers is drawn; its size grows slowly with the power.`);
+  if (nPar > 1) b.note(`One of ${nPar} identical compressors in parallel is drawn.`);
   b.labelAnchor = G.V(0, 2.9 * s + 1.4, 0);
   b.internals((c) => {
     // rotor: shaft with one shrouded impeller per stage, each smaller as the gas gets denser
@@ -109,7 +112,8 @@ export function centrifuge(b, d) {
   if (/liquid/.test(cls)) return discStack(b, d);
   const Q = d.num('Flow rate', 'volflow', 60, 'm3/hr');
   const given = d.raw('Number of centrifuges')?.[0];
-  const n = clamp(given > 0 ? Math.round(given) : Math.ceil(Q / 60), 1, 4);
+  const nNeed = Math.max(1, given > 0 ? Math.round(given) : Math.ceil(Q / 60));
+  const n = Math.min(nNeed, 24);
   const each = Q / n;
   const s = scaled(1, each, 50, 0.3, 0.75, 1.3);
   const Lb = 3.2 * s, rb = 0.38 * s;                         // bowl
@@ -178,19 +182,21 @@ export function centrifuge(b, d) {
   b.box(xS, yd - 1.6, (zA + zB) / 2 + 0.3, 0.7, 0.5, zB - zA + 2.2, 'galvanized');                             // cake conveyor
   for (const zz of [zA - 0.5, zB + 1.0]) b.box(xS, 0.15, zz, 0.15, yd - 1.75, 0.15, 'steelDark');
   // BioSTEAM orders the outlets [solids, liquid] for the DDGS decanter and [centrate, sludge] for the sludge centrifuge
-  b.port('out', [xS, yd - 1.35, zB + 1.4], [0, 0, 1], { r: 0.22, len: 0.3, index: sludge ? 1 : 0 });
+  b.port('out', [xS, yd - 1.35, zB + 1.4], [0, 0, 1], { r: 0.22, len: 0.3, index: sludge ? 1 : 0, medium: 'solids' });
   b.port('out', [xL, yd - 0.8, Dp / 2 + 0.5], [0, 0, 1], { r: 0.14 * s, index: sludge ? 0 : 1 });
   b.restPorts('in', (k) => ({ pos: [-W / 2, yf + 0.5 + k * 0.3, 0], dir: [-1, 0, 0], r: 0.08 }));
   b.restPorts('out', (k) => ({ pos: [W / 2, yf + 0.5 + k * 0.3, 0], dir: [1, 0, 0], r: 0.08 }));
   b.info = { flow_m3h: Q, machines: n, bowlDiameter: 2 * rb, bowlLength: Lb, type: 'decanter' };
-  if (n > 1 && !(given > 0)) b.notes.push(`Design flow ${Q.toFixed(0)} m3/h drawn as ${n} decanters in parallel (BioSTEAM costs one unit by flow).`);
+  if (given > 0) b.note(`${n < nNeed ? `${n} of ${nNeed}` : n === 1 ? 'The one' : `All ${n}`} centrifuge${nNeed > 1 ? 's' : ''} of the simulation ${nNeed > 1 ? 'are' : 'is'} drawn.`);
+  else b.note(`The simulation gives only the total flow (${Math.round(Q)} m³/h). It is drawn as ${n === 1 ? 'one decanter centrifuge' : `${n} decanter centrifuges side by side`}, because one large machine handles about 60 m³/h${n < nNeed ? ` (${n} of ${nNeed} needed)` : ''}.`);
+  b.note('The machine dimensions are typical for the flow; the simulation does not size the bowl.');
   b.labelAnchor = G.V(0, ya + rb * 1.4 + 1.6, 0);
 }
 
 /** Disc-stack (liquid-liquid) centrifuge: vertical bowl with a stack of conical discs. */
 function discStack(b, d) {
   const Q = d.num('Flow rate', 'volflow', 14, 'm3/hr');
-  const s = scaled(1, Q, 13.5, 0.3, 0.75, 1.5);
+  const s = scaled(1, Q, 13.5, 0.3, 0.75, 2.0);
   const R = 0.55 * s;
   F.pad(b, 3.4 * s, 2.6 * s, 0.2, 0.5 * s, 0);
   // frame housing the vertical spindle and gear, motor flange-mounted at the side
@@ -213,6 +219,7 @@ function discStack(b, d) {
   b.restPorts('in', (k) => ({ pos: [-0.65 * s, 0.6 + k * 0.2, 0], dir: [-1, 0, 0], r: 0.05 }));
   b.restPorts('out', (k) => ({ pos: [0, 0.4 + k * 0.2, 0.65 * s], dir: [0, 0, 1], r: 0.05 }));
   b.info = { flow_m3h: Q, bowlDiameter: 2 * R, type: 'disc stack' };
+  b.note(`The simulation gives only the flow (${Q.toFixed(0)} m³/h). A typical disc-stack centrifuge is drawn; its size grows slowly with the flow.`);
   b.labelAnchor = G.V(0, yt + 1.4 * s, 0);
   b.internals((c) => {
     c.rotor([0, yb, 0], { axis: 'y', speed: 12 }, (rb) => {

@@ -30,7 +30,7 @@ export const ROAD_WIDTH = 7;
 // different elevations, so two pipes that cross in plan never collide.
 export const Y_NS = 4.5;             // north-south runs (connectors, aisles)
 export const Y_EW = 5.3;             // east-west runs, first tier (rack and sub-racks)
-export const TIER_STEP = 1.0;        // each further tier of east-west lanes
+export const TIER_STEP = 1.2;        // each further tier of lanes (a crossing tier passes half way between two)
 export const LANE_PITCH = 0.62;      // centre to centre distance of two lanes
 export const PORT_CLEAR = 0.75;      // a pipe leaves the footprint of its unit by this much
 export const PORT_PITCH = 0.42;      // spacing of parallel drops on one side of a unit

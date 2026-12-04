@@ -10,7 +10,7 @@
 import { h, icon, iconButton } from './dom.js';
 import { section, kv, pill, tag, sortableTable, deltaEl } from './widgets.js';
 import { num, qty, pct, delta, toSI, conv, money, agentName, streamName, PHASE_LABEL, ROLE_LABEL, DASH } from './format.js';
-import { unitBalance, unitEnergy, plantMetrics, areaSummary, extraRows, closureTone } from './metrics.js';
+import { unitBalance, unitEnergy, energySummaryRows, plantMetrics, areaSummary, extraRows, closureTone, priceBasis } from './metrics.js';
 import { lineChart, barChart, compositionBar, chemColor } from './charts.js';
 import { getUnitInfo, unitNoteTexts, noteApplies } from '../content/units.js';
 import { renderText } from '../content/placeholders.js';
@@ -39,7 +39,7 @@ const KEY_EXTRAS = {
   molecular_sieve: ['ethanol_recovery', 'product_w_Ethanol'],
   decanter: ['T', 'organic_w_Isobutanol', 'aqueous_w_Isobutanol'],
   scrubber: ['wash_water', 'ethanol_recovered', 'isobutanol_recovered', 'L_over_G_molar'],
-  heat_exchanger_network: ['heating_saved', 'cooling_saved', 'new_process_exchangers', 'new_utility_exchangers'],
+  heat_exchanger_network: ['new_process_exchangers', 'new_utility_exchangers'], // saved duties: energySummaryRows
   cooling_tower: ['duty', 'makeup_water', 'evaporation', 'blowdown'],
   anaerobic_reactor: ['HRT', 'biogas', 'methane', 'liquid_volume'],
 };
@@ -220,7 +220,7 @@ export function createInspector(el, ctx, ui, { close }) {
         kv([
           ['Throughput', qty(Math.max(bal?.in ?? 0, st?.F_mass_in ?? 0), 'kg/h'), 'Total mass flow of the inlet streams.'],
           en && en.power ? ['Electricity', qty(en.power, 'kW'), en.power < 0 ? 'Negative: the unit produces electricity.' : 'Electric power drawn.'] : null,
-          ...heatSummaryRows(en),
+          ...heatSummaryRows(id),
           st?.installed_cost ? ['Installed cost', money(st.installed_cost), 'Purchase cost times the bare-module factor.'] : null,
           ...keyRows.map(extraKv),
         ]),
@@ -397,21 +397,9 @@ export function createInspector(el, ctx, ui, { close }) {
     return out;
   }
 
-  /** Operating-summary heat lines: physically meaningful duties, counted once. */
-  function heatSummaryRows(en) {
-    if (!en || !en.agents.length) return [];
-    const MW = (x) => qty(conv(Math.abs(x), 'MW'), 'MW', 'sig3');
-    const booked = en.countedTwice ? ` BioSTEAM books this unit's utility twice (net ${num(conv(en.net, 'MW'), 'sig3')} MW as booked); the Energy section below shows both.` : '';
-    if (en.headline?.source === 'design') {
-      const d = en.headline.duty;
-      return [[`Reactor duty, ${d < 0 ? 'cooling' : 'heating'}`, MW(d), `Heat ${d < 0 ? 'removed from' : 'added to'} the broth, from the reactor's own design.${booked}`]];
-    }
-    const { heating, cooling } = en.once;
-    const rows = [];
-    const suffix = en.countedTwice ? ' (counted once)' : '';
-    if (heating > 0) rows.push([`Heating duty${suffix}`, MW(heating), `Heat supplied by heating utilities (steam, natural gas), for example a reboiler.${booked}`]);
-    if (cooling < 0) rows.push([`Cooling duty${suffix}`, MW(cooling), `Heat removed by cooling utilities (cooling water, chilled water), for example a condenser.${booked}`]);
-    return rows;
+  /** Operating-summary heat lines (metrics.energySummaryRows): right sense for producers, counted once. */
+  function heatSummaryRows(id) {
+    return energySummaryRows(raw, id, state.scenario).map((r) => [r.label, qty(conv(r.duty, 'MW'), 'MW', 'sig3'), r.tip]);
   }
 
   /** Tooltip for the plant's process-heating ratio: basis and components. */
@@ -448,22 +436,25 @@ export function createInspector(el, ctx, ui, { close }) {
             h('span', { class: `tw-agent tw-agent--${a.kind ?? 'other'}` }, icon(a.kind === 'heating' ? 'flame' : a.kind === 'cooling' ? 'snow' : 'bolt')),
             h('span', { text: agentName(a.agent) }),
             a.T ? h('span', { class: 'tw-units', text: ` at ${num(a.T - 273.15, '0f')} °C` }) : null,
-            a.n > 1 ? h('span', { class: 'tw-units', text: ` (${a.n} entries)` }) : null),
+            a.n > 1 ? h('span', { class: 'tw-units', text: ` (${a.n} entries)` }) : null,
+            a.role === 'supply' ? h('span', { class: 'tw-pill tw-pill--accent tw-pill--xs', text: /steam/.test(a.agent) ? 'produced' : 'supplied' }) : null),
           h('td', { class: 'is-num' }, h('span', { class: 'tw-inlinebar' }, h('span', { class: `tw-inlinebar__fill ${a.duty < 0 ? 'is-neg' : 'is-pos'}`, style: { width: `${(Math.abs(a.duty) / maxDuty) * 100}%` } })), num(conv(a.duty, 'MW'), 'sig3')),
           h('td', { class: 'is-num', text: num(a.flow) })))));
       wrap.appendChild(h('div', { class: 'tw-tablewrap' }, t));
     }
     const hasHeat = en.agents.length > 0;
     wrap.appendChild(kv([
-      hasHeat ? ['Heating', qty(conv(en.heating, 'MW'), 'MW', 'sig3'), 'Sum of positive utility duties.'] : null,
-      hasHeat ? ['Cooling', qty(conv(en.cooling, 'MW'), 'MW', 'sig3'), 'Sum of negative utility duties.'] : null,
+      hasHeat && (en.heating || !en.supplied.length) ? ['Heating utilities used', qty(conv(en.heating, 'MW'), 'MW', 'sig3'), 'Steam or fired heat this unit consumes (as booked).'] : null,
+      hasHeat && (en.cooling || !en.supplied.length) ? ['Cooling utilities used', qty(conv(Math.abs(en.cooling), 'MW'), 'MW', 'sig3'), 'Cooling or chilled water this unit consumes (as booked).'] : null,
+      ...en.supplied.map((a) => [`${agentName(a.agent)} ${/steam/.test(a.agent) ? 'produced' : 'supplied'}`, qty(conv(Math.abs(a.duty), 'MW'), 'MW', 'sig3'),
+        'Utility this unit makes available to the plant: BioSTEAM books it as a negative-flow entry.']),
       hasHeat ? [en.countedTwice ? 'Net duty, as booked' : 'Net duty', qty(conv(en.net, 'MW'), 'MW', 'sig3'), 'Booked net duty: + heating, − cooling.'] : null,
       hasHeat && en.countedTwice ? ['Net duty, counted once', qty(conv(en.once.net, 'MW'), 'MW', 'sig3'), 'Half the booked value: the physically meaningful duty.'] : null,
       ['Electricity', qty(en.power, 'kW'), en.power < 0 ? 'Negative: produced.' : 'Consumed.'],
       ['Utility cost', h('span', {}, qty(en.utilityCost, '$/h'), h('span', { class: 'tw-units', text: ` · ${num(conv(en.utilityCost, 'M$/y', hours), 'sig3')} M$/y` })), 'Cost of purchased utilities booked to this unit.'],
     ]));
-    if (en.agents.some((a) => (a.kind === 'heating' && a.duty < 0) || (a.kind === 'cooling' && a.duty > 0))) {
-      wrap.appendChild(h('p', { class: 'tw-note', text: 'A negative duty on a heating agent (or a positive one on a cooling agent) means this unit produces that utility for the rest of the plant.' }));
+    if (en.supplied.length) {
+      wrap.appendChild(h('p', { class: 'tw-note', text: 'Rows marked "produced" or "supplied" are utilities this unit provides to the rest of the plant (negative flow in BioSTEAM\'s booking; the duty sign is BioSTEAM\'s).' }));
     }
     return wrap;
   }
@@ -574,7 +565,11 @@ export function createInspector(el, ctx, ui, { close }) {
       ['Volumetric flow', qty(ss.F_vol, 'm³/h'), 'At the stream\'s temperature and pressure.'],
       ['Enthalpy flow', h('span', {}, qty(conv(ss.H, 'MW'), 'MW', 'sig3'), h('span', { class: 'tw-units', text: ` · ${num(ss.H)} kJ/h` })), 'Relative to the thermosteam reference state (25 °C, 1 atm); only differences are meaningful.'],
       isNum(ss.x_solids) && ss.x_solids > 0 ? ['Solids', pct(ss.x_solids), 'Mass fraction of solid-state chemicals.'] : null,
-      ss.price ? ['Price', qty(ss.price, '$/kg', 'sig3')] : null,
+      ss.price ? (() => {
+        const b = priceBasis(raw, state.scenario, id);
+        return ['Price', b && !b.sameBasis ? h('span', {}, qty(ss.price, '$/kg of product', '0.3f'), h('span', { class: 'tw-units', text: ` · = ${num(b.market, '0.3f')} $/kg of ${b.chem ? b.chem.toLowerCase() : 'main chemical'} contained` }))
+          : qty(ss.price, '$/kg', 'sig3'), 'Per kg of this stream: price × mass flow = value of flow.'];
+      })() : null,
       ss.cost ? ['Value of flow', h('span', {}, qty(ss.cost, '$/h'), h('span', { class: 'tw-units', text: ` · ${num(conv(ss.cost, 'M$/y', hours), 'sig3')} M$/y` })), 'Price × mass flow: a purchase for a feed, revenue for a product.'] : null,
     ]), { id: 'conditions' }));
 

@@ -307,7 +307,14 @@ export const EXPERIMENTS = [
       { id: 'dead', text: 'The culture dies.' },
     ],
     labels: { ref: 'kLa as in the plant', test: 'kLa ÷ 10' },
-    applies: ({ base, baseRun }) => base.parameters.kLa > 0 && (R(baseRun).aeration_end ?? 0) > 1,
+    // offered only where a tenth of the plant's transfer capacity is less than the culture asks for:
+    // a culture that hardly respires (the isobutanol-yield strain) would give a null result
+    applies: ({ base, baseRun }) => {
+      const end = R(baseRun).aeration_end ?? 0;
+      if (!(base.parameters.kLa > 0) || end <= 1 || !baseRun.series?.OUR_demand) return false;
+      const demand = peak({ ...baseRun, events: { ...baseRun.events, tau: end } }, 'OUR_demand').value;
+      return demand > 1.1 * (baseRun.series.OTR_max?.[0] ?? Infinity) / 10;
+    },
     reference: () => ({}),
     test: ({ base }) => ({ [P('kLa')]: base.parameters.kLa / 10 }),
     lookAt: { chart: 'oxygen', text: 'Open the “Oxygen” chart: demand against the transfer limit OTRmax = kLa·C*.' },

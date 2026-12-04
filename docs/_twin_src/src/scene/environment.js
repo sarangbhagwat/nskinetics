@@ -17,6 +17,7 @@
 // re-rendered only when something that casts a shadow changes.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { steelMembers, tierY } from './steel.js';
 import {
   RACK_HALF, RACK_BAY, SUB_WIDTH, AISLE, ROAD_WIDTH, Y_EW, Y_NS, TIER_STEP,
 } from './constants.js';
@@ -206,22 +207,7 @@ export class Environment {
     for (const m of [ground, apron, road, pad, paint]) { m.receiveShadow = true; m.matrixAutoUpdate = false; this.group.add(m); }
     this.groundMesh = ground;
 
-    // ---- painted area names (readable from the south, like the default view)
-    this.decalMaterials = [];
-    const decalGeos = [];
-    for (const p of pads) {
-      const w = Math.min(p.x1 - p.x0 - 3, 46), h = w / 4;
-      const tex = this.track(textTexture([p.code || p.title, p.code ? p.title : ''], { sizes: [120, 60] }));
-      const mat = this.track(new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true,
-        polygonOffsetFactor: -5, polygonOffsetUnits: -20, opacity: 0.6 }));
-      // outside the pad, on the far side from the rack, where no equipment stands
-      const zc = p.side < 0 ? p.z0 - h / 2 - 0.6 : p.z1 + h / 2 + 0.6;
-      const mesh = new THREE.Mesh(this.track(rect(p.x0 + 1, zc - h / 2, p.x0 + 1 + w, zc + h / 2)), mat);
-      mesh.renderOrder = 2;
-      this.decalMaterials.push(mat);
-      this.group.add(mesh);
-      decalGeos.push(mesh);
-    }
+    this.decalMaterials = [];          // (area names are DOM labels: readable from every side)
     this.mSteel = this.track(new THREE.MeshStandardMaterial({ roughness: 0.65, metalness: 0.25 }));
     this.gBox = this.track(new THREE.BoxGeometry(1, 1, 1));
     this.setSteel(null);
@@ -263,63 +249,63 @@ export class Environment {
    * row of idle portals.
    * @param {Map<string, Array<[number, number]>>|null} use  channel id -> used stretches
    */
-  setSteel(use) {
-    const layout = this.layout, { site, bounds } = layout;
-    // used stretches per pipe way, merged where the gap is less than two bays
-    const spans = new Map();
-    for (const [id, list] of use ?? []) {
-      const sorted = [...list].sort((p, q) => p[0] - q[0]);
-      const out = [];
-      for (const [lo, hi] of sorted) {
-        const last = out[out.length - 1];
-        if (last && lo - last[1] < 2 * RACK_BAY) last[1] = Math.max(last[1], hi); else out.push([lo, hi]);
-      }
-      spans.set(id, out);
-    }
-    const key = [...spans].map(([id, l]) => `${id}:${l.map((v) => `${Math.round(v[0] / 3)}-${Math.round(v[1] / 3)}`).join(',')}`).sort().join('|');
+  setSteel(use, extras = []) {
+    const layout = this.layout, { bounds } = layout;
+    const members = steelMembers(layout, use ?? new Map());
+    const key = `${members.length}:${members.reduce((h, m) => (h * 31 + Math.round(m[0] * 7 + m[1] * 13 + m[2] * 17 + m[4] * 3)) | 0, 7)}|${extras.map((t) => `${t.kind}${Math.round(t.x * 4)},${Math.round(t.z * 4)}`).join(';')}`;
     if (this.steel && key === this.steelKey) return;
     this.steelKey = key;
-    const boxes = [];                 // [cx, cy, cz, sx, sy, sz, kind]
-    const box = (cx, cy, cz, sx, sy, sz, kind = 0) => boxes.push([cx, cy, cz, sx, sy, sz, kind]);
-    const top = Y_EW + TIER_STEP + 0.45;
-    const zc = RACK_HALF - 0.15;
-    const bay = RACK_BAY;
-    for (let x = site.x0 + 3; x <= site.x1 - 3 + 1e-6; x += bay) {
-      box(x, top / 2, -zc, 0.26, top, 0.26); box(x, top / 2, zc, 0.26, top, 0.26);
-      box(x, Y_EW - 0.42, 0, 0.2, 0.26, 2 * zc); box(x, Y_EW + TIER_STEP - 0.42, 0, 0.2, 0.26, 2 * zc);
+    // [cx, cy, cz, sx, sy, sz, kind, rotX]; kind: 0 steel, 1 fence, 2 concrete, 3 wall, 4 roof, 5 glass, 6 tote, 7 dark, 8 sign
+    const boxes = members.slice();
+    const box = (cx, cy, cz, sx, sy, sz, kind = 0) => boxes.push([cx, cy, cz, sx, sy, sz, kind, 0]);
+
+    // ---- bund (dike) wall around the flammable product tanks
+    for (const b of layout.bunds ?? []) {
+      const w = b.x1 - b.x0, d = b.z1 - b.z0, cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
+      box(cx, b.h / 2, b.z0, w + b.t, b.h, b.t, 2); box(cx, b.h / 2, b.z1, w + b.t, b.h, b.t, 2);
+      box(b.x0, b.h / 2, cz, b.t, b.h, d, 2); box(b.x1, b.h / 2, cz, b.t, b.h, d, 2);
+      // steps over the wall at the rack side, towards the pumps
+      const zs = Math.abs(b.z0) < Math.abs(b.z1) ? b.z0 : b.z1, sg = Math.abs(b.z0) < Math.abs(b.z1) ? 1 : -1;
+      for (const x of [b.x0 + 3, b.x1 - 3]) for (let i = 0; i < 4; i++) { box(x, 0.15 + i * 0.3, zs - sg * (0.45 + (3 - i) * 0.3), 1.0, 0.06, 0.3, 0); box(x, 0.15 + i * 0.3, zs + sg * (0.45 + (3 - i) * 0.3), 1.0, 0.06, 0.3, 0); }
     }
-    const L = site.x1 - site.x0 - 6;
-    for (const z of [-zc, zc]) box(this.centre.x, top, z, L, 0.2, 0.2);
-    for (const ch of layout.channels) {
-      if (ch.kind === 'rack') continue;
-      for (const [lo, hi] of spans.get(ch.id) ?? []) {
-        if (ch.axis === 'x') {
-          // sub-rack: portal frames along the used stretch
-          const zs = SUB_WIDTH / 2 - 0.1, h = Y_EW + 0.3;
-          const x0 = Math.max(ch.lo, lo - 1), x1 = Math.min(ch.hi, hi + 1);
-          const n = Math.max(1, Math.round((x1 - x0) / bay));
-          for (let i = 0; i <= n; i++) {
-            const x = x0 + (x1 - x0) * (i / n);
-            box(x, h / 2, ch.c - zs, 0.18, h, 0.18); box(x, h / 2, ch.c + zs, 0.18, h, 0.18);
-            box(x, Y_EW - 0.4, ch.c, 0.16, 0.2, 2 * zs);
-          }
-        } else {
-          // pipe bridge over the aisle road: portals wide enough for a truck
-          const h = Y_NS + 0.45, half = 3.4;
-          const clear = RACK_HALF + 1.2;
-          const z0 = Math.abs(lo) < clear ? Math.sign(lo + hi || 1) * clear : lo - 1;
-          const z1 = Math.abs(hi) < clear ? Math.sign(lo + hi || 1) * clear : hi + 1;
-          if (Math.abs(z1 - z0) < 2) continue;
-          const n = Math.max(1, Math.round(Math.abs(z1 - z0) / 10));
-          for (let i = 0; i <= n; i++) {
-            const z = z0 + (z1 - z0) * (i / n);
-            box(ch.c - half, h / 2, z, 0.18, h, 0.18); box(ch.c + half, h / 2, z, 0.18, h, 0.18);
-            box(ch.c, Y_NS - 0.38, z, 2 * half, 0.2, 0.16);
-          }
+    for (const p of layout.pads) {
+      const cx = (p.x0 + p.x1) / 2, far = p.side < 0 ? p.z0 : p.z1, s = p.side;
+      if (p.kind === 'control') {
+        // control room with the motor control centre (MCC) and the transformers, at the far side of its pad
+        const zc = far - s * 9;
+        box(cx - 6, 2.6, zc, 24, 5.2, 12, 3); box(cx - 6, 5.35, zc, 25, 0.3, 13, 4);
+        box(cx - 6, 2.9, zc - s * 6.02, 20, 1.5, 0.08, 5);                       // window band towards the plant
+        box(cx - 16, 1.1, zc - s * 6.03, 1.6, 2.2, 0.1, 7);                        // door
+        box(cx + 13, 2.0, zc + s * 1.5, 10, 4.0, 9, 3); box(cx + 13, 4.15, zc + s * 1.5, 10.8, 0.3, 9.8, 4);   // MCC annex
+        for (const dx of [10, 14.5]) { box(cx + dx, 1.1, zc - s * 7.5, 2.6, 2.2, 2.0, 7); box(cx + dx, 0.12, zc - s * 7.5, 3.4, 0.24, 2.8, 2); }
+      } else if (p.kind === 'loading' && layout.loading) {
+        // loading rack: a canopy over the bays, a platform between them, the product pump skid at the rack side
+        const bays = layout.loading.bays, z = layout.loading.z;
+        const x0 = bays[0].x - 4.2, x1 = bays[bays.length - 1].x + 4.2;
+        box((x0 + x1) / 2, 6.7, z, x1 - x0 + 1, 0.25, 14, 4);
+        const cols = [x0, x1, ...bays.slice(1).map((b, i) => (b.x + bays[i].x) / 2)];
+        for (const x of cols) for (const dz of [-6, 6]) box(x, 3.3, z + dz, 0.3, 6.6, 0.3, 0);
+        for (const x of cols.slice(2)) {
+          box(x, 3.25, z, 1.4, 0.12, 10, 0);                                     // loading platform
+          for (const dx of [-0.7, 0.7]) box(x + dx, 3.85, z, 0.05, 1.1, 10, 1);   // handrails
+          box(x, 0.12, z, 1.6, 0.24, 13, 2);                                     // kerb island
+          for (let i = 0; i < 10; i++) box(x, 0.3 + i * 0.3, z + 5.4 + (9 - i) * 0.28 * 1, 1.0, 0.05, 0.28, 0);   // stair
         }
+        for (const b of bays) box(b.x, 0.5, z - s * 9.2, 1.8, 0.9, 0.9, 7);     // pump skid of each product at the rack side
       }
     }
-    // fence
+    // ---- battery-limit plates at the ends of the main rack
+    const rack = layout.channels.find((c) => c.kind === 'rack');
+    const tiers = Math.max(2, use?.get?.('rack')?.tiers ?? 2);
+    if (rack) for (const x of [rack.lo + 0.4, rack.hi - 0.4]) box(x + (x < 0 ? -0.5 : 0.5), tierY('x', tiers - 1) + 1.3, 0, 0.12, 0.9, 2 * RACK_HALF - 0.6, 8);
+    // ---- totes and drums of the small chemical feeds
+    for (const t of extras) {
+      if (t.kind !== 'tote') continue;
+      box(t.x, 0.08, t.z, 1.25, 0.16, 1.25, 7);
+      box(t.x, 0.7, t.z, 1.05, 1.05, 1.05, 6);
+      for (const [dx, dz] of [[-0.56, -0.56], [0.56, -0.56], [-0.56, 0.56], [0.56, 0.56]]) box(t.x + dx, 0.7, t.z + dz, 0.05, 1.12, 0.05, 0);
+    }
+    // ---- fence
     const f = { x0: bounds.x0 + 3, x1: bounds.x1 - 3, z0: bounds.z0 + 3, z1: bounds.z1 - 3 };
     for (const [x0, z0, x1, z1] of [[f.x0, f.z0, f.x1, f.z0], [f.x0, f.z1, f.x1, f.z1], [f.x0, f.z0, f.x0, f.z1], [f.x1, f.z0, f.x1, f.z1]]) {
       const len = Math.hypot(x1 - x0, z1 - z0), n = Math.round(len / 5);
@@ -328,21 +314,30 @@ export class Environment {
     }
     if (this.steel) { this.group.remove(this.steel); this.steel.dispose(); }
     const steel = new THREE.InstancedMesh(this.gBox, this.mSteel, boxes.length);
-    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
-    const c = new THREE.Color(), steelC = new THREE.Color(this.palette.rackSteel), fenceC = new THREE.Color(this.palette.fence);
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3(), xAxis = new THREE.Vector3(1, 0, 0);
     boxes.forEach((b, i) => {
+      q.setFromAxisAngle(xAxis, b[7] || 0);
       steel.setMatrixAt(i, m4.compose(v.set(b[0], b[1], b[2]), q, sc.set(b[3], b[4], b[5])));
-      steel.setColorAt(i, c.copy(b[6] ? fenceC : steelC));
     });
     this.steelKinds = boxes.map((b) => b[6]);
-    // world boxes of the structural members (not the fence): sight-line tests of the camera
-    this.steelBoxes = boxes.filter((b) => !b[6]).map((b) => new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(b[0], b[1], b[2]), new THREE.Vector3(b[3], b[4], b[5])));
+    this.paintSteel(steel);
+    // world boxes of the structural members: sight-line tests of the camera
+    this.steelBoxes = boxes.filter((b) => b[6] === 0 || b[6] === 3).map((b) => new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(b[0], b[1], b[2]), new THREE.Vector3(b[3], b[4], b[5])));
     steel.instanceMatrix.needsUpdate = true;
     steel.castShadow = !this.veiled; steel.receiveShadow = true;
     steel.frustumCulled = false;
     this.steel = steel;
     this.group.add(steel);
     this.shadowDirty = true;
+  }
+
+  /** Instance colours of steel, fence, concrete, buildings and totes for the present theme. */
+  paintSteel(steel = this.steel) {
+    const p = this.palette;
+    const colors = [p.rackSteel, p.fence, p.concrete ?? 0xb9bdb8, p.wall ?? 0xd9d4c8, p.roof ?? 0x5c6770, p.glass ?? 0x2f4a5c, p.tote ?? 0xf1f1ea, p.truckDark, p.sign ?? 0xd9a514]
+      .map((hex) => new THREE.Color(hex));
+    this.steelKinds.forEach((k, i) => steel.setColorAt(i, colors[k] ?? colors[0]));
+    if (steel.instanceColor) steel.instanceColor.needsUpdate = true;
   }
 
   /** @param {Array<{x, z, yaw, solid}>} list  parking positions (yaw in quarter turns) */
@@ -386,9 +381,7 @@ export class Environment {
       this.mGround.color.setHex(palette.ground); this.mApron.color.setHex(palette.apron);
       this.mRoad.color.setHex(palette.road); this.mPad.color.setHex(palette.pad); this.mPaint.color.setHex(palette.roadLine);
       for (const m of this.decalMaterials) m.color.setHex(palette.paint);
-      const c = new THREE.Color(), steelC = new THREE.Color(palette.rackSteel), fenceC = new THREE.Color(palette.fence);
-      this.steelKinds.forEach((k, i) => this.steel.setColorAt(i, c.copy(k ? fenceC : steelC)));
-      this.steel.instanceColor.needsUpdate = true;
+      this.paintSteel();
       this.lampGroup.visible = palette.lamps > 0;
       this.placeSun();
       if (this.truckList) this.setTrucks(this.truckList);

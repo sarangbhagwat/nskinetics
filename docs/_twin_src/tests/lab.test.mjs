@@ -515,6 +515,8 @@ test('guided experiments: every one runs in every scenario it applies to and exp
       assert.equal(typeof outcome, 'string');
       assert.ok(outcome === 'other' || e.choices.some((c) => c.id === outcome), `${id}/${e.id} outcome ${outcome}`);
       outcomes[e.id].add(outcome);
+      // offered only where it gives a contrast: a tenth of the kLa must throttle the culture
+      if (e.id === 'oxygen_transfer') assert.equal(outcome, 'limited', `${id}/oxygen_transfer is a null result`);
       let also;
       if (e.also) {
         const alsoEdits = applyPatch(scenario, {}, e.also({ ...env, refRun: ref }));

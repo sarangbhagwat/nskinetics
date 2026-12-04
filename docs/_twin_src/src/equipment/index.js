@@ -45,6 +45,21 @@ export const KINDS = [
 ];
 const KIND_SET = new Set(KINDS);
 
+/**
+ * The kinds whose model has a cutaway (`userData.hasCutaway === true`): the
+ * single source of truth for cutaway buttons, tours and labels. Every kind
+ * except the chiller and the heat-exchanger network packages, which have
+ * nothing instructive inside at this level of detail. The gallery contract
+ * check fails if a built unit disagrees with this list.
+ */
+export const CUTAWAY_KINDS = Object.freeze(KINDS.filter((k) => k !== 'chiller' && k !== 'heat_exchanger_network'));
+const CUTAWAY_SET = new Set(CUTAWAY_KINDS);
+
+/** True if units of this kind (a kind name or a unit record) have a cutaway. */
+export function supportsCutaway(kindOrUnit) {
+  return CUTAWAY_SET.has(typeof kindOrUnit === 'string' ? kindOrUnit : kindOf(kindOrUnit));
+}
+
 /** The kind a unit record is drawn as (`unit.kind`, else guessed from its class, else 'generic'). */
 export function kindOf(unit) {
   if (unit && KIND_SET.has(unit.kind)) return unit.kind;
@@ -71,13 +86,19 @@ export function buildEquipment(unit, unitState, options = {}) {
     env = createEnv(unit, undefined, options);
     b = new Builder(env);
     BUILDERS.generic(b, env.design, env);
-    b.notes.push(`Builder for kind "${kind}" failed: ${err.message}`);
+    b.notes.push(`The 3D model of this unit could not be built from its data (${err.message}); a plain vessel is drawn in its place.`);
+  }
+  if (!env.design.active) {
+    b.note(env.design.bypassed
+      ? 'This unit is bypassed in this scenario, so the simulation gives no design for it: it is drawn at a default size.'
+      : 'This unit is not in use in this scenario, so the simulation gives no design for it: it is drawn at a default size.');
   }
   const group = assemble(b, kind);
   bindRegistry(group, env);
   return group;
 }
 
-export { tintEquipment, setGhost, setEquipmentTheme, disposeEquipment, PALETTE_KEYS, paletteColor } from './materials.js';
+export { tintEquipment, setGhost, setEquipmentTheme, disposeEquipment, PALETTE_KEYS, paletteColor, chemicalKey, mixColor } from './materials.js';
+export { brothColor, brothProgress } from './kinds/fermentor.js';
 export { bestUnitState } from './design.js';
 export { guessKind } from './classify.js';

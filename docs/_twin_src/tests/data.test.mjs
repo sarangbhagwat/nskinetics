@@ -136,11 +136,67 @@ test('top-level keys and meta', () => {
   assert.ok(close(data.meta.cepci, 797.9, 1e-9));
   assert.equal(data.meta.price_year, 2023);
   assert.ok(Array.isArray(data.meta.notes) && data.meta.notes.length > 0);
-  assert.ok(data.meta.notes.some((n) => /PyPI/.test(n) && /1 %/.test(n)),
+  assert.ok(data.meta.notes.every((n) => typeof n === 'string' && n.length > 20));
+  assert.ok(data.meta.notes.some((n) => /PyPI/.test(n)),
     'meta.notes must say that the numbers come from the PyPI builds');
   assert.ok(has(data.scenarios, data.defaultScenario), 'defaultScenario is not exported');
   assert.ok(scenarioIds.length >= 1);
   assert.deepEqual(data.meta.excluded ?? [], [], 'a scenario failed and was excluded');
+});
+
+test('meta.notes: what they state about this export is true of it', () => {
+  // how far the MPSPs are from the documented pins
+  const pinNotes = data.meta.notes.filter((n) => /PyPI/.test(n));
+  assert.equal(pinNotes.length, 1);
+  const stated = pinNotes[0].match(/within ([0-9.]+) % of its pin/);
+  assert.ok(stated, `no pin-deviation bound in the note: ${pinNotes[0]}`);
+  const bound = Number(stated[1]) / 100;
+  let worst = 0;
+  let pinned = 0;
+  for (const sid of scenarioIds) {
+    const { pins, pin_deviation: deviation } = data.scenarios[sid].validation;
+    const tea = data.scenarios[sid].tea;
+    for (const [product, pin] of Object.entries(pins)) {
+      if (pin === null) continue;
+      pinned += 1;
+      assert.ok(isNumber(deviation[product]), `${sid}: pin_deviation.${product}`);
+      // the recorded deviation is the one of the exported MPSP
+      assert.ok(Math.abs(deviation[product] - (tea.MPSP[product] / pin - 1)) < 2e-5,
+        `${sid}: pin_deviation.${product} ${deviation[product]} vs MPSP ${tea.MPSP[product]} and pin ${pin}`);
+      worst = Math.max(worst, Math.abs(deviation[product]), Math.abs(tea.MPSP[product] / pin - 1));
+    }
+  }
+  assert.ok(pinned >= scenarioIds.length, 'a scenario without a documented pin');
+  assert.ok(bound >= worst, `the notes say within ${stated[1]} %, the worst is ${100 * worst} %`);
+  assert.ok(bound <= Math.max(2.5 * worst, 1e-4) * (1 + 1e-9),
+    `the notes say within ${stated[1]} %, far above the worst deviation of ${100 * worst} %`);
+
+  // which units are inactive
+  const inactiveNotes = data.meta.notes.filter((n) => /active = false/.test(n));
+  assert.equal(inactiveNotes.length, 1);
+  const note = inactiveNotes[0];
+  assert.match(note, /scenarios\[id\]\.units\[uid\]\.active/, 'the note must point to the per-scenario flag');
+  const inactiveIn = (id) => scenarioIds.filter((sid) => !data.scenarios[sid].units[id].active);
+  const idsIn = (text) => (text.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []).filter((w) => unitById.has(w));
+  // every unit the note names is inactive somewhere
+  const named = idsIn(note);
+  assert.ok(named.length > 0, 'the note names no unit');
+  for (const id of named) {
+    assert.ok(inactiveIn(id).length > 0, `the notes call ${id} inactive; it is active in every scenario`);
+  }
+  // and its two lists are exactly the units inactive everywhere / somewhere
+  const list = (pattern) => {
+    const found = note.match(pattern);
+    assert.ok(found, `the note does not match ${pattern}`);
+    assert.equal(idsIn(found[2] ?? '').length, Number(found[1]), 'count and list disagree');
+    return idsIn(found[2] ?? '');
+  };
+  const always = list(/(\d+) units? (?:is|are) inactive in every scenario(?: \(([^)]*)\))?/);
+  const some = list(/and (\d+) units? in some of them only(?: \(([^)]*)\))?/);
+  const ids = units.map((u) => u.id);
+  assert.deepEqual(always, ids.filter((id) => inactiveIn(id).length === scenarioIds.length));
+  assert.deepEqual(some, ids.filter((id) => inactiveIn(id).length > 0
+    && inactiveIn(id).length < scenarioIds.length));
 });
 
 test('chemicals', () => {
@@ -482,7 +538,8 @@ for (const sid of scenarioIds) {
     assert.ok(close(total('utility'), tea.utility_cost, 1e-4, 1), `${where}: utility costs`);
     assert.ok(close(total('fixed'), tea.FOC, 1e-4), `${where}: fixed costs`);
     assert.ok(close(total('sales'), tea.sales, 1e-4), `${where}: sales`);
-    // documented pins (PyPI builds may differ from them by about 1 %)
+    // documented pins (the exporter flags a deviation above 2 %; meta.notes
+    // states the bound this export actually meets, see the test of the notes)
     for (const [product, pin] of Object.entries(scn.validation.pins)) {
       if (pin === null) assert.equal(tea.MPSP[product], null);
       else if (!trace.has(product)) {

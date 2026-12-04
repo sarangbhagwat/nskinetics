@@ -344,10 +344,10 @@ export function fermentor(b, d) {
     reactors: N, reactorVolume: V, diameter: D, height: H, layout: `${rowsTotal} x ${cols}`, bays,
     workingVolumeFraction: FILL, labTank: lab, cycle: { loading: cyc.load, fermentation: cyc.ferm, cleaning: cyc.clean }, stages,
   };
-  b.notes.push(`All ${N} fermentors of the design are drawn at their design size (${Math.round(V)} m3 each).`);
+  b.notes.push(`All ${N} fermentors of the design are drawn at their design size (${Math.round(V)} m³ each).`);
   b.notes.push('The tank with the orange collar plays the batch from the fermentation lab. The other tanks are frozen at staggered points of the batch cycle (filling, fermenting, emptying), because a real battery starts its batches one after the other.');
   b.notes.push(`A full tank is filled to ${Math.round(FILL * 100)} % of its height: the design working volume. The space above is headspace for foam and gas.`);
-  if (Vdata < 80) b.notes.push(`Each tank is drawn at 80 m3 (the design says ${Vdata.toFixed(1)} m3) so that it can be seen.`);
+  if (Vdata < 80) b.notes.push(`Each tank is drawn at 80 m³ (the design says ${Vdata.toFixed(1)} m³) so that it can be seen.`);
   b.labelAnchor = G.V(0, yApex + s * 1.6 + 2.0, 0);
 
   // ------------------------------------------------------ animated state

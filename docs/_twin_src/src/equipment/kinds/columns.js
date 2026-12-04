@@ -292,10 +292,11 @@ export function scrubber(b, d) {
   const rg = clamp(D * 0.14, 0.15, 0.4);
   // gas in (below the bed), water in (above the bed), vent stack on top, liquid out at the bottom
   b.port('in', [-r, yT + H * 0.85, 0], [-1, 0, 0], { r: clamp(D * 0.05, 0.06, 0.12), index: 0 });
-  b.port('in', [-r, yT + H * 0.12, 0], [-1, 0, 0], { r: rg, index: 1, len: 0.4 });
+  b.port('in', [-r, yT + H * 0.12, 0], [-1, 0, 0], { r: rg, index: 1, len: 0.4, medium: 'gas' });
   const yStack = v.yTop + 1.2;
   b.cyl(0, v.yTop - 0.02, 0, r * 0.3, 1.2, 'stainless');
-  b.port('out', [0, yStack, 0], [0, 1, 0], { r: r * 0.3, index: 0, len: 0.25 });
+  b.port('out', [0, yStack, 0], [0, 1, 0], { r: r * 0.3, index: 0, len: 0.25, medium: 'gas' });
+  b.note(`The simulation gives only the gas flow (${Math.round(flow)} kg/h). The tower diameter is worked out from it for a typical gas speed of 1.5 m/s; the height and the packing are typical proportions.`);
   const rl = clamp(D * 0.06, 0.07, 0.15);
   const yo = Math.max(0.3, padH + 0.25);
   b.pipe([[0, v.yBottom + 0.03, 0], [0, yo, 0], [r + 0.4, yo, 0]], rl, 'pipe', { bend: 0.2 });
@@ -309,7 +310,6 @@ export function scrubber(b, d) {
   F.platformRing(b, 0, yPlat, 0, r, r + 0.9, -1.1, 1.1, {});
   F.ladder(b, (r + 0.65) * Math.sin(0.8), (r + 0.65) * Math.cos(0.8), 0, yPlat, 0.8);
   b.info = { diameter: D, height: H, packedHeight: yBed1 - yBed0, gasFlow: flow };
-  b.notes.push('Diameter from a 1.5 m/s superficial gas velocity; BioSTEAM reports only the gas flow.');
   b.labelAnchor = G.V(0, yStack + 1.2, 0);
 
   b.internals((c) => {

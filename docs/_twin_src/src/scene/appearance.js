@@ -34,6 +34,24 @@ export function pipeRadius(st) {
   return Math.min(PIPE_R_MAX, Math.max(PIPE_R_MIN, (PIPE_EXAGGERATION * nominalBore(st)) / 2));
 }
 
+/**
+ * The radius the pipe router keeps free for each stream: the largest radius
+ * the pipe takes in this scenario under any overlay (the mass-flow overlay
+ * widens some pipes), so pipes that run free without an overlay also do with one.
+ * @returns {(streamId: string) => number}
+ */
+export function routeRadius(data, scenario) {
+  let scale = null;
+  try { scale = overlayScale('mass_flow', scenario); } catch { scale = null; }
+  return (id) => {
+    const st = data.streamState(id, scenario);
+    const base = pipeRadius(st);
+    if (!scale || !(st?.F_mass > 0)) return base;
+    const v = scale.streamValue(id);
+    return Math.max(base, Math.min(PIPE_R_MAX, 0.04 + 0.24 * Math.pow(scalePosition(scale, v), 1.3)));
+  };
+}
+
 /** Dash speed (m/s on screen) from volumetric flow: logarithmic and clamped, so everything visibly moves. */
 export function dashSpeed(F_vol) {
   if (!(F_vol > 0)) return 0.7;

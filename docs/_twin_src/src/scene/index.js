@@ -29,7 +29,7 @@
 // ~30 fps while the camera rests).
 import * as THREE from 'three';
 import { THEMES, pipeLegendFor } from './theme.js';
-import { computeLayout, findOverlaps } from './layout.js';
+import { computeLayout, findOverlaps, siteIssues } from './layout.js';
 import { routePipes, findPipeClashes } from './routing.js';
 import { Plant } from './plant.js';
 import { PipeSystem } from './pipes.js';
@@ -38,7 +38,7 @@ import { LabelLayer } from './labels.js';
 import { CameraRig } from './camera.js';
 import { Picker } from './picking.js';
 import { Outliner } from './outline.js';
-import { makeAppearance } from './appearance.js';
+import { makeAppearance, fluidClass, routeRadius } from './appearance.js';
 import { OVERLAYS } from '../core/overlays.js';
 import { PIPE_EXAGGERATION, PIPE_VELOCITY, PIPE_R_MIN, PIPE_R_MAX } from './constants.js';
 
@@ -137,33 +137,46 @@ export async function createScene(container, ctx) {
   buildStats.equipmentMs = performance.now() - t;
   if (disposed) return null;
 
-  // Streams that are a gas wherever they flow: their boundary ends are vents
-  // or air intakes rather than rack tie-ins (must not depend on the scenario).
-  const gas = new Set();
-  const solids = new Set();
+  // What kind of thing each stream is wherever it flows (must not depend on
+  // the scenario, or the plot plan would change with it): a gas (vents go up
+  // at the unit), atmospheric air (intakes), conveyed solids (bulk trucks),
+  // or a feed small enough to come from a tote next to its unit.
+  const gas = new Set(), solids = new Set(), intakes = new Set(), small = new Set();
   for (const s of data.streams) {
-    let flows = 0, g = 0, sol = 0;
+    let flows = 0, g = 0, sol = 0, air = 0, peak = 0;
     for (const sc of data.scenarioIds) {
       const st = data.streamState(s.id, sc);
       if (!(st?.F_mass > 0)) continue;
-      flows += 1; if (st.phase === 'g') g += 1; if (st.phase === 's') sol += 1;
+      flows += 1; peak = Math.max(peak, st.F_mass);
+      if (fluidClass(st) === 'gas') g += 1;
+      if (st.phase === 's' || st.x_solids > 0.5) sol += 1;
+      const c = st.comp ?? {};
+      if (((c.N2 ?? 0) + (c.O2 ?? 0)) / st.F_mass > 0.9) air += 1;
     }
     if (flows && g === flows) gas.add(s.id);
-    if (flows && sol === flows) solids.add(s.id);
+    if (sol > 0) solids.add(s.id);
+    if (flows && air === flows && g === flows) intakes.add(s.id);
+    if ((!s.source || !s.sink) && peak < 100 && !(flows && g === flows)) small.add(s.id);
   }
 
   const highlight = { active: false, units: new Set(), streams: new Set() };
   let appearance = null;
   let routes = new Map();
+  let siteProblems = [];
 
   function reroute() {
     const channelUse = new Map();
-    routes = routePipes({ units: data.units, streams: data.streams, layout, geo: plant.geo(), gas, channelUse });
+    const radiusOf = routeRadius(data, state.scenario);
+    routes = routePipes({ units: data.units, streams: data.streams, layout, geo: plant.geo(), radiusOf, gas, intakes, small, solids, channelUse });
     pipes.setRoutes(routes);
-    env.setSteel(channelUse);
-    const trucks = [];
-    for (const r of routes.values()) if (r.terminal?.truck) trucks.push({ ...r.terminal.truck, solid: solids.has(r.id) });
+    const trucks = [], extras = [];
+    for (const r of routes.values()) {
+      if (r.terminal?.truck) trucks.push({ ...r.terminal.truck });
+      if (r.terminal?.tote) extras.push({ kind: 'tote', ...r.terminal.tote });
+    }
+    env.setSteel(channelUse, extras);
     env.setTrucks(trucks);
+    siteProblems = siteIssues(layout, plant.geo(), trucks);
   }
 
   function restyle() {
@@ -754,7 +767,7 @@ export async function createScene(container, ctx) {
     stats: () => ({
       drawCalls: lastInfo.drawCalls, triangles: lastInfo.triangles, fps: Math.round(fps * 10) / 10, frameMs: Math.round(frameMs * 100) / 100,
       geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures, programs: renderer.info.programs?.length ?? 0,
-      units: plant.entries.size, pipes: routes.size, build: { ...buildStats }, issues: plant.issues.length,
+      units: plant.entries.size, pipes: routes.size, build: { ...buildStats }, issues: plant.issues.length + siteProblems.length,
     }),
     dispose,
     // ---- additions
@@ -765,8 +778,13 @@ export async function createScene(container, ctx) {
     setInsets(insets) {
       rig.setInsets(insets);
       labels.setInsets(rig.insets);
+      if (insets && 'legend' in insets) {
+        // the shell says where its legend card is: {x, y, width, height, collapsed} | null (container pixels)
+        keepClearGiven = true;
+        const l = insets.legend;
+        rig.setKeepClear(l && !l.collapsed ? [{ left: l.x, top: l.y, width: l.width, height: l.height }] : []);
+      } else requestAnimationFrame(watchKeepClear);          // an older shell: look the legend card up
       if (sized) refit?.(state.reducedMotion ? 0 : 350);
-      requestAnimationFrame(watchKeepClear);                 // a corner card moves with the panels
       invalidateAll();
     },
     /**
@@ -784,7 +802,7 @@ export async function createScene(container, ctx) {
     closeUp: (id, opts = {}) => focus({ type: 'unit', id }, { ...opts, closeUp: true }),
     /** Let the surroundings of a unit stand back (null: back to normal) without moving the camera. */
     isolate: (id) => { setIsolation(id && plant.entries.has(id) ? id : null); return !!isolation; },
-    /** Legend of the default pipe colours (overlay "none"): [{key, label, color, pattern, dashed, cue, description}]. */
+    /** Legend of the default pipe colours (overlay "none"): [{key, label, color, cue, cueText, dashed, description}]. */
     pipeLegend: () => pipeLegendFor(themeName),
     /** How one unit is drawn, in sentences for the inspector: library notes plus "ghosted because ...". */
     drawingNotes: (id) => plant.drawingNotes(id),
@@ -825,8 +843,8 @@ export async function createScene(container, ctx) {
     },
     /** Every unit with its place on the plot plan (world metres). */
     listUnits: () => [...plant.entries.values()].map((e) => ({
-      id: e.id, kind: e.unit.kind, area: e.unit.area, active: e.active, block: e.lu.block, row: e.lu.row, aux: e.lu.aux,
-      x: e.lu.x, z: e.lu.z, yaw: e.lu.yaw, w: e.geo.w, d: e.geo.d, h: e.geo.h, slot: { w: e.lu.w, d: e.lu.d },
+      id: e.id, kind: e.unit.kind, area: e.unit.area, active: e.active, bypassed: e.bypassed, ghost: !e.active, block: e.lu.block, row: e.lu.row, aux: e.lu.aux,
+      x: e.lu.x, z: e.lu.z, cx: e.geo.x, cz: e.geo.z, yaw: e.lu.yaw, w: e.geo.w, d: e.geo.d, h: e.geo.h, slot: { w: e.lu.w, d: e.lu.d },
       fallback: !!e.group.userData.fallback,
     })),
     /** Every pipe: {id, mode, terminal, length, start, end, sourcePort, sinkPort} (world metres). */
@@ -845,8 +863,13 @@ export async function createScene(container, ctx) {
     debug: {
       layout, plant, pipes, rig, renderer, scene, labels,
       overlaps: () => findOverlaps(layout),
-      clashes: () => findPipeClashes(routes, plant.geo(), data.streams),
-      issues: () => plant.issues.map((i) => ({ ...i })),
+      /** Pipes through pipes, equipment or steel in the present scenario (true 3D; should be empty). */
+      clashes: () => findPipeClashes(routes, plant.geo(), data.streams, (id) => pipes.styles.get(id)?.radius ?? 0.05, layout),
+      /** Build problems of equipment plus violations of the plot-plan rules (separation distances, bund, loading). */
+      issues: () => [...plant.issues.map((i) => ({ ...i })), ...siteProblems.map((i) => ({ ...i }))],
+      unresolved: () => routes.unresolved ?? [],
+      routes: () => [...routes.values()].map((r) => ({ id: r.id, mode: r.mode, points: r.points, terminal: r.terminal })),
+      env,
       whenIdle: () => switching,
       theme: () => themeName,
       ctx,                                           // lets a test drive the state on any build

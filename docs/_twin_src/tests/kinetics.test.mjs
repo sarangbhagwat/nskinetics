@@ -699,7 +699,9 @@ test('robustness: odd inputs return a status and a message, never throw', () => 
     if (expected) assert.equal(out.status, expected, `${label}: ${out.message}`);
     assert.equal(out.ok, out.status === 'ok');
     if (!out.ok) assert.ok(out.message.length > 10, `${label}: no message`);
-    assert.ok(ms < 1500, `${label}: took ${ms.toFixed(0)} ms`);
+    // every run is bounded by max_steps. The slowest case here (a hairline spike threshold with 1e9
+    // spikes allowed) needs about 1.2 s alone; the limit leaves room for test files running in parallel.
+    assert.ok(ms < 5000, `${label}: took ${ms.toFixed(0)} ms`);
     assert.ok(Array.isArray(out.t) && typeof out.series === 'object' && typeof out.results === 'object');
     for (const values of Object.values(out.series)) for (const v of values) assert.ok(v === null || Number.isFinite(v), label);
     assert.doesNotThrow(() => JSON.stringify(out), label);

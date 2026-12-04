@@ -304,6 +304,11 @@ export function createLab(el, ctx) {
 
   // --------------------------------------------------------------- render
   function render() {
+    // Keep the control in use where it is on screen: the blocks above it (status box, tiles,
+    // table) change height with the result, and not every browser anchors the scroll position.
+    const active = root.ownerDocument.activeElement;
+    const held = active && active !== root && root.contains(active) ? active : null;
+    const heldTop = held ? held.getBoundingClientRect().top : 0;
     renderBar();
     renderResults();
     controls.sync();
@@ -314,6 +319,13 @@ export function createLab(el, ctx) {
     if (S.tab === 'experiments') experiments.update();
     const st = S.run?.stats ?? {};
     modelNote.textContent = `Model: ${S.scenario.kinetics?.model?.name ?? 'fed-batch yeast kinetics'}, integrated in your browser (${fix(S.simMs, 0)} ms${isNum(st.kinetic_runs) ? `, ${st.kinetic_runs} integration${st.kinetic_runs === 1 ? '' : 's'}` : ''}). Concentrations are per litre of water. “Plant” is the batch exported from the flowsheet for this scenario.`;
+    if (held?.isConnected) {
+      const shift = held.getBoundingClientRect().top - heldTop;
+      if (Math.abs(shift) >= 1) {
+        const sp = scrollParent(root);
+        if (sp) sp.scrollTop += shift; else root.ownerDocument.defaultView?.scrollBy(0, shift);
+      }
+    }
   }
 
   function renderBar() {

@@ -12,7 +12,7 @@
 // height follow from it with an aspect ratio typical of the service.
 import * as F from '../fittings.js';
 import * as G from '../primitives.js';
-import { clamp, cylinderFromVolume, scaled } from '../design.js';
+import { clamp, cylinderFromVolume, scaled, fmtVolume } from '../design.js';
 
 const TAU = Math.PI * 2;
 const WEST = -Math.PI / 2;      // angle of -X (inlets)
@@ -104,10 +104,12 @@ function vent(b, x, y, z, r = 0.06) {
  * is kept in a horizontal pressure "bullet".
  */
 export function tank(b, d) {
-  const V = Math.max(d.num(['Total volume', 'Volume'], 'volume', 12), 0.8);
+  const V = b.fit(d.num(['Total volume', 'Volume'], 'volume', 12), 0.5, 1e6, 'This tank', fmtVolume);
+  const wvf = clamp(d.extraNum('working_volume_fraction', 0.8), 0.3, 0.92);      // liquid level in the cutaway
   const svc = F.serviceOf(b.unit);
   const text = `${b.unit.cls ?? ''} ${b.unit.line ?? ''} ${b.unit.name ?? ''}`.toLowerCase();
-  b.info = { volume: V, service: svc.name };
+  b.info = { volume: V, service: svc.name, workingVolumeFraction: wvf };
+  b.note('The tank holds the simulated volume. Its proportions, nozzles and fittings are typical; the simulation gives only the volume.');
   if (/ammonia/.test(text)) return bullet(b, V, svc);
   const agitated = (b.env.state?.power > 0.05) || /yeast|sacchar/.test(text) || b.nIns >= 3;
   const rn = clamp(0.05 + Math.cbrt(V) * 0.02, 0.06, 0.16);
@@ -118,7 +120,7 @@ export function tank(b, d) {
     tankPorts(b, 0, 0, t.r, t.yEave - 0.5, t.y0 + 0.45, rn);
     F.manway(b, [t.r * Math.cos(0.6), t.y0 + 0.9, t.r * Math.sin(0.6)], [Math.cos(0.6), 0, Math.sin(0.6)], 0.3);
     F.ladder(b, 0, t.r, t.y0, t.yEave, 0);
-    b.internals((c) => F.liquid(c, 0, t.y0 + 0.02, 0, t.r, t.H * 0.8, svc.liquid));
+    b.internals((c) => F.liquid(c, 0, t.y0 + 0.02, 0, t.r, t.H * wvf, svc.liquid));
   } else {
     const { D, H } = cylinderFromVolume(V * 0.9, 1.5);          // heads hold the rest
     t = legVessel(b, { D, H, band: svc.band });
@@ -126,7 +128,7 @@ export function tank(b, d) {
     bottomOutlet(b, t, rn);
     if (t.yEave > 3.5) F.ladder(b, 0, t.r, 0, t.yEave, 0);
     F.levelGauge(b, 0, 0, t.r, t.yT + H * 0.1, t.yT + H * 0.9, Math.PI * 0.8);
-    b.internals((c) => F.liquid(c, 0, t.yT, 0, t.r, H * 0.8, svc.liquid));
+    b.internals((c) => F.liquid(c, 0, t.yT, 0, t.r, H * wvf, svc.liquid));
   }
   const s = clamp(t.r * 0.5, 0.35, 1.2);
   if (agitated) {
@@ -180,7 +182,8 @@ function bullet(b, V, svc) {
  * H/D ~ 1.15, top-entering agitator; hot services are insulated.
  */
 export function mix_tank(b, d) {
-  const V = Math.max(d.num(['Total volume', 'Volume'], 'volume', 60), 1);
+  const V = b.fit(d.num(['Total volume', 'Volume'], 'volume', 60), 1, 1e6, 'This tank', fmtVolume);
+  const wvf = clamp(d.extraNum('working_volume_fraction', 0.8), 0.3, 0.92);
   const { D, H } = cylinderFromVolume(V, 1.15);
   const text = `${b.unit.cls ?? ''} ${b.unit.line ?? ''} ${b.unit.name ?? ''}`.toLowerCase();
   const hot = /liquef|cook|slurry|sacchar/.test(text);
@@ -196,9 +199,10 @@ export function mix_tank(b, d) {
   const s = clamp(D * 0.28, 0.7, 2.0);
   F.agitatorDrive(b, 0, t.yTop - 0.03, 0, s);
   vent(b, -t.r * 0.6, t.roofAt(t.r * 0.6), 0, 0.07);
-  b.info = { volume: V, diameter: D, height: H, agitated: true };
+  b.info = { volume: V, diameter: D, height: H, agitated: true, workingVolumeFraction: wvf };
+  b.note(`The tank holds the simulated volume and is shown ${Math.round(wvf * 100)} % full, its design working level. Its proportions, baffles and agitator are typical; the simulation gives only the volume and the stirring power.`);
   b.internals((c) => {
-    const fill = H * 0.8;
+    const fill = H * wvf;
     F.liquid(c, 0, t.y0 + 0.02, 0, t.r, fill, 'slurry');
     // four wall baffles, width D/12 (standard fully-baffled configuration)
     for (let i = 0; i < 4; i++) {
@@ -221,8 +225,11 @@ export function mix_tank(b, d) {
  * floating roof, visible in the cutaway.
  */
 export function storage_tank(b, d) {
-  const V = Math.max(d.num(['Total volume', 'Volume'], 'volume', 250), 8);
+  const V = b.fit(d.num(['Total volume', 'Volume'], 'volume', 250), 1, 1e6, 'This tank', fmtVolume);
   const svc = F.serviceOf(b.unit);
+  b.note('The liquid level in the cutaway is an example: the level in a storage tank rises and falls with deliveries.');
+  if (V < 40) return shopTank(b, V, svc);
+  b.note('The tank holds the simulated volume. Its squat shape, stairway and roof fittings are typical of field-built storage tanks.');
   // large tanks are squat (shell height limited by plate courses and soil load)
   const ratio = clamp(1.25 - 0.14 * Math.log10(V), 0.7, 1.15);
   const { D, H } = cylinderFromVolume(V, ratio);
@@ -267,6 +274,47 @@ export function storage_tank(b, d) {
   });
 }
 
+/**
+ * Small storage tank (below 40 m3): a shop-built horizontal tank on saddles
+ * (L/D = 3) standing in a kerbed spill containment, filled from the west and
+ * drawn off at the east end.
+ */
+function shopTank(b, V, svc) {
+  const D = Math.cbrt(V / (Math.PI * 0.833));      // V = pi/4 D^2 (3D) + two 2:1 heads
+  const r = D / 2, L = 3 * D;
+  const y0 = 0.2;
+  const yc = y0 + r + clamp(r * 0.6, 0.35, 0.8);
+  const x0 = -L / 2;
+  const W = L + D + 1.8, Dp = D + 2.0;
+  F.pad(b, W, Dp, y0);
+  for (const s of [-1, 1]) {                         // containment kerb
+    b.box(0, y0, s * (Dp / 2 - 0.06), W, 0.3, 0.12, 'concrete');
+    b.box(s * (W / 2 - 0.06), y0, 0, 0.12, 0.3, Dp - 0.24, 'concrete');
+  }
+  const v = b.vessel(x0, yc, 0, { axis: 'x', r, h: L, key: 'steel', gap: 2.2 });
+  if (svc.band) v.shell.lathe([[r + 0.012, L * 0.44], [r + 0.012, L * 0.56]], svc.band, { rim: false });
+  b.at({ y: y0 }, () => F.saddles(b, [x0 + L * 0.2, x0 + L * 0.8], yc - y0, 0, r));
+  const rn = clamp(0.03 + D * 0.03, 0.04, 0.1);
+  // fill line over the west head into the top, draw-off from the bottom at the east end
+  const xi = x0 + L * 0.14, xo = x0 + L * 0.9, xw = x0 - r * 0.5 - 0.55, xe = x0 + L + r * 0.5 + 0.55;
+  b.pipe([[xi, yc + r - 0.02, 0], [xi, yc + r + 0.3, 0], [xw, yc + r + 0.3, 0], [xw, y0 + 0.5, 0], [xw - 0.3, y0 + 0.5, 0]], rn, 'pipe', { bend: rn * 2.2 });
+  b.port('in', [xw - 0.3, y0 + 0.5, 0], [-1, 0, 0], { r: rn });
+  b.pipe([[xo, yc - r + 0.02, 0], [xo, y0 + 0.5, 0], [xe + 0.3, y0 + 0.5, 0]], rn, 'pipe', { bend: rn * 2.2 });
+  b.port('out', [xe + 0.3, y0 + 0.5, 0], [1, 0, 0], { r: rn });
+  b.restPorts('in', (k) => ({ pos: [-L * 0.1 + k * 0.4, yc + r, 0], dir: [0, 1, 0], r: rn * 0.8 }));
+  b.restPorts('out', (k) => ({ pos: [L * 0.15 + k * 0.4, yc + r, 0], dir: [0, 1, 0], r: rn * 0.8 }));
+  // top fittings: manway, vent with flame arrester, dip/gauge hatch
+  F.manway(b, [-L * 0.28, yc + r - 0.02, 0], [0, 1, 0], clamp(r * 0.45, 0.14, 0.28));
+  vent(b, L * 0.32, yc + r, 0, clamp(rn * 0.7, 0.03, 0.06));
+  b.cyl(L * 0.02, yc + r - 0.02, 0, clamp(r * 0.12, 0.04, 0.08), 0.18, 'galvanized', { seg: 8 });
+  b.info = { volume: V, diameter: D, length: L, orientation: 'horizontal', service: svc.name, floatingRoof: false };
+  b.note('Below 40 m³ a storage tank is drawn as a small horizontal shop-built tank in a spill kerb; the simulation gives only its volume.');
+  b.labelAnchor = G.V(0, yc + r + 1.2, 0);
+  b.internals((c) => {
+    c.add(G.segmentSlab(r * 0.97, -r * 0.97, r * 0.3, L * 0.99).translate(0, yc, 0), svc.liquid, { layer: 'glass', alpha: 0.55 });
+  });
+}
+
 // ------------------------------------------------------------------- hopper
 /**
  * Solids bin with a conical discharge hopper on a steel support frame, bin
@@ -274,7 +322,8 @@ export function storage_tank(b, d) {
  * (cls *WeighTank*) hangs on load cells.
  */
 export function hopper(b, d) {
-  const V = Math.max(d.num(['Total volume', 'Volume'], 'volume', 30), 1.2);
+  const V = b.fit(d.num(['Total volume', 'Volume'], 'volume', 30), 1.2, 1e6, 'This hopper', fmtVolume);
+  b.note('The hopper holds the simulated volume. Its cone, support frame, vent filter and feeder are typical; the simulation gives only the volume.');
   // straight side 1.2 D plus a cone 0.8 D tall (about 32 deg half angle: mass flow for meal)
   const D = Math.cbrt(V / 1.152);
   const r = D / 2, Hs = 1.2 * D, Hc = 0.8 * D;
@@ -310,10 +359,10 @@ export function hopper(b, d) {
   b.along([0, yo - 0.25 - ro * 1.3, ro * 1.6], [0, 0, 1], () => F.motor(b, ro * 0.8, ro * 2.6, { feet: false }));
   const yout = Math.max(0.3, yo - 0.25 - ro * 2.6);
   b.pipe([[0, yo - 0.25 - ro * 2.4, 0], [0, yout, 0], [r * 0.9, yout, 0]], ro * 0.9, 'pipe');
-  b.port('out', [r * 0.9, yout, 0], [1, 0, 0], { r: ro * 0.9 });
+  b.port('out', [r * 0.9, yout, 0], [1, 0, 0], { r: ro * 0.9, medium: 'solids' });
   // roof: fill spout (inlet), bin vent filter, access
   const yTop = yc + Hs + r * 0.25;
-  b.port('in', [-r * 0.45, yc + Hs + r * 0.14, 0], [0, 1, 0], { r: clamp(r * 0.12, 0.1, 0.25), len: 0.5 });
+  b.port('in', [-r * 0.45, yc + Hs + r * 0.14, 0], [0, 1, 0], { r: clamp(r * 0.12, 0.1, 0.25), len: 0.5, medium: 'solids' });
   b.box(r * 0.5, yc + Hs + r * 0.1, 0, r * 0.45, clamp(r * 0.6, 0.5, 1.4), r * 0.45, 'galvanized');           // bin vent filter
   b.cyl(r * 0.5, yc + Hs + r * 0.1 + clamp(r * 0.6, 0.5, 1.4), 0, r * 0.1, 0.25, 'dark', { seg: 8 });
   if (yc + Hs > 3) F.ladder(b, 0, r, yc - 0.1, yc + Hs, 0, { cage: Hs > 4 });
@@ -334,8 +383,9 @@ export function hopper(b, d) {
  * tunnel at the base. One bin holds at most ~5500 m3.
  */
 export function silo(b, d) {
-  const V = Math.max(d.num(['Total volume', 'Volume'], 'volume', 5000), 50);
-  const n = clamp(Math.ceil(V / 5500), 1, 4);
+  const V = b.fit(d.num(['Total volume', 'Volume'], 'volume', 5000), 50, 1e7, 'The grain storage', fmtVolume);
+  const nNeed = Math.ceil(V / 5500);
+  const n = clamp(nNeed, 1, 16);
   const each = V / n;
   // eave height ~ 1.1 D; the 28 deg roof cone adds ~10 % of volume
   const D = Math.cbrt((4 * each) / (Math.PI * 1.2));
@@ -391,14 +441,16 @@ export function silo(b, d) {
       b.rod([xa + 0.4, y, -0.5], [xa + 0.4, y + 6 > yc - 0.2 ? yc - 0.2 : y + 6, 1.0], 0.05, 'steelDark', { seg: 4 });
     }
   }
-  b.port('in', [xa, yc + 0.35, -0.15], [-1, 0, 0], { r: 0.3, len: 0.4 });
+  b.port('in', [xa, yc + 0.35, -0.15], [-1, 0, 0], { r: 0.3, len: 0.4, medium: 'solids' });
   // reclaim conveyor tunnel at grade
   const xe = x0 + (n - 1) * pitch + r + 2.0;
   b.box((x0 - r * 0.2 + xe) / 2, 0, -r - 0.9, xe - (x0 - r * 0.2), 0.9, 1.0, 'galvanized', { shade: 0.85 });
   for (let i = 0; i < n; i++) b.box(x0 + i * pitch, 0.1, -r - 0.2, 0.6, 0.6, 0.8, 'steelDark');
-  b.port('out', [xe, 0.5, -r - 0.9], [1, 0, 0], { r: 0.3, len: 0.4 });
+  b.port('out', [xe, 0.5, -r - 0.9], [1, 0, 0], { r: 0.3, len: 0.4, medium: 'solids' });
   b.info = { volume: V, bins: n, diameter: D, eaveHeight: H };
-  if (n > 1) b.notes.push(`Drawn as ${n} bins of ${Math.round(each)} m3 each (total volume from the design).`);
+  b.note(n < nNeed
+    ? `${n} of the ${nNeed} bins needed are drawn (${Math.round(each)} m³ each).`
+    : `The simulation gives one total volume (${Math.round(V)} m³). It is drawn as ${n === 1 ? 'one bin' : `${n} bins of ${Math.round(each)} m³ each`}, because a single steel grain bin holds about 5,500 m³ at most.`);
 }
 
 // ---------------------------------------------------------- fire_water_tank
@@ -424,7 +476,7 @@ export function fire_water_tank(b, d) {
   b.restPorts('in', (k) => shellSite(0, 0, t.r, t.y0 + 1.2 + k * 0.4, WEST + 0.4));
   b.restPorts('out', (k) => ({ pos: [hx + 2.1, 0.6 + k * 0.5, -1.5], dir: [1, 0, 0], r: 0.1 }));
   b.info = { volume: V, diameter: D, height: H };
-  b.notes.push('Volume scaled from the NREL fire-water basis; BioSTEAM reports only the flow rate.');
+  b.note(`The simulation gives only a water flow for this unit. The tank volume (${Math.round(V)} m³) is an estimate scaled from a published reference plant design.`);
   b.internals((c) => F.liquid(c, 0, t.y0 + 0.02, 0, t.r, H * 0.9, 'water'));
 }
 
@@ -462,7 +514,7 @@ export function process_water_center(b, d) {
   b.port('out', [hxp, hy, -1.9], [0, 0, -1], { r: 0.14 });
   b.restPorts('out', (k) => shellSite(t.x, 0, t.r, t.yEave - 0.4 - k * 0.4, EAST + 1.2));
   b.info = { volume: V, diameter: D, height: H };
-  b.notes.push('Tank volume scaled from the NREL process-water basis; BioSTEAM reports only flow rates.');
+  b.note(`The simulation gives only water flows for this unit. The tank volume (${Math.round(V)} m³) is an estimate scaled from a published reference plant design.`);
   b.internals((c) => F.liquid(c, t.x, t.y0 + 0.02, 0, t.r, H * 0.75, 'water'));
 }
 
@@ -485,5 +537,6 @@ export function generic(b, d) {
   if (H > 4) F.ladder(b, r * Math.sin(2.4), r * Math.cos(2.4), 0.2, yT + H, 2.4);
   b.nozzle([0, v.yTop - 0.02, 0], [0, 1, 0], rn * 0.8, 0.25);
   b.info = { diameter: D, height: H };
+  b.note('There is no dedicated 3D model for this type of unit: a plain process vessel is drawn in its place.');
   b.internals((c) => F.liquid(c, 0, yT, 0, r, H * 0.5, 'water'));
 }

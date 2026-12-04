@@ -9,13 +9,15 @@
 // operating cost, revenue, utilities by area and the TEA sensitivity.
 import { h, icon, nextId } from './dom.js';
 import { section, pill, deltaEl } from './widgets.js';
-import { num, pct, delta, conv, DASH } from './format.js';
+import { num, pct, delta, conv, DASH, cleanZero } from './format.js';
 import { barChart, lineChart } from './charts.js';
-import { plantMetrics } from './metrics.js';
+import { plantMetrics, areaCosts, areaUtilities, priceBasis } from './metrics.js';
 
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
 const M = (x) => (isNum(x) ? x / 1e6 : null);
 /** M$ values for bars: 2 decimals from 1, 2 significant figures below, "< 0.001" for crumbs. */
+/** Net electricity without float noise (consumed and produced cancel). */
+const netKW = (e) => cleanZero(e.net, Math.max(Math.abs(e.consumed ?? 0), Math.abs(e.produced ?? 0)));
 const fmtM = (v) => (!isNum(v) ? '—' : Math.abs(v) < 5e-7 ? '0' : Math.abs(v) < 1e-3 ? '< 0.001' : num(v, Math.abs(v) >= 1 ? '2f' : 'sig2'));
 
 /** Indicator definitions: value getter returns the displayed number. */
@@ -110,7 +112,7 @@ export function mountEconomics(el, ctx, ui) {
     const coproducts = sales.filter((s) => !productIds.has(s.stream));
     const coRevenue = coproducts.reduce((a, c) => a + c.cost_per_year, 0);
     const kgAlcohol = m.alcohol * hours;
-    const biggestArea = [...(t.by_area ?? [])].sort((a, b) => b.installed_cost - a.installed_cost)[0];
+    const biggestArea = [...areaCosts(data.raw, sc.id).areas].map((r) => ({ area: r.area, installed_cost: r.installed })).sort((a, b) => b.installed_cost - a.installed_cost)[0];
     const areaName = biggestArea ? data.area(biggestArea.area)?.name ?? biggestArea.area : null;
     const capitalPerYear = (t.annual_depreciation ?? 0);
     const items = [];
@@ -136,20 +138,29 @@ export function mountEconomics(el, ctx, ui) {
   // ------------------------------------------------------ capital by area
   function capitalByArea(sc) {
     const t = sc.tea;
-    const rows = (t.by_area ?? []).map((r) => ({ id: r.area, label: data.area(r.area)?.name ?? r.area, code: data.area(r.area)?.code, value: r.installed_cost / 1e6 }));
-    for (const g of t.other_groups ?? []) if (g.installed_cost > 0) rows.push({ id: `group:${g.group}`, label: `${g.group[0].toUpperCase()}${g.group.slice(1)} (no area)`, value: g.installed_cost / 1e6, group: true });
-    rows.sort((a, b) => b.value - a.value);
+    const ac = areaCosts(data.raw, sc.id);
+    const areaRows = ac.areas.filter((r) => r.installed > 0).sort((a, b) => b.installed - a.installed);
+    const rows = [];
+    for (const r of areaRows) {
+      rows.push({ id: r.area, label: data.area(r.area)?.name ?? r.area, code: data.area(r.area)?.code, value: r.installed / 1e6 });
+      // "of which": a unit-less cost group the area carries (the turbogenerator in 800)
+      for (const g of r.groups) rows.push({ id: `group:${g.group}`, area: r.area, label: `of which ${g.group}`, value: g.installed / 1e6, sub: true,
+        title: `BioSTEAM books this share of the area's equipment in a separate "${g.group}" cost group; it is counted in the area total above.` });
+    }
+    for (const g of ac.unassigned) rows.push({ id: `group:${g.group}`, label: `${g.group[0].toUpperCase()}${g.group.slice(1)} (no area)`, value: g.installed_cost / 1e6, group: true });
     const host = h('div');
     const sel = state.selection?.type === 'area' ? state.selection.id : null;
     capChart = barChart(host, {
-      bars: rows.map((r) => ({ id: r.id, label: r.label, note: r.code ? ` ${r.code}` : '', value: r.value, title: r.group ? 'A cost group without units of its own' : `Highlight and inspect ${r.label}` })),
+      bars: rows.map((r) => ({ id: r.id, label: r.label, note: r.code ? ` ${r.code}` : '', value: r.value, sub: !!r.sub, area: r.area,
+        title: r.title ?? (r.group ? 'A cost group without units of its own' : `Highlight and inspect ${r.label}`) })),
       units: 'M$', format: (v) => num(v, v >= 10 ? '1f' : '2f'), selected: sel,
       onClick: (b) => {
-        if (b.id.startsWith('group:')) { ui.toast('This cost group has no units of its own to show.', 'info'); return; }
-        const area = data.area(b.id);
-        ui.select({ type: 'area', id: b.id });
+        const areaId = b.area ?? (b.id.startsWith('group:') ? null : b.id);
+        if (!areaId) { ui.toast('This cost group has no units of its own to show.', 'info'); return; }
+        const area = data.area(areaId);
+        ui.select({ type: 'area', id: areaId });
         bus.emit('scene:highlight', { units: area.units, streams: [] });
-        highlighted = b.id;
+        highlighted = areaId;
       },
       ariaLabel: `Installed cost by area in M$: ${rows.map((r) => `${r.label} ${num(r.value, '1f')}`).join(', ')}.`,
     });
@@ -191,16 +202,21 @@ export function mountEconomics(el, ctx, ui) {
     const host = h('div');
     barChart(host, {
       bars: sales.map((c) => ({ id: c.stream ?? c.item, label: c.item, value: c.cost_per_year / 1e6, color: 'good', stream: c.stream,
-        note: c.stream && t.prices?.[c.stream] ? ` ${num(t.prices[c.stream], '0.3f')} $/kg` : '' })),
+        // the stream's own price, so flow x price = revenue; the market basis in the tooltip when it differs
+        note: c.stream && priceBasis(data.raw, sc.id, c.stream) ? ` ${num(priceBasis(data.raw, sc.id, c.stream).stream, '0.3f')} $/kg` : '',
+        title: c.stream && priceBasis(data.raw, sc.id, c.stream) ? `${c.item}: ${priceBasis(data.raw, sc.id, c.stream).text}. Inspect the stream.` : undefined })),
       units: 'M$/y', format: (v) => num(v, '1f'),
       onClick: (b) => b.stream && ui.select({ type: 'stream', id: b.stream }),
     });
-    return h('div', {}, host, h('p', { class: 'tw-note', text: `Total sales ${num(M(t.sales), '1f')} M$/y at market prices.` }));
+    const basisNotes = sales.map((c) => (c.stream ? priceBasis(data.raw, sc.id, c.stream) : null)).map((b, i) => (b && !b.sameBasis ? `${sales[i].item}: ${b.text}.` : null)).filter(Boolean);
+    return h('div', {}, host, h('p', { class: 'tw-note', text: `Total sales ${num(M(t.sales), '1f')} M$/y at market prices. Prices are per kg of the product stream, so flow × price = revenue.${basisNotes.length ? ` ${basisNotes.join(' ')}` : ''}` }));
   }
 
   function utilities(sc) {
     const t = sc.tea;
-    const rows = (t.by_area ?? []).map((r) => ({ ...r, name: data.area(r.area)?.name ?? r.area }));
+    // counted once: units BioSTEAM double-books (fermentors, air compressor) are halved
+    const rows = areaUtilities(data.raw, sc.id).map((r) => ({ ...r, heating_duty: r.heating, cooling_duty: r.cooling, name: data.area(r.area)?.name ?? r.area }));
+    const corrected = [...new Set(rows.flatMap((r) => r.corrected))];
     const maxH = Math.max(1, ...rows.map((r) => Math.abs(r.heating_duty)), ...rows.map((r) => Math.abs(r.cooling_duty)));
     const maxP = Math.max(1, ...rows.map((r) => Math.abs(r.power)));
     const bar = (v, max, cls) => h('span', { class: 'tw-inlinebar' }, h('span', { class: `tw-inlinebar__fill ${cls}`, style: { width: `${(Math.abs(v) / max) * 100}%` } }));
@@ -217,7 +233,7 @@ export function mountEconomics(el, ctx, ui) {
         h('td', { class: 'is-num' }, bar(r.power, maxP, r.power < 0 ? 'is-good' : 'is-power'), num(r.power, 'sig3'))))));
     const e = t.electricity ?? {};
     return h('div', {}, h('div', { class: 'tw-tablewrap' }, table),
-      h('p', { class: 'tw-note', text: `Duties as booked by BioSTEAM (kJ/h shown in MW; positive heating, cooling as reported). Electricity: ${num(e.consumed)} kW consumed, ${num(e.produced)} kW produced on site, net ${num(e.net)} kW.` }));
+      h('p', { class: 'tw-note', text: `Heating and cooling utilities the process units use, from BioSTEAM's area totals, with ${corrected.length ? `the duties BioSTEAM books twice (${corrected.join(', ')}) counted once` : 'no double-booked duty to correct'}. The heat exchanger network row is negative: utility saved by heat integration. The boiler, cooling tower and chiller supply these utilities and show none here. Electricity: ${num(e.consumed)} kW consumed, ${num(e.produced)} kW produced on site, net ${num(netKW(e))} kW.` }));
   }
 
   // --------------------------------------------------------- sensitivity

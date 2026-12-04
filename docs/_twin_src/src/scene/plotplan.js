@@ -19,11 +19,22 @@
 //   north of the rack, the process train in order: grain receiving and
 //     silos, milling and cook/liquefaction/saccharification, the sugar
 //     evaporators, the fermentor battery, then distillation and dehydration;
-//   south of the rack, what serves or follows it: utilities next to the
-//     front end (the boiler burns the cleaning rejects and the biogas),
-//     wastewater treatment, stillage processing and the DDGS dryer below the
-//     beer column whose bottoms it takes, and the product tank farm with the
-//     loadout at the east gate.
+//   south of the rack, what serves or follows it: wastewater treatment at
+//     the west end, the utilities next to it (the boiler burns the biogas),
+//     stillage processing with the DDGS dryer and its store below the beer
+//     column whose bottoms it takes, the control room, and at the east gate
+//     the product tank farm and the truck loading rack.
+//
+// Separation rules behind the order (checked by `siteIssues` in layout.js):
+//   * fired equipment (boiler, dryer burners, thermal oxidizer) stands at
+//     least 60 m from the flammable product tanks: the control room block
+//     lies between the dryer and the tank farm;
+//   * the boiler is not next to the grain silos and elevator (dust);
+//   * the cooling tower stands at the outer edge, away from the boiler, so
+//     its plume does not drift into the boiler air intake;
+//   * product tanks share one bund and stand half a diameter apart (in the
+//     spirit of NFPA 30); their pumps and the loading rack are outside it;
+//   * road tankers load at a rack on the perimeter road, not at the tank.
 // Rows are listed from the rack outwards. The default view looks north from
 // the south-west, so north of the rack the tall equipment stands in the back
 // rows where it hides nothing.
@@ -31,7 +42,7 @@
 export const PLOT_PLAN = {
   sides: {
     north: ['receiving', 'cook', 'sugar', 'fermentation', 'distillation'],
-    south: ['utilities', 'wastewater', 'stillage', 'tankfarm'],
+    south: ['wastewater', 'utilities', 'stillage', 'control', 'tankfarm', 'loading'],
   },
   blocks: {
     receiving: {
@@ -67,7 +78,9 @@ export const PLOT_PLAN = {
     utilities: {
       areas: ['boiler', 'cooling_utility_facilities', 'other_facilities', 'heat_exchanger_network'],
       title: 'Utilities',
-      rows: [['BT801', 'CWP901'], ['CT901'], ['PWC901', 'HXN1001', 'CIP901', 'ADP901', 'FWT901']],
+      // boiler at the west end of the first row, cooling tower at the east end of the last
+      rows: [['BT801', 'CWP901'], ['PWC901', 'HXN1001', 'CIP901', 'ADP901', 'FWT901'], ['CT901']],
+      align: ['start', 'center', 'end'],
     },
     wastewater: {
       areas: ['wastewater_treatment'],
@@ -75,12 +88,20 @@ export const PLOT_PLAN = {
     },
     stillage: {
       areas: ['DDGS_recovery'],
-      rows: [['V601', 'C603', 'MH604', 'V605', 'C603_2'], ['Ev607'], ['D610', 'X611']],
+      // the DDGS store next to the dryer that fills it; its load-out is on the road behind
+      rows: [['V601', 'C603', 'MH604', 'V605', 'C603_2'], ['Ev607'], ['MH612', 'D610', 'X611']],
+      align: ['center', 'center', 'start'],
+    },
+    control: {
+      fixed: { w: 44, d: 26 }, kind: 'control', title: 'Control room and MCC',
     },
     tankfarm: {
       areas: ['storage_and_handling'],
-      // product tanks at the east end of their rows: trucks load in the east aisle
-      rows: [['V509', 'V511', 'V514'], ['V513'], ['MH612']],
+      // one row inside one bund: no pipe way between the tanks
+      rows: [['V509', 'V511', 'V513', 'V514']],
+    },
+    loading: {
+      fixed: { w: 30, d: 26 }, kind: 'loading', title: 'Truck loading',
     },
   },
   // Quarter turns about +Y (counter-clockwise seen from above). The library
@@ -94,6 +115,16 @@ export const PLOT_PLAN = {
   aux: ['HX101', 'E402', 'H301', 'H302', 'H601', 'H201', 'H202', 'H203', 'H204', 'H205', 'H206'],
   // Anchor of a pump-strip item when the stream graph alone would pick badly.
   anchor: {},
+  // Flammable product tanks that share a bund (dike) wall.
+  bund: ['V509', 'V511', 'V513', 'V514'],
+  // Separation rules: [kinds or ids of group A, of group B, least distance in m, what it is about].
+  // A name matches a unit id, or a part of the unit's kind.
+  separation: [
+    [['BT801', 'D610', 'X611'], ['V509', 'V511', 'V513', 'V514'], 60, 'fired equipment to flammable product storage'],
+    [['BT801', 'D610', 'X611'], ['V102', 'MH101', 'MH103'], 30, 'fired equipment to grain handling (dust)'],
+    [['BT801'], ['CT901'], 15, 'boiler to cooling tower'],
+  ],
   // Boundary streams shown at grade with a truck instead of a rack tie-in.
+  // Liquid products load at the truck loading rack; solids at their unit.
   trucks: ['corn', 'ethanol', 'isobutanol', 'DDGS', 'crude_oil'],
 };

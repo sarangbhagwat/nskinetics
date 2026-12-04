@@ -370,3 +370,50 @@ test('binodal: the two exported LLE outliers (57.5 and 85.0 \u00b0C) are dropped
     }
   }
 });
+
+// Live BioSTEAM at changed reflux (simulation-fidelity review, round 1): the flowsheet's own
+// BinaryDistillation re-simulated with k = R/Rmin changed, numbers copied here.
+// [scenario, column, k, Rmin, R, N theoretical, feed stage, actual trays, height (ft), diameter (ft), condenser duty (kJ/h), reboiler duty (kJ/h)]
+const BIOSTEAM_CHANGED_REFLUX = [
+  ["A", "D202", 1.05, 1.2, 1.26, 27, 19, 45, 77.4644, 9.4739, -28416232, 46214862],
+  ["A", "D202", 1.5, 1.2, 1.7999999999999998, 17, 10, 29, 53.8484, 10.5792, -40594706, 59034309],
+  ["A", "D202", 2.0, 1.2, 2.4, 15, 8, 25, 47.9444, 11.6848, -54126363, 73278158],
+  ["A", "D202", 3.0, 1.2, 3.5999999999999996, 13, 7, 21, 42.0404, 13.6291, -81189707, 101765888],
+  ["A", "D201", 1.05, 0.43797270859281645, 0.4598713440224573, 16, 5, 29, 53.8484, 7.6683, -41213070, 98853425],
+  ["A", "D201", 1.5, 0.43797270859281645, 0.6569590628892247, 12, 3, 21, 42.0404, 8.1972, -46776978, 104710170],
+  ["A", "D201", 2.5, 0.43797270859281645, 1.0949317714820412, 10, 3, 18, 37.6124, 9.2634, -59141218, 117725160],
+  ["A", "D201", 4.0, 0.43797270859281645, 1.7518908343712658, 9, 3, 16, 34.6604, 10.6634, -77687578, 137247644],
+  ["opt_PI_TRY_informed", "D202", 1.05, 1.2, 1.26, 30, 22, 51, 86.3204, 6.3162, -12630581, 21858425],
+  ["opt_PI_TRY_informed", "D202", 1.5, 1.2, 1.7999999999999998, 19, 12, 33, 59.7524, 7.0531, -18043727, 27556473],
+  ["opt_PI_TRY_informed", "D202", 2.0, 1.2, 2.4, 16, 9, 28, 52.3724, 7.7902, -24058341, 33887647],
+  ["opt_PI_TRY_informed", "D202", 3.0, 1.2, 3.5999999999999996, 14, 8, 24, 46.4684, 9.0864, -36087584, 46550007],
+  ["opt_PI_TRY_informed", "D201", 1.05, 0.3, 0.315, 6, 1, 11, 27.2804, 7.2074, -31557229, 100464333],
+  ["opt_PI_TRY_informed", "D201", 1.5, 0.3, 0.44999999999999996, 6, 2, 11, 27.2804, 7.392, -34796945, 103874560],
+  ["opt_PI_TRY_informed", "D201", 2.5, 0.3, 0.75, 6, 2, 11, 27.2804, 7.7972, -41996313, 111452842],
+  ["opt_PI_TRY_informed", "D201", 4.0, 0.3, 1.2, 6, 2, 11, 27.2804, 8.7664, -52795365, 122820265]
+
+];
+
+test('changed reflux against live BioSTEAM: exact stage design, labelled estimates within their stated bounds', () => {
+  let trayMiss = 0;
+  for (const [sid, id, k, Rmin, R, N, feed, actual, Hft, Dft, Qc, Qr] of BIOSTEAM_CHANGED_REFLUX) {
+    const pc = plantColumn(raw, sid, id);
+    const d = designColumn(pc.eq, { ...pc.spec, R: undefined, k, RminFloor: pc.RminFloor });
+    const tag = `${sid} ${id} k=${k}`;
+    // re-solved exactly as BioSTEAM does
+    assert.ok(Math.abs(d.Rmin - Rmin) <= 1e-3 * Rmin, `${tag} Rmin ${d.Rmin} vs ${Rmin}`);
+    assert.ok(Math.abs(d.R - R) <= 1e-3 * R, `${tag} R`);
+    assert.equal(d.N, N, `${tag} N`);
+    assert.equal(d.feed.fromTop, feed, `${tag} feed stage`);
+    const e = estimatePerformance(pc, d);
+    assert.ok(Math.abs(e.Qc - Qc) / Math.abs(Qc) < 1e-3, `${tag} condenser ${e.Qc} vs ${Qc}`);
+    // estimates, tagged as such in the lab: trays and height +-1 tray, reboiler within 3 %, diameter within 6 %
+    assert.ok(Math.abs(e.Nactual - actual) <= 1, `${tag} actual trays ${e.Nactual} vs ${actual}`);
+    if (e.Nactual !== actual) trayMiss++;
+    assert.ok(Math.abs(e.height - Hft * 0.3048) <= 0.46, `${tag} height ${e.height} vs ${Hft * 0.3048}`);
+    assert.ok(Math.abs(e.Qr - Qr) / Qr < 0.03, `${tag} reboiler ${e.Qr} vs ${Qr}`);
+    assert.ok(Math.abs(e.diameter - Dft * 0.3048) / (Dft * 0.3048) < 0.06, `${tag} diameter ${e.diameter} vs ${Dft * 0.3048}`);
+  }
+  // the tray count is an estimate (BioSTEAM's O'Connell efficiency needs liquid viscosities the export does not carry)
+  assert.ok(trayMiss <= 6, `${trayMiss} of 16 tray counts off by one`);
+});

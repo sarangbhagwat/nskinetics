@@ -24,7 +24,7 @@
 import * as THREE from 'three';
 import * as G from './primitives.js';
 import { colorOf, surfaceOf, createMaterial, tintEquipment } from './materials.js';
-import { Design } from './design.js';
+import { Design, clamp, fmtLength } from './design.js';
 
 const IDENTITY = new THREE.Matrix4();
 const AXIS_ROT = {
@@ -154,7 +154,29 @@ export class Builder {
     this.api = {};
     this.labelAnchor = null;
     this.anchors = {};             // named points (unit coordinates) published as userData.anchors
-    this.portMeta = { ins: [], outs: [] };
+  }
+
+  // ------------------------------------------------------------ honesty
+  /** Add a drawing note for students (once). */
+  note(text) {
+    if (!this.notes.includes(text)) this.notes.push(text);
+    return this;
+  }
+
+  /**
+   * Clamp a size that comes from the simulation to what can be drawn. When
+   * the clamp changes the value, a plain-language note says so: the twin
+   * never resizes simulated equipment silently.
+   * `what` is the subject of the note ("This tank", "The shell diameter").
+   */
+  fit(value, lo, hi, what, fmt = fmtLength) {
+    const v = clamp(value, lo, hi);
+    if (Math.abs(v - value) > 1e-9 * Math.max(1, Math.abs(value))) {
+      this.note(v > value
+        ? `${what} is drawn at ${fmt(v)} so that it can be seen. The simulation says ${fmt(value)}.`
+        : `${what} is drawn at ${fmt(v)}. The simulation says ${fmt(value)}, which is beyond what this model can show.`);
+    }
+    return v;
   }
 
   // ------------------------------------------------------------ transforms
@@ -277,10 +299,27 @@ export class Builder {
   }
 
   /**
+   * Chute / conveyor connection for bulk solids: a short square spout from
+   * `pos` along `dir` with a bolting frame; returns its open end.
+   */
+  chute(pos, dir, r = 0.25, len = 0.4, key = 'galvanized') {
+    const p = G.vec(pos), d = G.vec(dir).clone().normalize();
+    this.along(p, d, () => {
+      this.box(len / 2 - 0.05, -r, 0, len + 0.1, 2 * r, 2 * r, key);
+      this.box(len - 0.05, -r * 1.22, 0, 0.05, 2.44 * r, 2.44 * r, 'flange');
+    });
+    return p.clone().addScaledVector(d, len);
+  }
+
+  /**
    * Declare the next inlet ('in') or outlet ('out') port: draws a flanged
    * nozzle from `pos` along `dir` and registers the flange face. Returns
    * false (and draws nothing) when the unit has no stream left for it.
-   * opts: {r, len, index, stub: false to register a bare point}
+   * opts: {r, len, index, stub: false to register a bare point,
+   *        medium: 'solids' | 'gas' (default: a pipe connection),
+   *        chute: true to draw a square solids spout instead of a round nozzle}
+   * A port of bulk solids is published with `medium: 'solids'` and
+   * `shape: 'chute'`, so the scene can attach a conveyor instead of a pipe.
    */
   port(type, pos, dir, opts = {}) {
     const list = type === 'in' ? this.ports.ins : this.ports.outs;
@@ -290,8 +329,11 @@ export class Builder {
     if (index >= max || list[index]) return false;
     const d = G.vec(dir).clone().normalize();
     const r = opts.r ?? 0.12;
-    const end = opts.stub === false ? G.vec(pos).clone() : this.nozzle(pos, d, r, opts.len ?? Math.max(0.25, r * 2), opts.key);
-    list[index] = { position: this.world(end), direction: this.worldDir(d), radius: r };
+    const medium = opts.medium ?? (opts.chute ? 'solids' : 'fluid');
+    const chute = opts.chute ?? (medium === 'solids' && opts.stub !== false);
+    const len = opts.len ?? Math.max(0.25, r * 2);
+    const end = opts.stub === false ? G.vec(pos).clone() : (chute ? this.chute(pos, d, r, len, opts.key) : this.nozzle(pos, d, r, len, opts.key));
+    list[index] = { position: this.world(end), direction: this.worldDir(d), radius: r, medium, shape: opts.shape ?? (medium === 'solids' ? 'chute' : (opts.stub === false ? 'opening' : 'nozzle')) };
     return true;
   }
 
@@ -515,12 +557,12 @@ export function assemble(b, kind) {
     for (let i = 0; i < n; i++) {
       const p = list[i];
       if (p) {
-        ports[type].push({ position: p.position.clone().add(offset), direction: p.direction.clone(), radius: p.radius });
+        ports[type].push({ position: p.position.clone().add(offset), direction: p.direction.clone(), radius: p.radius, medium: p.medium, shape: p.shape });
       } else {
         const sign = type === 'ins' ? -1 : 1;
         const y = Math.min(height * 0.8, 0.8 + 0.5 * i);
         const z = ((i % 3) - 1) * Math.min(d * 0.25, 0.6);
-        ports[type].push({ position: new THREE.Vector3(sign * w / 2, y, z), direction: new THREE.Vector3(sign, 0, 0), radius: 0.1, fallback: true });
+        ports[type].push({ position: new THREE.Vector3(sign * w / 2, y, z), direction: new THREE.Vector3(sign, 0, 0), radius: 0.1, medium: 'fluid', shape: 'nozzle', fallback: true });
       }
     }
   }
@@ -583,6 +625,7 @@ export function assemble(b, kind) {
   let time = 0;
   function update(dt, t, flowing = true) {
     time = t ?? time + dt;
+    if (eq.ghost) return;                 // a ghosted (idle, bypassed or veiled) unit shows no motion
     for (const s of spinning) {
       if (!(flowing || s.rotor.always)) continue;
       if (s.rotor.inner && !cutOn) continue;
@@ -618,6 +661,8 @@ export function assemble(b, kind) {
     setCutaway,
     info: b.info,
     notes: b.notes,
+    designActive: env.design.active,       // false: built without usable design results (idle or bypassed unit)
+    hasDesign: env.design.hasDesign,
     onGhost: (on) => {
       setCutaway(cutOn);
       // animated extras (level gauges, beacons) have their own materials: hide them on a ghost

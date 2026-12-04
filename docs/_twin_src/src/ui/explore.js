@@ -11,6 +11,7 @@ import { h, icon, store, nextId } from './dom.js';
 import { pill } from './widgets.js';
 import { num, streamName, ROLE_LABEL } from './format.js';
 import { KIND_INFO } from '../content/units.js';
+import { areaCosts } from './metrics.js';
 
 const norm = (s) => String(s ?? '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '');
 
@@ -79,6 +80,7 @@ export function mountExplore(el, ctx, ui) {
   function render() {
     const q = norm(search.value.trim());
     const sc = data.scenario();
+    const costs = areaCosts(data.raw, state.scenario);
     const sel = state.selection;
     list.replaceChildren();
     let nUnits = 0; let nStreams = 0;
@@ -92,7 +94,7 @@ export function mountExplore(el, ctx, ui) {
       if (!units.length && !(areaHit && !kindSel.value)) continue;
       nUnits += units.length;
       const expanded = !!q || !!kindSel.value || open.has(a.id);
-      const cost = (sc.tea?.by_area ?? []).find((r) => r.area === a.id)?.installed_cost;
+      const cost = costs.areas.find((r) => r.area === a.id)?.installed;
       const listId = nextId('tw-ar');
       const toggle = h('button', { type: 'button', class: 'tw-index__toggle', 'aria-expanded': String(expanded), 'aria-controls': listId,
         'aria-label': `${expanded ? 'Collapse' : 'Expand'} ${a.name}` }, icon(expanded ? 'chevronDown' : 'chevronRight'));

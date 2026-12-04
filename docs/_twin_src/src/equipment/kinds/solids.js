@@ -13,7 +13,7 @@
 // typical dry-grind plant equipment at the corn model's base flows.
 import * as F from '../fittings.js';
 import * as G from '../primitives.js';
-import { clamp, scaled } from '../design.js';
+import { clamp, scaled, fmtVolume } from '../design.js';
 
 const TAU = Math.PI * 2;
 
@@ -46,7 +46,7 @@ function receiving(b, d) {
   // dump pit grating and truck lane kerbs
   b.box(-1, 0.15, 0, 3.2, 0.06, 5, 'dark');
   for (let k = -4; k <= 4; k++) b.box(-1, 0.2, k * 0.55, 3.2, 0.03, 0.08, 'galvanized');
-  b.port('in', [-1 - sw / 2 - 0.5, 1.2, 0], [-1, 0, 0], { stub: false, r: 0.4 });
+  b.port('in', [-1 - sw / 2 - 0.5, 1.2, 0], [-1, 0, 0], { stub: false, r: 0.4, medium: 'solids' });   // corn arrives by truck
   // bucket elevator: boot at the pit, twin-leg casing, head with drive and discharge spout
   const xe = -1 + sw / 2 + 1.6;
   b.box(xe, 0, 0, 1.6, 1.6, 1.3, 'galvanized', { shade: 0.9 });                         // boot
@@ -70,10 +70,11 @@ function receiving(b, d) {
   // discharge spout towards the bins
   const xs = xe + 4.5, ys = hE - 2.2;
   b.rod([xe + 0.9, hE + 0.3, 0], [xs, ys, 0], 0.32, 'galvanized');
-  b.port('out', [xs, ys, 0], [0.87, -0.5, 0], { r: 0.32, len: 0.3 });
+  b.port('out', [xs, ys, 0], [0.87, -0.5, 0], { r: 0.32, len: 0.3, medium: 'solids' });
   b.restPorts('in', (k) => ({ pos: [-1, 1.0, -sd / 2 - 0.2 - k], dir: [0, 0, -1], r: 0.2, stub: false }));
   b.restPorts('out', (k) => ({ pos: [xe + 0.8, 0.8 + k * 0.5, 0], dir: [1, 0, 0], r: 0.2 }));
   b.info = { flow, elevatorHeight: hE, role: 'receiving and elevator' };
+  b.note('The simulation gives only the grain flow. A typical truck-receiving pit with a bucket elevator is drawn at a fixed size.');
   b.labelAnchor = G.V(0, hE + 3, 0);
   b.internals((c) => {
     // belt and buckets inside the leg, grain in the pit hopper
@@ -119,12 +120,12 @@ function cleaner(b, d) {
   });
   for (const x of [-L * 0.38, L * 0.38]) for (const z of [-r, r]) b.cyl(x, yd + 0.06, z, 0.1, 0.5, 'yellow', { seg: 8 });
   // inlet spout on top (upstream end), clean-grain hopper below the deck, trash chute at the far end
-  b.port('in', [-L * 0.36, yd + 0.06 + 2 * r + 0.95, 0], [0, 1, 0], { r: 0.28, len: 0.5, index: 0 });
+  b.port('in', [-L * 0.36, yd + 0.06 + 2 * r + 0.95, 0], [0, 1, 0], { r: 0.28, len: 0.5, index: 0, medium: 'solids' });
   b.add(G.frustum(L * 0.7, 2 * r, 0.6, 0.6, 1.6).rotateX(Math.PI).translate(-L * 0.05, yd - 0.02, 0), 'steel');
   b.pipe([[-L * 0.05, yd - 1.6, 0], [-L * 0.05, 0.9, 0], [w / 2 + 0.8, 0.9, 0]], 0.25, 'galvanized', { bend: 0.5 });
-  b.port('out', [w / 2 + 0.8, 0.9, 0], [1, 0, 0], { r: 0.25, index: 0 });
+  b.port('out', [w / 2 + 0.8, 0.9, 0], [1, 0, 0], { r: 0.25, index: 0, medium: 'solids' });
   b.pipe([[L * 0.46, yd + 0.4, 0], [L * 0.46 + 0.5, yd + 0.2, 0], [L * 0.46 + 0.5, 1.6, dp / 2 + 0.6], [L * 0.46 + 0.5, 1.2, dp / 2 + 0.6]], 0.16, 'galvanized', { bend: 0.4 });
-  b.port('out', [L * 0.46 + 0.5, 1.2, dp / 2 + 0.6], [0, -1, 0], { r: 0.16, len: 0.25, index: 1 });
+  b.port('out', [L * 0.46 + 0.5, 1.2, dp / 2 + 0.6], [0, -1, 0], { r: 0.16, len: 0.25, index: 1, medium: 'solids' });
   // aspiration: cyclone and fan pulling dust off the screen
   const xc = -w / 2 + 0.9, zc = -dp / 2 - 0.0 + 0.8;
   b.lathe(xc, yd + 0.06, zc, [[0.1, 0.4], [0.45, 1.6], [0.45, 2.6], [0, 2.6]], 'galvanized');
@@ -132,6 +133,7 @@ function cleaner(b, d) {
   b.restPorts('in', (k) => ({ pos: [-w / 2, yd + 1 + k * 0.4, 0], dir: [-1, 0, 0], r: 0.15 }));
   b.restPorts('out', (k) => ({ pos: [w / 2, yd + 1 + k * 0.4, 0], dir: [1, 0, 0], r: 0.15 }));
   b.info = { flow, role: 'grain cleaner (scalper)' };
+  b.note('The simulation gives only the grain flow. A typical grain cleaner is drawn at a fixed size.');
 }
 
 function ddgsLoadout(b, d) {
@@ -148,14 +150,15 @@ function ddgsLoadout(b, d) {
     b.box(x, 0, 0.5, 0.14, y - 0.4, 0.14, 'steelDark'); b.box(x, 0, -0.5, 0.14, y - 0.4, 0.14, 'steelDark');
   }
   b.box(x0 - 0.3, 0, 0, 1.4, 1.3, 1.2, 'steel');
-  b.port('in', [x0 - 1.0, 0.8, 0], [-1, 0, 0], { r: 0.25, len: 0.3, index: 0 });
+  b.port('in', [x0 - 1.0, 0.8, 0], [-1, 0, 0], { r: 0.25, len: 0.3, index: 0, medium: 'solids' });
   // truck load-out spout
   b.pipe([[w / 2 - 1.5, h * 0.8, 0], [w / 2 + 2.2, h * 0.8, 0], [w / 2 + 2.2, 4.3, 0]], 0.3, 'galvanized', { bend: 0.6 });
-  b.port('out', [w / 2 + 2.2, 4.3, 0], [0, -1, 0], { r: 0.3, len: 0.3, index: 0 });
+  b.port('out', [w / 2 + 2.2, 4.3, 0], [0, -1, 0], { r: 0.3, len: 0.3, index: 0, medium: 'solids' });
   b.box(w / 2 + 2.2, 0, 0, 3.4, 0.12, 9, 'concrete');
   b.restPorts('in', (k) => ({ pos: [-w / 2, 1 + k * 0.5, dp * 0.3], dir: [-1, 0, 0], r: 0.15 }));
   b.restPorts('out', (k) => ({ pos: [w / 2, 1 + k * 0.5, dp * 0.4], dir: [1, 0, 0], r: 0.15 }));
   b.info = { flow, role: 'DDGS storage and load-out' };
+  b.note('The simulation gives only the product flow. A typical storage and truck load-out building is drawn at a fixed size.');
   b.labelAnchor = G.V(0, top + 1.5, 0);
   b.internals((c) => {
     // DDGS piles on the floor under the tripper conveyor
@@ -213,14 +216,15 @@ export function conveyor(b, d) {
     b.box(x, 0.12, r * 0.9, 0.12, y - 0.12, 0.12, 'steelDark'); b.box(x, 0.12, -r * 0.9, 0.12, y - 0.12, 0.12, 'steelDark');
     b.box(x, y - 0.1, 0, 0.14, 0.1, r * 2.2, 'steelDark');
   }
-  b.port('in', [-L / 2 + r * 2.2, y0 + r * 2.5, 0], [0, 1, 0], { r: r * 1.0, len: 0.25 });
+  b.port('in', [-L / 2 + r * 2.2, y0 + r * 2.5, 0], [0, 1, 0], { r: r * 1.0, len: 0.25, medium: 'solids' });
   // discharge spout under the head
   const xh = L / 2 - 0.5, yh = y0 + rise - r * 1.4 - 0.1;
   b.cyl(xh, yh - 0.7, 0, r * 0.8, 0.8, 'galvanized', { seg: 10 });
-  b.port('out', [xh, yh - 0.7, 0], [0, -1, 0], { r: r * 0.8, len: 0.2 });
+  b.port('out', [xh, yh - 0.7, 0], [0, -1, 0], { r: r * 0.8, len: 0.2, medium: 'solids' });
   b.restPorts('in', (k) => ({ pos: [-L / 2, y0 + 0.2 + k * 0.3, 0], dir: [-1, 0, 0], r: 0.1 }));
   b.restPorts('out', (k) => ({ pos: [L / 2, y0 + rise + k * 0.3, r], dir: [0, 0, 1], r: 0.1 }));
   b.info = { flow, length: L, screwDiameter: r * 2 };
+  b.note('The simulation gives only the flow of wet grains. A typical screw conveyor is drawn; its diameter grows with the flow and its length is chosen to fit the plant layout.');
 }
 
 // -------------------------------------------------------------- hammer_mill
@@ -248,7 +252,7 @@ export function hammer_mill(b, d) {
   // feeder (rotary) and inlet chute with a magnet on top
   b.add(G.frustum(R * 1.1, wd * 0.9, R * 1.5, wd * 0.9, 0.7).translate(0, ys + R * 1.25, 0), 'steel');
   b.box(0, ys + R * 1.25 + 0.7, 0, R * 1.5, 0.5, wd * 0.9, 'gear');
-  b.port('in', [0, ys + R * 1.25 + 1.2, 0], [0, 1, 0], { r: 0.3 * s, len: 0.5 });
+  b.port('in', [0, ys + R * 1.25 + 1.2, 0], [0, 1, 0], { r: 0.3 * s, len: 0.5, medium: 'solids' });
   // bearings, coupling guard, motor on the same floor
   b.box(0, ys - 0.2, wd / 2 + 0.25, 0.5, 0.4, 0.3, 'steelDark');
   b.box(0, ys - 0.2, -wd / 2 - 0.25, 0.5, 0.4, 0.3, 'steelDark');
@@ -259,7 +263,7 @@ export function hammer_mill(b, d) {
   // plenum hopper under the floor with the air-relief filter
   b.add(G.frustum(R * 2.2, wd, 0.5, 0.5, 1.5).rotateX(Math.PI).translate(0, yd, 0), 'steel');
   b.pipe([[0, yd - 1.5, 0], [0, 0.75, 0], [2.4 * s + 0.6, 0.75, 0]], 0.25, 'galvanized', { bend: 0.5 });
-  b.port('out', [2.4 * s + 0.6, 0.75, 0], [1, 0, 0], { r: 0.25 });
+  b.port('out', [2.4 * s + 0.6, 0.75, 0], [1, 0, 0], { r: 0.25, medium: 'solids' });
   b.box(-1.6 * s, yd + 0.08, 2.6 * s, 1.0, 2.2, 1.0, 'galvanized');
   b.pipe([[-R * 0.9, yd - 0.5, 0.2], [-1.6 * s, yd - 0.5, 0.2], [-1.6 * s, yd - 0.5, 2.6 * s], [-1.6 * s, yd + 0.1, 2.6 * s]], 0.14, 'galvanized', { bend: 0.3 });
   F.handrail(b, [[-2.45 * s, -1.45 * s], [2.45 * s, -1.45 * s], [2.45 * s, 3.45 * s], [-2.45 * s, 3.45 * s]], yd + 0.08);
@@ -267,6 +271,7 @@ export function hammer_mill(b, d) {
   b.restPorts('in', (k) => ({ pos: [-R * 0.5 - k * 0.2, ys + R * 1.25 + 1.2, wd * 0.3], dir: [0, 1, 0], r: 0.1 }));
   b.restPorts('out', (k) => ({ pos: [2.4 * s, 1.2 + k * 0.4, 0.6], dir: [1, 0, 0], r: 0.1 }));
   b.info = { flow, rotorDiameter: 2 * R, motorKW: d.powerKW([], null) };
+  b.note('The simulation gives only the corn flow and the motor power. A typical hammer mill is drawn; its size grows slowly with the flow.');
   b.labelAnchor = G.V(0, ys + R * 1.25 + 2.6, 0.9 * s);
   b.internals((c) => {
     // rotor: discs on the shaft carrying rows of free-swinging hammers
@@ -302,9 +307,10 @@ export function hammer_mill(b, d) {
  * out 1 hot (humid) gas, out 2 combustion emissions.
  */
 export function drum_dryer(b, d) {
-  const D = clamp(d.num('Diameter', 'length', 3.3), 0.8, 6);
+  const Ddata = d.num('Diameter', 'length', 3.3);
+  const D = clamp(Ddata, 0.8, 7);
   const Ltot = d.num('Length', 'length', D * 8, 'm');
-  const n = clamp(Math.ceil(Ltot / (8.2 * D)), 1, 4);
+  const n = clamp(Math.ceil(Ltot / (8.2 * D)), 1, 8);
   const L = Ltot / n;
   const r = D / 2;
   const yc = r + 1.5;
@@ -373,19 +379,19 @@ export function drum_dryer(b, d) {
   b.box(x0 - 0.2, yFeed, (zLo + zHi) / 2 - 0.9, 0.9, 0.7, zHi - zLo + 2.6, 'galvanized');
   b.box(x0 - 0.2, 0.2, zLo - 1.9, 0.2, yFeed - 0.2, 0.2, 'steelDark');
   b.box(x0 - 0.2, 0.2, zHi + 0.3 + r, 0.2, yFeed - 0.2, 0.2, 'steelDark');
-  b.port('in', [x0 - 0.2, yFeed + 0.35, zLo - 2.2], [0, 0, -1], { r: 0.3, len: 0.3, index: 0 });
+  b.port('in', [x0 - 0.2, yFeed + 0.35, zLo - 2.2], [0, 0, -1], { r: 0.3, len: 0.3, index: 0, medium: 'solids' });
   // combustion air fan and header, natural gas header
   const xAir = x0 - Lf - 2.0;
   b.rod([xAir + 0.5, yc + r * 0.7, zLo - r * 0.2], [xAir + 0.5, yc + r * 0.7, zHi + r * 0.2], 0.35, 'galvanized');
   for (let i = 0; i < n; i++) b.rod([xAir + 0.5, yc + r * 0.7, zOf(i)], [x0 - Lf + 0.2, yc + r * 0.7, zOf(i)], 0.25, 'galvanized');
   b.box(xAir + 0.5, 0.2, zLo - r * 0.2 - 1.2, 1.6, yc + r * 0.7 + 0.5, 1.6, 'galvanized', { shade: 0.9 });
-  b.port('in', [xAir - 0.3, yc * 0.6, zLo - r * 0.2 - 1.2], [-1, 0, 0], { r: 0.45, len: 0.3, index: 1 });
+  b.port('in', [xAir - 0.3, yc * 0.6, zLo - r * 0.2 - 1.2], [-1, 0, 0], { r: 0.45, len: 0.3, index: 1, medium: 'gas' });
   b.rod([x0 - Lf - 0.9, 0.7, zLo - r - 0.6], [x0 - Lf - 0.9, 0.7, zHi - r - 0.6 + 0.01], 0.09, 'svcGas');
   b.port('in', [x0 - Lf - 0.9, 0.7, zLo - r - 0.6], [0, 0, -1], { r: 0.09, index: 2 });
   // dried product conveyor under the hoods
   const xd = x1 + D * 0.35;
   b.box(xd, 0.25, (zLo + zHi) / 2 + 0.6, 0.7, 0.6, zHi - zLo + D + 1.2, 'galvanized', { shade: 0.9 });
-  b.port('out', [xd, 0.55, zHi + D / 2 + 1.2], [0, 0, 1], { r: 0.25, len: 0.3, index: 0 });
+  b.port('out', [xd, 0.55, zHi + D / 2 + 1.2], [0, 0, 1], { r: 0.25, len: 0.3, index: 0, medium: 'solids' });
   // exhaust: header -> cyclone -> fan -> to the thermal oxidizer; short furnace purge stack for the emissions
   const xh = x1 + D * 1.2 + 1.0, yh = yc + r * 1.35 + 1.4;
   b.rod([xh, yh, zLo - 0.01], [xh, yh, zHi + D * 0.8 + 2.0], r * 0.55, 'galvanized');
@@ -396,15 +402,17 @@ export function drum_dryer(b, d) {
   b.pipe([[xh, ytop - 0.05, zc], [xh, ytop + 1.0, zc], [xh + rc + 2.2, ytop + 1.0, zc], [xh + rc + 2.2, 1.6, zc]], rc * 0.4, 'galvanized', { bend: rc * 0.6 });
   b.box(xh + rc + 2.2, 0.2, zc, 1.8, 1.6, 1.4, 'galvanized', { shade: 0.9 });                // exhaust fan
   b.along([xh + rc + 2.2, 0.9, zc - 0.7], [0, 0, -1], () => F.motor(b, 0.35, 1.2, {}));
-  b.port('out', [xh + rc + 3.1, 1.0, zc], [1, 0, 0], { r: rc * 0.4, len: 0.4, index: 1 });
+  b.port('out', [xh + rc + 3.1, 1.0, zc], [1, 0, 0], { r: rc * 0.4, len: 0.4, index: 1, medium: 'gas' });
   const xs = x0 - Lf * 0.5, zs = zHi + r + 1.4;
   const top = F.stack(b, xs, 0.2, zs, 0.35, yc + r + 6, { band: false });
   b.pipe([[xs, yc, zHi + r * 0.9], [xs, yc, zs]], 0.25, 'galvanized');
-  b.port('out', [xs, top, zs], [0, 1, 0], { r: 0.28, index: 2, stub: false });
+  b.port('out', [xs, top, zs], [0, 1, 0], { r: 0.28, index: 2, stub: false, medium: 'gas' });
   b.restPorts('in', (k) => ({ pos: [x0 - Lf - 1.2, 1 + k * 0.4, zLo], dir: [-1, 0, 0], r: 0.1 }));
   b.restPorts('out', (k) => ({ pos: [xd + 0.35, 1.5 + k * 0.4, zLo], dir: [1, 0, 0], r: 0.1 }));
   b.info = { diameter: D, designLength: Ltot, drums: n, drumLength: L };
-  if (n > 1) b.notes.push(`BioSTEAM sizes one ${Ltot.toFixed(0)} m drum; drawn as ${n} parallel drums of ${L.toFixed(1)} m (same diameter, total length, volume and area).`);
+  if (n > 1) b.notes.push(`The simulation sizes a single drum ${Ltot.toFixed(0)} m long, longer than any real dryer shell. It is drawn as ${n} drums side by side, each ${L.toFixed(1)} m long, with the same diameter and the same total length, volume and drying area.`);
+  if (Math.abs(D - Ddata) > 1e-6) b.notes.push(`Drum diameter drawn as ${D.toFixed(1)} m (the simulation says ${Ddata.toFixed(1)} m).`);
+  b.notes.push('The furnace, cyclone, fans and conveyors are drawn at typical proportions to the drum; the simulation sizes only the drum.');
   b.labelAnchor = G.V(0, yc + r + 3.5, 0);
 }
 
@@ -412,52 +420,86 @@ export function drum_dryer(b, d) {
 /**
  * Thermal oxidizer: dryer off-gas is burnt with natural gas in a
  * refractory-lined chamber and released through a stack.
- * Chamber sized from the design vessel volume (L = 3.2 D).
+ * One chamber per design "Number of vessels", each sized from the design
+ * "Vessel volume" (L = 3.2 D); several chambers share overhead waste-gas and
+ * fuel-gas headers, an outlet manifold and one stack.
  * Ports: in 0 waste gas, in 1 air, in 2 natural gas; out 0 stack gas.
  */
 export function thermal_oxidizer(b, d) {
-  const V = Math.max(d.num(['Vessel volume', 'Total volume', 'Volume'], 'volume', 10, 'm3'), 1.5);
+  const V = b.fit(d.num(['Vessel volume', 'Total volume', 'Volume'], 'volume', 10, 'm3'), 1.5, 1e4, 'Each combustion chamber', fmtVolume);
+  const nData = d.count(['Number of vessels'], 1, 1);
+  const nv = Math.min(nData, 8);
   const D = Math.cbrt((4 * V) / (Math.PI * 3.2));
   const r = D / 2 + 0.15;                                     // + refractory and casing
   const L = 3.2 * D;
   const yc = r + 0.9;
   const x0 = -L / 2;
-  F.pad(b, L + r * 5 + 4, r * 2 + 3.4, 0.2, r * 1.2, 0);
-  const sh = b.shell(x0, yc, 0, { axis: 'x', gap: 2.2 });
-  sh.lathe([[0, -0.25], [r * 0.6, -0.25], [r, 0.1], [r, L], [r * 0.7, L + 0.4], [r * 0.7, L + 0.9]], 'steel');
-  if (b.hi) for (let k = 1; k < 4; k++) sh.lathe([[r + 0.012, k * L / 4 - 0.04], [r + 0.012, k * L / 4 + 0.04]], 'steelDark', { rim: false });
-  // refractory lining with a choke ring that promotes mixing (the "three T's": time, temperature, turbulence);
-  // part of the shell so that it is sectioned with it
-  sh.lathe([[r - 0.14, L - 0.02], [r - 0.14, L * 0.65], [r * 0.55, L * 0.62], [r * 0.55, L * 0.58], [r - 0.14, L * 0.55], [r - 0.14, 0.12]], 'brick', { rim: false });
-  F.saddles(b, [x0 + L * 0.2, x0 + L * 0.8], yc, 0, r);
-  // burner with its gas train and combustion-air blower
-  b.rod([x0 - 1.1, yc, 0], [x0 - 0.25, yc, 0], r * 0.42, 'red');
-  b.box(x0 - 1.3, 0.2, 0, 0.6, yc - 0.2 - r * 0.3, 0.6, 'steelDark');
-  b.box(x0 - 1.0, 0.2, -r - 1.0, 1.3, 1.3, 1.1, 'galvanized');
-  b.pipe([[x0 - 1.0, 1.5, -r - 1.0], [x0 - 1.0, yc, -r - 1.0], [x0 - 0.8, yc, -r * 0.42]], 0.2, 'galvanized', { bend: 0.4 });
-  b.along([x0 - 0.35, 0.85, -r - 1.0], [1, 0, 0], () => F.motor(b, 0.25, 0.9, {}));
-  // waste gas inlet (tangential, near the burner end)
+  const pz = 2 * r + 3.4;
+  const zOf = (k) => (k - (nv - 1) / 2) * pz;
   const rw = clamp(r * 0.45, 0.2, 0.6);
-  b.port('in', [x0 + L * 0.12, yc, -r + 0.02], [0, 0, -1], { r: rw, len: 0.6, index: 0 });
-  b.port('in', [x0 - 1.65, 0.85, -r - 1.0], [-1, 0, 0], { r: 0.22, len: 0.25, index: 1 });
-  b.pipe([[x0 - 0.7, yc - r * 0.42, 0], [x0 - 0.7, 0.6, 0], [x0 - 0.7, 0.6, r + 0.9]], 0.06, 'svcGas', { bend: 0.15 });
-  F.valve(b, [x0 - 0.7, 0.6, r * 0.5 + 0.3], [0, 0, 1], 0.06, {});
-  b.port('in', [x0 - 0.7, 0.6, r + 0.9], [0, 0, 1], { r: 0.06, index: 2 });
-  // outlet duct to the stack
+  const yH = yc + r + 1.1;                                    // overhead headers (several chambers)
   const xs = x0 + L + 0.9 + r * 1.6;
-  const rs = r * 0.62;
-  const hs = clamp(D * 10, 12, 30);
-  b.pipe([[x0 + L + 0.85, yc, 0], [xs, yc, 0]], r * 0.7, 'steel');
+  F.pad(b, L + r * 5 + 4, (nv - 1) * pz + r * 2 + 3.4, 0.2, r * 1.2, 0);
+  for (let k = 0; k < nv; k++) {
+    b.at({ z: zOf(k) }, () => {
+      const sh = b.shell(x0, yc, 0, { axis: 'x', gap: 2.2 });
+      sh.lathe([[0, -0.25], [r * 0.6, -0.25], [r, 0.1], [r, L], [r * 0.7, L + 0.4], [r * 0.7, L + 0.9]], 'steel');
+      if (b.hi) for (let j = 1; j < 4; j++) sh.lathe([[r + 0.012, j * L / 4 - 0.04], [r + 0.012, j * L / 4 + 0.04]], 'steelDark', { rim: false });
+      // refractory lining with a choke ring that promotes mixing (the "three T's": time, temperature, turbulence);
+      // part of the shell so that it is sectioned with it
+      sh.lathe([[r - 0.14, L - 0.02], [r - 0.14, L * 0.65], [r * 0.55, L * 0.62], [r * 0.55, L * 0.58], [r - 0.14, L * 0.55], [r - 0.14, 0.12]], 'brick', { rim: false });
+      F.saddles(b, [x0 + L * 0.2, x0 + L * 0.8], yc, 0, r);
+      // burner with its combustion-air blower
+      b.rod([x0 - 1.1, yc, 0], [x0 - 0.25, yc, 0], r * 0.42, 'red');
+      b.box(x0 - 1.3, 0.2, 0, 0.6, yc - 0.2 - r * 0.3, 0.6, 'steelDark');
+      b.box(x0 - 1.0, 0.2, -r - 1.0, 1.3, 1.3, 1.1, 'galvanized');
+      b.pipe([[x0 - 1.0, 1.5, -r - 1.0], [x0 - 1.0, yc, -r - 1.0], [x0 - 0.8, yc, -r * 0.42]], 0.2, 'galvanized', { bend: 0.4 });
+      b.along([x0 - 0.35, 0.85, -r - 1.0], [1, 0, 0], () => F.motor(b, 0.25, 0.9, {}));
+      // combustion air: the first blower carries the port, the others draw in ambient air
+      if (!(k === 0 && b.port('in', [x0 - 1.65, 0.85, -r - 1.0], [-1, 0, 0], { r: 0.22, len: 0.25, index: 1, medium: 'gas' }))) b.nozzle([x0 - 1.65, 0.85, -r - 1.0], [-1, 0, 0], 0.22, 0.25);
+      if (nv === 1) {
+        // waste gas inlet (tangential, near the burner end) and the fuel-gas train
+        b.port('in', [x0 + L * 0.12, yc, -r + 0.02], [0, 0, -1], { r: rw, len: 0.6, index: 0, medium: 'gas' });
+        b.pipe([[x0 - 0.7, yc - r * 0.42, 0], [x0 - 0.7, 0.6, 0], [x0 - 0.7, 0.6, r + 0.9]], 0.06, 'svcGas', { bend: 0.15 });
+        F.valve(b, [x0 - 0.7, 0.6, r * 0.5 + 0.3], [0, 0, 1], 0.06, {});
+        b.port('in', [x0 - 0.7, 0.6, r + 0.9], [0, 0, 1], { r: 0.06, index: 2, medium: 'gas' });
+      } else {
+        // drops from the overhead headers
+        b.rod([x0 + L * 0.12, yH, 0], [x0 + L * 0.12, yc + r - 0.03, 0], rw * 0.8, 'steel');
+        b.rod([x0 - 0.7, yH, 0], [x0 - 0.7, yc + r * 0.4, 0], 0.06, 'svcGas');
+        F.valve(b, [x0 - 0.7, (yH + yc + r * 0.4) / 2, 0], [0, 1, 0], 0.06, {});
+      }
+      // outlet duct towards the stack
+      b.rod([x0 + L + 0.85, yc, 0], [xs, yc, 0], r * 0.7, 'steel');
+    });
+  }
+  const rs = r * 0.62 * Math.sqrt(nv);
+  const hs = clamp(D * 10 * (nv > 1 ? 1.25 : 1), 12, 36);
+  if (nv > 1) {
+    const zA = zOf(0), zB = zOf(nv - 1);
+    b.rod([x0 + L * 0.12, yH, zA - r - 1.2], [x0 + L * 0.12, yH, zB], rw * 1.1, 'steel');
+    b.sphere(x0 + L * 0.12, yH, zB, rw * 1.1, 'steel', { seg: 10 });
+    b.port('in', [x0 + L * 0.12, yH, zA - r - 1.2], [0, 0, -1], { r: rw * 1.1, len: 0.5, index: 0, medium: 'gas' });
+    b.rod([x0 - 0.7, yH, zA], [x0 - 0.7, yH, zB + r + 1.2], 0.08, 'svcGas');
+    b.port('in', [x0 - 0.7, yH, zB + r + 1.2], [0, 0, 1], { r: 0.08, index: 2, medium: 'gas' });
+    for (const z of [zA - r - 0.7, zB + r + 0.7]) { F.pipeSupport(b, x0 + L * 0.12, yH, z, rw * 1.1, 'z'); F.pipeSupport(b, x0 - 0.7, yH, z, 0.08, 'z'); }
+    for (let k = 0; k < nv - 1; k++) { const z = (zOf(k) + zOf(k + 1)) / 2; F.pipeSupport(b, x0 + L * 0.12, yH, z, rw * 1.1, 'z'); }
+    // outlet manifold across the chamber outlets
+    b.rod([xs, yc, zA], [xs, yc, zB], r * 0.75, 'steel');
+    for (const z of [zA, zB]) b.sphere(xs, yc, z, r * 0.75, 'steel', { seg: 12 });
+  }
   const top = F.stack(b, xs, 0.2, 0, rs * 1.25, hs, { rTop: rs });
-  b.port('out', [xs, top, 0], [0, 1, 0], { r: rs, index: 0, stub: false });
+  b.port('out', [xs, top, 0], [0, 1, 0], { r: rs, index: 0, stub: false, medium: 'gas' });
   F.ladder(b, xs, rs * 1.25, 0.2, hs * 0.55, 0, { cage: true, extend: 0 });
   F.platformRing(b, xs, hs * 0.55, 0, rs * 1.1, rs * 1.1 + 0.9, -0.9, 0.9, {});
-  b.restPorts('in', (k) => ({ pos: [x0 + L * (0.3 + 0.15 * k), yc, -r], dir: [0, 0, -1], r: 0.12 }));
-  b.restPorts('out', (k) => ({ pos: [x0 + L * 0.6, yc + r, 0 + k * 0.01], dir: [0, 1, 0], r: 0.12 }));
-  b.info = { chamberVolume: V, chamberDiameter: D, chamberLength: L, stackHeight: hs };
-  b.labelAnchor = G.V(xs * 0.3, yc + r + 2.5, 0);
+  b.restPorts('in', (k) => ({ pos: [x0 + L * (0.3 + 0.15 * k), yc, zOf(0) - r], dir: [0, 0, -1], r: 0.12 }));
+  b.restPorts('out', (k) => ({ pos: [x0 + L * 0.6, yc + r, zOf(nv - 1) + k * 0.01], dir: [0, 1, 0], r: 0.12 }));
+  b.info = { chambers: nv, chamberVolume: V, chamberDiameter: D, chamberLength: L, stackHeight: hs };
+  b.note(`${nv < nData ? `${nv} of ${nData}` : nv === 1 ? 'The one' : `All ${nv}`} combustion chamber${nData > 1 ? 's' : ''} of the simulation ${nData > 1 ? 'are' : 'is'} drawn, each holding the simulated ${fmtVolume(V)}.`);
+  b.note('The chamber proportions, burners, blowers and the stack are typical; the simulation gives only the number and volume of the chambers.');
+  b.labelAnchor = G.V(xs * 0.3, yH + 1.6, 0);
   b.internals((c) => {
-    // flame at the burner
-    c.lathe(x0 - 0.2, yc, 0, [[0, 0], [r * 0.3, L * 0.08], [r * 0.5, L * 0.25], [r * 0.3, L * 0.42], [0, L * 0.55]], 'flame', { axis: 'x', layer: 'glass', alpha: 0.6 });
+    // flame at each burner
+    for (let k = 0; k < nv; k++) c.lathe(x0 - 0.2, yc, zOf(k), [[0, 0], [r * 0.3, L * 0.08], [r * 0.5, L * 0.25], [r * 0.3, L * 0.42], [0, L * 0.55]], 'flame', { axis: 'x', layer: 'glass', alpha: 0.6 });
   });
 }

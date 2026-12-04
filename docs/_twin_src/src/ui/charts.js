@@ -440,6 +440,7 @@ export function barChart(el, options) {
         row.setAttribute('aria-pressed', String(opt.selected === b.id));
       }
       row.dataset.id = b.id;
+      if (b.sub) row.classList.add('is-sub'); // indented "of which" row under the previous bar
       if (b.title) row.title = b.title;
       const label = html('span', 'tw-bars__label');
       label.textContent = b.label;
