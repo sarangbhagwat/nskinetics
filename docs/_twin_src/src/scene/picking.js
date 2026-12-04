@@ -26,7 +26,7 @@ import * as THREE from 'three';
 
 const _ndc = new THREE.Vector2(), _p = new THREE.Vector3(), _box = new THREE.Box3();
 // px: sample points over the width of the outline (rim 2.6 px and its soft dark edge)
-const RIM = [];
+const RIM = [], EDGE = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 for (const r of [1.5, 3, 4.2]) for (let k = 0; k < 8; k++) RIM.push([r * Math.cos(k * Math.PI / 4 + r), r * Math.sin(k * Math.PI / 4 + r)]);
 
 export class Picker {
@@ -112,10 +112,15 @@ export class Picker {
     // outside the silhouette of the unit and shows through whatever stands in
     // front, so a pointer on the rim means the unit, also over a pipe.
     const own = this.preferred?.();
-    if (own && !(result?.type === 'unit' && result.id === own) && !this.unitHit(aim(0, 0), own)) {
-      for (const [dx, dy] of RIM) {
-        const hit = this.unitHit(aim(dx, dy), own);
-        if (hit) { result = hit; break; }
+    if (own && !(result?.type === 'unit' && result.id === own)) {
+      // on the rim = outside the silhouette, or on its very edge (the mask is antialiased)
+      let onRim = !this.unitHit(aim(0, 0), own);
+      if (!onRim) for (const [dx, dy] of EDGE) if (!this.unitHit(aim(dx, dy), own)) { onRim = true; break; }
+      if (onRim) {
+        for (const [dx, dy] of RIM) {
+          const hit = this.unitHit(aim(dx, dy), own);
+          if (hit) { result = hit; break; }
+        }
       }
     }
     return result;

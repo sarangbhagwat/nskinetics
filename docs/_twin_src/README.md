@@ -214,7 +214,7 @@ import ctx, { bus, state, setState, data, resolvedTheme } from '../core/app.js';
   `ethanol`, `isobutanol`, `water`, `glucose`, `installed_cost`, `heat_duty`,
   `power`.
 - Other bus events (payloads are plain objects):
-  - `camera:focus` `{type: 'unit'|'stream'|'area'|'pose'|'home', id?, pose?, duration?}` — ask the scene to move the camera.
+  - `camera:focus` `{type: 'unit'|'stream'|'area'|'pose'|'home', id?, pose?, duration?, closeUp?, isolate?}` — ask the scene to move the camera. `closeUp` asks for an oblique close view of one unit with a clear line of sight; `isolate` de-emphasises its surroundings until the next focus without it.
   - `scene:highlight` `{units: [ids], streams: [ids]}` — emphasise a set (tours, exercises); empty arrays clear it.
   - `fermentor:frame` `{t, tau, volumeFraction, glucose, ethanol, isobutanol, cells, aerated, spike, progress?, glucoseFraction?, ethanolFraction?, isobutanolFraction?, cellsFraction?, label?}` — emitted by the fermentation lab while a batch plays; the scene animates `V406` from it. `null` payload ends playback.
   - `ui:toast` `{message, kind?}`.
@@ -331,7 +331,11 @@ pipe: `{{... | 0.1f}}`).
 export const KIND_INFO = { distillation_column: {title, what, how, principles: [..], equations: [{label, tex, plain}], lookFor: [..], courses: [..]} };
 export const UNIT_INFO = { V406: {role, notes: [..]} };
 // tours.js
-export const TOURS = [{id, title, summary, level, minutes, stops: [{title, focus: {type, id}, pose?, highlight?: {units, streams}, overlay?, scenario?, text, question?: {prompt, answer}}]}];
+export const TOURS = [{id, title, summary, level, minutes, stops: [{title, focus: {type, id}, pose?, highlight?: {units, streams}, overlay?, scenario?, cutaway?, compare?, closeUp?, isolate?, keep?, text, question?: {prompt, answer}}]}];
+// Each stop's overlay, cutaway, comparison, highlight and isolation follow from that stop alone: a stop
+// without `overlay` shows 'none' unless it says overlay: 'keep' or keep: ['overlay']. A scenario set by a
+// stop stays for the following stops. Low units (drawn height under 4.5 m) get an isolated close-up unless
+// the stop sets closeUp / isolate itself.
 // exercises.js
 export const EXERCISES = [{id, title, course, level, prompt, data: [{label, path}], answer: {path | compute(data, scenario), units, tolerance}, hints: [..], solution}];
 // glossary.js
