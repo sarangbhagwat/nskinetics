@@ -90,7 +90,8 @@ const DETAILS = [
     note: 'Carbon found in sugar, products, cells, by-products and CO₂ over carbon fed. It must stay at 1.' },
 ];
 const LOOK = { main: null, cells: 'cells', intermediates: 'intermediates', oxygen: 'oxygen', volume: 'volume' };
-const TABS = [['controls', 'Controls'], ['charts', 'More charts'], ['pathway', 'Pathway'], ['plant', 'Plant'], ['experiments', 'Experiments']];
+// [id, label, shorter label for panels under 420 px]
+const TABS = [['controls', 'Controls'], ['charts', 'More charts', 'Charts'], ['pathway', 'Pathway'], ['plant', 'Plant'], ['experiments', 'Experiments']];
 
 /** Register the lab with the shell (`ctx.ui` from src/ui). */
 export function registerFermentationLab(ctx) {
@@ -182,9 +183,10 @@ export function createLab(el, ctx) {
   // tabs
   const tabButtons = {}, tabPanels = {};
   const tablist = h('div', { class: 'lab-tabs', role: 'tablist', 'aria-label': 'Lab sections' });
-  for (const [id, label] of TABS) {
+  for (const [id, label, short] of TABS) {
     const pid = uid('lab-panel');
-    const tab = h('button', { type: 'button', class: 'lab-tab', role: 'tab', id: `${pid}-tab`, 'aria-controls': pid, text: label, onclick: () => setTab(id, true) });
+    const tab = h('button', { type: 'button', class: 'lab-tab', role: 'tab', id: `${pid}-tab`, 'aria-controls': pid, onclick: () => setTab(id, true) },
+      short ? [h('span', { class: 'lab-tab__long', text: label }), h('span', { class: 'lab-tab__short', text: short })] : label);
     tab.addEventListener('keydown', (e) => {
       const ids = TABS.map((t) => t[0]).filter((t) => !tabButtons[t].hidden);
       const i = ids.indexOf(id);
@@ -582,6 +584,7 @@ export function createLab(el, ctx) {
     const wide = w >= WIDE_AT;
     root.classList.toggle('lab--wide', wide);
     root.classList.toggle('lab--roomy', w >= 520);
+    root.classList.toggle('lab--tight', w < 420);
     const sp = scrollParent(root);
     root.style.setProperty('--lab-view-h', `${sp ? sp.clientHeight : window.innerHeight}px`);
     root.style.setProperty('--lab-bar-h', `${bar.offsetHeight}px`);

@@ -419,6 +419,12 @@ export function createHeatmap({ label, onCell } = {}) {
     let lo = Infinity, hi = -Infinity;
     values.forEach((row) => row.forEach((v) => { if (isNum(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }));
     const cx = (j) => M.l + cw * j, cy = (i) => M.t + ch * (rows.length - 1 - i);
+    // The student's point sitting on a simulated cell must not cover that cell's number:
+    // it moves to the cell's left edge when there is room, otherwise the number gives way.
+    const pt = model.point;
+    const snap = pt && Math.abs(pt.fi - Math.round(pt.fi)) < 0.3 && Math.abs(pt.fj - Math.round(pt.fj)) < 0.3
+      ? { i: Math.round(pt.fi), j: Math.round(pt.fj) } : null;
+    const aside = cw >= 56;
     rows.forEach((rv, i) => {
       svg.append(s('text', { x: M.l - 6, y: cy(i) + ch / 2 + 3.5, 'text-anchor': 'end', class: 'lab-chart__tick', text: fix(rv, 0) }));
       cols.forEach((cv, j) => {
@@ -439,7 +445,7 @@ export function createHeatmap({ label, onCell } = {}) {
         cell.addEventListener('blur', () => onCell?.(null));
         svg.append(cell);
         if (!ok) svg.append(s('path', { d: `M${cx(j) + cw / 2 - 3} ${cy(i) + ch / 2 - 3}l6 6m0-6l-6 6`, class: 'lab-heat__x' }));
-        else if (cw >= 38) {
+        else if (cw >= 38 && (aside || !(snap && snap.i === i && snap.j === j))) {
           svg.append(s('text', { x: cx(j) + cw / 2, y: cy(i) + ch / 2 + 3.5, 'text-anchor': 'middle',
             class: `lab-heat__val${f > 0.55 ? ' lab-heat__val--on' : ''}`, text: model.format(v) }));
         }
@@ -454,7 +460,7 @@ export function createHeatmap({ label, onCell } = {}) {
       svg.append(s('path', { d: `M${x} ${y - 4.5}l4.5 4.5-4.5 4.5-4.5-4.5z`, class: 'lab-heat__base' }));
     }
     if (model.point) {
-      const x = cx(model.point.fj) + cw / 2, y = cy(model.point.fi) + ch / 2;
+      const x = snap && aside ? cx(snap.j) + 10 : cx(model.point.fj) + cw / 2, y = cy(model.point.fi) + ch / 2;
       svg.append(s('circle', { cx: x, cy: y, r: 6.5, class: 'lab-heat__point' }), s('circle', { cx: x, cy: y, r: 2, class: 'lab-heat__pointdot' }));
     }
   }

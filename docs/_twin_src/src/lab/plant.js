@@ -249,8 +249,10 @@ export function plantResponse({ plantData, scenarioId, edits, values }) {
   const surface = surfaceOf(plantData, scenarioId);
   if (!surface) {
     const have = Object.keys(plantData.feeding_surface);
+    const names = have.map((id) => `“${plantData.scenarios?.[id]?.label ?? id}”`);
+    const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
     return { available: false, code: 'scenario_not_covered',
-      message: `The plant was re-simulated over feeding strategies only for ${have.length ? `scenario${have.length > 1 ? 's' : ''} ${have.join(', ')}` : 'other scenarios'}. Switch to one of them to see the plant-wide response.`,
+      message: `The plant was re-simulated over feeding strategies only for ${have.length ? `the scenario${have.length > 1 ? 's' : ''} ${list}` : 'other scenarios'}. Switch to ${have.length > 1 ? 'one of them' : 'it'} to see the plant-wide response.`,
       covered: have };
   }
   const allowed = new Set(Object.values(SURFACE_EDIT_KEYS));

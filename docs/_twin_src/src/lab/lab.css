@@ -152,6 +152,9 @@ button.lab-legend__toggle { cursor: pointer; }
 /* tabs */
 .lab-tabs { display: flex; gap: 2px; overflow-x: auto; border-bottom: 1px solid var(--border); scrollbar-width: thin; }
 .lab-tab { flex: none; min-height: 34px; padding: 4px 9px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--muted); font: inherit; cursor: pointer; white-space: nowrap; }
+.lab-tab__short, .lab--tight .lab-tab__long { display: none; }
+.lab--tight .lab-tab__short { display: inline; }
+.lab--tight .lab-tab { padding: 4px 6px; }
 .lab-tab.is-on { color: var(--text); font-weight: 650; border-bottom-color: var(--accent); }
 .lab-tab:focus-visible { outline-offset: -2px; }
 .lab-right > .lab-panel { margin-top: 10px; }

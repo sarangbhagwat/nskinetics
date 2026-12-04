@@ -349,7 +349,10 @@ test('plant response: explains itself when unavailable, activates on feeding-onl
   const e4 = { 'feeding.target_conc': T[T.length - 1] + 50 };
   assert.equal(plantResponse({ plantData: fake, scenarioId: id, edits: e4, values: values(id, e4) }).code, 'target_outside');
   const notCovered = ids.find((i) => !covered.includes(i));
-  assert.equal(plantResponse({ plantData: fake, scenarioId: notCovered, edits: {}, values: values(notCovered, {}) }).code, 'scenario_not_covered');
+  const nc = plantResponse({ plantData: fake, scenarioId: notCovered, edits: {}, values: values(notCovered, {}) });
+  assert.equal(nc.code, 'scenario_not_covered');
+  // names the covered scenarios the way the scenario picker does, not by id
+  for (const c of covered) assert.ok(nc.message.includes(raw.scenarios[c].label), nc.message);
   for (const r of [base, moved]) assert.equal(r.available, true);
 });
 
