@@ -137,6 +137,7 @@ export function heat_exchanger(b, d) {
   const drawnTubes = Math.min(nTubes, b.hi ? 160 : 60);
   b.info = { type: 'floating head (shell and tube)', area: A, tubeLength: Lt, tubes: nTubes, drawnTubes, shellDiameter: D, tubePasses: 2, service };
   if (drawnTubes < nTubes) b.note(`${drawnTubes} of ${nTubes} tubes drawn in the cutaway.`);
+  b.note(`The simulation gives the heat-transfer area (${A < 10 ? A.toFixed(1) : Math.round(A)} m²). The number of tubes, their length and the shell diameter are worked out from it with standard tube sizes.`);
   b.note('Floating-head exchanger: the tube bundle is fixed at the channel end and free to expand at the other end, inside the larger shell cover.');
   b.labelAnchor = G.V(0, yc + r + 1.0, 0);
 
@@ -221,7 +222,9 @@ function doublePipe(b, A, utilKey, shellKey, service) {
   if (drawnArea > A * 1.25) {
     b.note(`This exchanger needs only ${A < 0.1 ? A.toFixed(3) : A.toFixed(2)} m² of heat-transfer area in this scenario, which is ${need < 1 ? `${Math.max(1, Math.round(need * 1000))} mm` : `${need.toFixed(1)} m`} of pipe. It is drawn as one ${L.toFixed(1)} m section so that it can be seen.`);
   } else {
-    b.note(`Double-pipe exchanger: ${n} jacketed pipe section${n > 1 ? 's' : ''} of ${L.toFixed(1)} m in series give the simulated area of ${A.toFixed(1)} m².`);
+    b.note(n > 1
+      ? `Double-pipe exchanger: ${n} jacketed pipe sections of ${L.toFixed(1)} m in series give the simulated area of ${A.toFixed(1)} m².`
+      : `Double-pipe exchanger: one jacketed pipe section of ${L.toFixed(1)} m gives the simulated area of ${A.toFixed(1)} m².`);
   }
   b.labelAnchor = G.V(0, yTop + ro + 1.0, 0);
 

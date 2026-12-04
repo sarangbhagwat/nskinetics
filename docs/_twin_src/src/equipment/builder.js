@@ -535,12 +535,17 @@ export function assemble(b, kind, opts = {}) {
     content.add(mesh);
     rotorObjs.push({ mesh, rotor: r });
   }
-  for (const o of b.extras) content.add(o);
+  // animated extras (level gauges, beacons) have their own materials; they live in one group so that a
+  // ghosted unit can hide them whatever the kind's own code does with their visibility
+  const extrasGroup = new THREE.Group();
+  extrasGroup.name = 'extras';
+  for (const o of b.extras) extrasGroup.add(o);
+  content.add(extrasGroup);
 
   // --- bounds -> footprint centred on X/Z, base on Y = 0
   const bounds = new THREE.Box3();
   content.updateMatrixWorld(true);
-  for (const child of content.children) {
+  for (const child of [...content.children, ...extrasGroup.children]) {
     if (!child.geometry) continue;
     child.geometry.computeBoundingBox();
     bounds.union(child.geometry.boundingBox.clone().applyMatrix4(child.matrix));
@@ -669,10 +674,7 @@ export function assemble(b, kind, opts = {}) {
     hasDesign: env.design.hasDesign,
     onGhost: (on) => {
       setCutaway(cutOn);
-      // animated extras (level gauges, beacons) have their own materials: hide them on a ghost
-      for (const o of b.extras) {
-        if (on) { o.userData.eqWasVisible = o.visible; o.visible = false; } else if (o.userData.eqWasVisible !== undefined) { o.visible = o.userData.eqWasVisible; delete o.userData.eqWasVisible; }
-      }
+      extrasGroup.visible = !on;          // no gauges, beacons or other animated extras on a ghost
     },
   });
   if (spinning.length || updaters.length || b.internalFns.length) group.userData.update = update;

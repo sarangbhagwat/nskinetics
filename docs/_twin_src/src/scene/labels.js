@@ -41,7 +41,7 @@ const CSS = `
 .tws-area b{font:700 12px/1.25 var(--font-ui,system-ui,sans-serif);margin-right:6px;opacity:.85}
 .tws-area i{color:inherit;margin:0;display:inline}
 .tws-stream{background:transparent;border:0;box-shadow:none;color:var(--tws-fg);font-size:10.5px;text-shadow:0 0 3px var(--tws-bg),0 0 3px var(--tws-bg),0 0 2px var(--tws-bg)}
-.tws-stream i{display:inline;margin:0}
+.tws-stream i{display:inline;margin:0 0 0 5px}
 .tws-tip{position:absolute;left:0;top:0;z-index:3;pointer-events:none;white-space:nowrap;padding:3px 8px;border-radius:5px;opacity:0;transition:opacity .1s linear;
   background:var(--tws-bg);color:var(--tws-fg);border:1px solid var(--tws-border);box-shadow:0 2px 8px rgba(0,0,0,.25);font-size:12px}
 .tws-tip b{font:600 12px/1.25 var(--font-mono,ui-monospace,Menlo,Consolas,monospace);margin-right:6px}

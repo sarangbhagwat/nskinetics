@@ -89,7 +89,7 @@ export function buildEquipment(unit, unitState, options = {}) {
     BUILDERS.generic(b, env.design, env);
     b.notes.push(`The 3D model of this unit could not be built from its data (${err.message}); a plain vessel is drawn in its place.`);
   }
-  if (!env.design.active) {
+  if (!env.design.active && !b.notes.some((n) => /not in use|bypassed/.test(n))) {
     b.note(env.design.bypassed
       ? 'This unit is bypassed in this scenario, so the simulation gives no design for it: it is drawn at a default size.'
       : 'This unit is not in use in this scenario, so the simulation gives no design for it: it is drawn at a default size.');

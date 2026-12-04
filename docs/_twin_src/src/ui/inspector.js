@@ -9,8 +9,8 @@
 // the plant overview when nothing is selected.
 import { h, icon, iconButton } from './dom.js';
 import { section, kv, pill, tag, sortableTable, deltaEl } from './widgets.js';
-import { num, qty, pct, delta, toSI, conv, money, agentName, streamName, PHASE_LABEL, ROLE_LABEL, DASH } from './format.js';
-import { unitBalance, unitEnergy, energySummaryRows, plantMetrics, areaSummary, extraRows, closureTone, priceBasis, compositionRows } from './metrics.js';
+import { num, qty, pct, delta, toSI, conv, money, agentName, streamName, PHASE_LABEL, ROLE_LABEL, DASH, lowerName } from './format.js';
+import { unitBalance, unitEnergy, energySummaryRows, plantMetrics, areaSummary, extraRows, closureTone, priceBasis, compositionRows, unitTag, phaseOddity } from './metrics.js';
 import { lineChart, barChart, compositionBar, chemColor } from './charts.js';
 import { getUnitInfo, unitNoteTexts, noteApplies } from '../content/units.js';
 import { renderText } from '../content/placeholders.js';
@@ -40,7 +40,7 @@ const KEY_EXTRAS = {
   decanter: ['T', 'organic_w_Isobutanol', 'aqueous_w_Isobutanol'],
   scrubber: ['wash_water', 'ethanol_recovered', 'isobutanol_recovered', 'L_over_G_molar'],
   heat_exchanger_network: ['new_process_exchangers', 'new_utility_exchangers'], // saved duties: energySummaryRows
-  cooling_tower: ['duty', 'makeup_water', 'evaporation', 'blowdown'],
+  cooling_tower: ['makeup_water', 'evaporation', 'blowdown'],
   anaerobic_reactor: ['HRT', 'biogas', 'methane', 'liquid_volume'],
 };
 
@@ -78,7 +78,7 @@ export function createInspector(el, ctx, ui, { close }) {
     const u = data.unit(id);
     if (!u) return h('span', { class: 'tw-muted', text: id ?? DASH });
     return h('button', { type: 'button', class: 'tw-link tw-link--unit', 'data-tip': `${u.name} — inspect it`, on: { click: () => select({ type: 'unit', id }) } },
-      tag(u.label), withName ? h('span', { class: 'tw-link__name', text: u.name }) : null);
+      tag(unitTag(raw, u.id)), withName ? h('span', { class: 'tw-link__name', text: u.name }) : null);
   };
   const streamBtn = (id) => {
     const s = data.stream(id);
@@ -194,7 +194,7 @@ export function createInspector(el, ctx, ui, { close }) {
 
     // identity
     wrap.appendChild(h('div', { class: 'tw-ident' },
-      h('div', { class: 'tw-ident__row' }, h('span', { class: 'tw-tag tw-tag--lg', text: u.label }),
+      h('div', { class: 'tw-ident__row' }, h('span', { class: 'tw-tag tw-tag--lg', text: unitTag(raw, u.id) }),
         h('h2', { class: 'tw-ident__name', text: u.name ?? u.label })),
       h('div', { class: 'tw-ident__chips' },
         unitStateChip(active, bypassed),
@@ -218,7 +218,7 @@ export function createInspector(el, ctx, ui, { close }) {
     if (active) {
       wrap.appendChild(section('Operating summary', h('div', {},
         kv([
-          ['Throughput', qty(Math.max(bal?.in ?? 0, st?.F_mass_in ?? 0), 'kg/h'), 'Total mass flow of the inlet streams.'],
+          Math.max(bal?.in ?? 0, st?.F_mass_in ?? 0) > 0 ? ['Throughput', qty(Math.max(bal?.in ?? 0, st?.F_mass_in ?? 0), 'kg/h'), 'Total mass flow of the inlet streams.'] : null,
           en && en.power ? ['Electricity', qty(en.power, 'kW'), en.power < 0 ? 'Negative: the unit produces electricity.' : 'Electric power drawn.'] : null,
           ...heatSummaryRows(id),
           st?.installed_cost ? ['Installed cost', money(st.installed_cost), 'Purchase cost times the bare-module factor.'] : null,
@@ -250,7 +250,7 @@ export function createInspector(el, ctx, ui, { close }) {
     if (bal && (bal.in > 0 || bal.out > 0)) wrap.appendChild(section('Mass balance', balanceView(id, bal), { id: 'balance' }));
 
     // energy
-    if (en && (en.agents.length || en.power)) wrap.appendChild(section('Energy', energyView(en), { id: 'energy' }));
+    if (en && (en.agents.length || en.power)) wrap.appendChild(section('Energy', energyView(en, u.kind), { id: 'energy' }));
 
     // design
     const designRows = Object.entries(st?.design ?? {});
@@ -417,7 +417,9 @@ export function createInspector(el, ctx, ui, { close }) {
     return t;
   }
 
-  function energyView(en) {
+  function energyView(en, kind) {
+    const hxn = kind === 'heat_exchanger_network';
+    const supplyWord = (a) => (hxn ? 'saved' : /steam/.test(a.agent) ? 'produced' : 'supplied');
     const wrap = h('div', { class: 'tw-energy' });
     if (en.countedTwice) {
       wrap.appendChild(h('p', { class: 'tw-note tw-note--warn tw-note--icon' }, icon('warning'),
@@ -437,7 +439,7 @@ export function createInspector(el, ctx, ui, { close }) {
             h('span', { text: agentName(a.agent) }),
             a.T ? h('span', { class: 'tw-units', text: ` at ${num(a.T - 273.15, '0f')} °C` }) : null,
             a.n > 1 ? h('span', { class: 'tw-units', text: ` (${a.n} entries)` }) : null,
-            a.role === 'supply' ? h('span', { class: 'tw-pill tw-pill--accent tw-pill--xs', text: /steam/.test(a.agent) ? 'produced' : 'supplied' }) : null),
+            a.role === 'supply' ? h('span', { class: 'tw-pill tw-pill--accent tw-pill--xs', text: supplyWord(a) }) : null),
           h('td', { class: 'is-num' }, h('span', { class: 'tw-inlinebar' }, h('span', { class: `tw-inlinebar__fill ${a.duty < 0 ? 'is-neg' : 'is-pos'}`, style: { width: `${(Math.abs(a.duty) / maxDuty) * 100}%` } })), num(conv(a.duty, 'MW'), 'sig3')),
           h('td', { class: 'is-num', text: num(a.flow) })))));
       wrap.appendChild(h('div', { class: 'tw-tablewrap' }, t));
@@ -446,15 +448,18 @@ export function createInspector(el, ctx, ui, { close }) {
     wrap.appendChild(kv([
       hasHeat && (en.heating || !en.supplied.length) ? ['Heating utilities used', qty(conv(en.heating, 'MW'), 'MW', 'sig3'), 'Steam or fired heat this unit consumes (as booked).'] : null,
       hasHeat && (en.cooling || !en.supplied.length) ? ['Cooling utilities used', qty(conv(Math.abs(en.cooling), 'MW'), 'MW', 'sig3'), 'Cooling or chilled water this unit consumes (as booked).'] : null,
-      ...en.supplied.map((a) => [`${agentName(a.agent)} ${/steam/.test(a.agent) ? 'produced' : 'supplied'}`, qty(conv(Math.abs(a.duty), 'MW'), 'MW', 'sig3'),
-        'Utility this unit makes available to the plant: BioSTEAM books it as a negative-flow entry.']),
-      hasHeat ? [en.countedTwice ? 'Net duty, as booked' : 'Net duty', qty(conv(en.net, 'MW'), 'MW', 'sig3'), 'Booked net duty: + heating, − cooling.'] : null,
+      ...en.supplied.map((a) => [`${agentName(a.agent)} ${supplyWord(a)}`, qty(conv(Math.abs(a.duty), 'MW'), 'MW', 'sig3'),
+        hxn ? 'Utility the process units no longer need because the network recovers this heat; BioSTEAM books it here as a negative-flow credit.'
+          : 'Utility this unit makes available to the plant: BioSTEAM books it as a negative-flow entry.']),
+      hasHeat && !en.supplied.length ? [en.countedTwice ? 'Net duty, as booked' : 'Net duty', qty(conv(en.net, 'MW'), 'MW', 'sig3'), 'Booked net duty: + heating, − cooling. Not shown for units that supply utilities, where heat made and heat used do not add.'] : null,
       hasHeat && en.countedTwice ? ['Net duty, counted once', qty(conv(en.once.net, 'MW'), 'MW', 'sig3'), 'Half the booked value: the physically meaningful duty.'] : null,
       ['Electricity', qty(en.power, 'kW'), en.power < 0 ? 'Negative: produced.' : 'Consumed.'],
       ['Utility cost', h('span', {}, qty(en.utilityCost, '$/h'), h('span', { class: 'tw-units', text: ` · ${num(conv(en.utilityCost, 'M$/y', hours), 'sig3')} M$/y` })), 'Cost of purchased utilities booked to this unit.'],
     ]));
     if (en.supplied.length) {
-      wrap.appendChild(h('p', { class: 'tw-note', text: 'Rows marked "produced" or "supplied" are utilities this unit provides to the rest of the plant (negative flow in BioSTEAM\'s booking; the duty sign is BioSTEAM\'s).' }));
+      wrap.appendChild(h('p', { class: 'tw-note', text: hxn
+        ? 'Rows marked "saved" are utility the process units no longer buy because this network recovers the heat (negative-flow credits in BioSTEAM\'s booking; the duty sign is BioSTEAM\'s).'
+        : 'Rows marked "produced" or "supplied" are utilities this unit provides to the rest of the plant (negative flow in BioSTEAM\'s booking; the duty sign is BioSTEAM\'s).' }));
     }
     return wrap;
   }
@@ -557,6 +562,8 @@ export function createInspector(el, ctx, ui, { close }) {
     if (!ss) { wrap.appendChild(h('p', { class: 'tw-empty', text: 'This stream has no results in this scenario.' })); return wrap; }
     if (!flowing) wrap.appendChild(h('div', { class: 'tw-callout tw-callout--idle' }, icon('info'), h('p', { text: 'No flow in this scenario.' })));
 
+    const odd = phaseOddity(ss);
+    if (odd) wrap.appendChild(h('p', { class: 'tw-note tw-note--warn tw-note--icon' }, icon('info'), h('span', { text: odd })));
     wrap.appendChild(section('Conditions and flows', kv([
       ['Temperature', h('span', {}, qty(ss.T - 273.15, '°C', '1f'), h('span', { class: 'tw-units', text: ` · ${num(ss.T, '1f')} K` }))],
       ['Pressure', h('span', {}, qty(ss.P / 1e5, 'bar', 'sig3'), h('span', { class: 'tw-units', text: ` · ${num(ss.P / 1e3, 'sig3')} kPa` }))],
@@ -675,7 +682,7 @@ export function createInspector(el, ctx, ui, { close }) {
     wrap.appendChild(section(`Priced feeds (${m.feeds.length})`, flowTable(m.feeds, 'feed'), { id: 'feeds', open: true }));
 
     const fs = m.feedstock;
-    const fsName = fs?.name?.toLowerCase() ?? 'feedstock';
+    const fsName = fs?.name ? lowerName(fs.name) : 'feedstock';
     wrap.appendChild(section('Key ratios', h('div', {},
       kv([
         m.ethanolPerFeed ? ['Ethanol yield', qty(m.ethanolPerFeed, `kg/kg ${fsName}`, '0.3f'), `kg of pure ethanol in the product per kg of ${fsName} fed.`] : null,

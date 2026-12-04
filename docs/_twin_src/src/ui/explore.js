@@ -9,9 +9,9 @@
 // units and named streams. Clicking selects and asks the camera to focus.
 import { h, icon, store, nextId } from './dom.js';
 import { pill } from './widgets.js';
-import { num, streamName, ROLE_LABEL } from './format.js';
+import { num, streamName, ROLE_LABEL, lowerName } from './format.js';
 import { KIND_INFO } from '../content/units.js';
-import { areaCosts } from './metrics.js';
+import { areaCosts, unitTag } from './metrics.js';
 
 const norm = (s) => String(s ?? '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '');
 
@@ -47,7 +47,7 @@ export function mountExplore(el, ctx, ui) {
     intro.replaceChildren(toggle);
     if (!introOpen) return;
     intro.appendChild(h('div', { class: 'tw-intro__body' },
-      h('p', { text: `A corn dry-grind biorefinery laid out in 3D. ${cornFlow ? `It takes in ${num(cornFlow / 1e3, 'sig3')} t/h of ${corn.name?.toLowerCase() ?? 'corn'} (${num((cornFlow * hours) / 1e6, '0f')} kt per year)` : 'It takes in corn'} and makes ${prods.map((p) => p.name?.toLowerCase() ?? p.id).join(', ')}.` }),
+      h('p', { text: `A corn dry-grind biorefinery laid out in 3D. ${cornFlow ? `It takes in ${num(cornFlow / 1e3, 'sig3')} t/h of ${lowerName(corn.name ?? 'corn')} (${num((cornFlow * hours) / 1e6, '0f')} kt per year)` : 'It takes in corn'} and makes ${prods.map((p) => lowerName(p.name ?? p.id)).join(', ')}.` }),
       h('ul', { class: 'tw-intro__list' },
         h('li', {}, h('strong', { text: 'Equipment' }), ' sits on its process area\'s pad, in process order: grain handling, cooking, fermentation, distillation, drying, utilities.'),
         h('li', {}, h('strong', { text: 'Pipes' }), ' are the simulated streams. Turn on flow animation to see which way they run.'),
@@ -113,7 +113,7 @@ export function mountExplore(el, ctx, ui) {
         const cur = sel?.type === 'unit' && sel.id === u.id;
         ul.appendChild(h('li', {}, h('button', { type: 'button', class: `tw-index__unit${cur ? ' is-current' : ''}${idle ? ' is-idle' : ''}`, 'aria-current': cur ? 'true' : null, dataset: { sel: `unit:${u.id}` },
           on: { click: () => ui.select({ type: 'unit', id: u.id }), pointerenter: () => setState({ hover: { type: 'unit', id: u.id } }), pointerleave: () => setState({ hover: null }), focus: () => setState({ hover: { type: 'unit', id: u.id } }), blur: () => setState({ hover: null }) } },
-        h('span', { class: 'tw-tag', text: u.label }),
+        h('span', { class: 'tw-tag', text: unitTag(data.raw, u.id) }),
         h('span', { class: 'tw-index__uname' }, h('span', { text: u.name ?? u.label }), h('span', { class: 'tw-index__kind', text: KIND_INFO[u.kind]?.title ?? u.kind })),
         idle ? pill('Idle', 'neutral') : null)));
       }

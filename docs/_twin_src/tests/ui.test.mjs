@@ -451,3 +451,27 @@ test('nits: extras render as plain values; net electricity noise is zero; mole b
   assert.equal(rows.find((r) => r.id === 'Ash').mol, null);
   close(rows.reduce((a, r) => a + (r.mol ?? 0), 0), 1, 1e-9);
 });
+
+test('lowerName keeps acronyms; unitTag disambiguates shared labels', async () => {
+  const { lowerName } = await import('../src/ui/format.js');
+  const { unitTag } = await import('../src/ui/metrics.js');
+  assert.equal(lowerName('DDGS'), 'DDGS');
+  assert.equal(lowerName('Corn oil'), 'corn oil');
+  assert.equal(lowerName('Fuel ethanol (denatured)'), 'fuel ethanol (denatured)');
+  assert.equal(unitTag(raw, 'MX6_2'), 'MX6_2');
+  assert.equal(unitTag(raw, 'D201'), 'D201');
+  const tags = raw.units.map((u) => unitTag(raw, u.id));
+  assert.equal(new Set(tags).size, tags.length);
+});
+
+test('phase oddities: liquid water above its boiling point is flagged', async () => {
+  const { phaseOddity, waterTsatC } = await import('../src/ui/metrics.js');
+  close(waterTsatC(101325), 100, 2e-3);
+  assert.ok(Math.abs(waterTsatC(15.55e5) - 200) < 2);
+  const A = raw.scenarios.A.streams;
+  assert.match(phaseOddity(A.s87) ?? '', /As reported by the simulation/);
+  assert.match(phaseOddity(A.s18) ?? '', /As reported by the simulation/);
+  assert.equal(phaseOddity(A.corn), null);
+  const flagged = Object.entries(A).filter(([, x]) => phaseOddity(x)).map(([k]) => k);
+  assert.ok(flagged.length < 15, `flagged ${flagged}`);
+});

@@ -455,7 +455,8 @@ export function impeller(rb, y, d, kind = 'hydrofoil') {
 /**
  * Auxiliary shell-and-tube exchanger body (condensers, reboilers,
  * intercoolers): axis along +X from x0, centreline (y, z), shell radius r,
- * length L. Flanged channel heads at both ends. Layer follows opts.layer.
+ * length L. Channel with a flat bolted cover at the x0 end, dished shell
+ * cover at the other. Layer follows opts.layer.
  */
 export function exchangerBody(b, x0, y, z, r, L, opts = {}) {
   const key = opts.key ?? 'steel';
@@ -463,11 +464,14 @@ export function exchangerBody(b, x0, y, z, r, L, opts = {}) {
   const ch = Math.min(L * 0.14, r * 1.6);                    // channel length
   const o = { layer: opts.layer, shade: opts.shade };
   b.rod([x0 + ch, y, z], [x0 + L - ch, y, z], r, key, o);
-  // bonnet channels: a short barrel closed by a dished cover
-  b.rod([x0 + ch * 0.4, y, z], [x0 + ch, y, z], r * 0.97, hk, { ...o, shade: 0.95 });
-  b.rod([x0, y, z], [x0 + ch * 0.4, y, z], r * 0.6, hk, { ...o, shade: 0.95, r2: r * 0.97 });
-  b.rod([x0 + L - ch, y, z], [x0 + L - ch * 0.4, y, z], r * 0.97, hk, { ...o, shade: 0.95 });
-  b.rod([x0 + L - ch * 0.4, y, z], [x0 + L, y, z], r * 0.97, hk, { ...o, shade: 0.95, r2: r * 0.6 });
+  // front end: channel barrel closed by a flat bolted cover (removed to clean the tubes)
+  const tc = Math.min(ch * 0.18, 0.12);
+  b.rod([x0 + tc, y, z], [x0 + ch, y, z], r * 0.97, hk, { ...o, shade: 0.95 });
+  b.rod([x0, y, z], [x0 + tc, y, z], r * 1.14, 'flange', o);
+  // rear end: shell cover with a dished head
+  b.rod([x0 + L - ch, y, z], [x0 + L - ch * 0.5, y, z], r * 0.97, hk, { ...o, shade: 0.95 });
+  b.rod([x0 + L - ch * 0.5, y, z], [x0 + L - ch * 0.16, y, z], r * 0.97, hk, { ...o, shade: 0.95, r2: r * 0.8 });
+  b.rod([x0 + L - ch * 0.16, y, z], [x0 + L, y, z], r * 0.8, hk, { ...o, shade: 0.95, r2: r * 0.3 });
   for (const xa of [x0 + ch, x0 + L - ch]) b.flange([xa, y, z], [1, 0, 0], r * 0.68);   // girth flanges (~1.15 r)
   return { ch };
 }

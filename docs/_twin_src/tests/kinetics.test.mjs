@@ -42,6 +42,10 @@ const readJSON = (name) => {
 };
 
 const REF = readJSON('kinetics_reference.json');
+// One RoadRunner run for every end of every input range of the fermentation lab, plus the
+// spike-threshold minimum and hard combinations (tests/make_range_audit_cases.mjs lists them,
+// tests/make_kinetics_reference.py --audit runs them).
+const AUDIT = readJSON('kinetics_range_audit.json');
 const PLANT = readJSON('plant_data.json');
 const FERM_REF = readJSON('fermentation_reference.json');
 
@@ -83,8 +87,12 @@ function rangeOf(values) {
  * below EMPTY: both integrators run at an absolute tolerance of 1e-10, so a
  * pool that stays under 1e-9 g/L is numerically empty (round-off around 0).
  */
-function worstDeviation(jsAt, refValues, rows, skip, floor) {
-  const { range, big } = rangeOf(refValues);
+function worstDeviation(jsAt, refValues, rows, skip, floor, fullRange) {
+  // fullRange: [min, max] of the reference series over the whole run, stored with the cases
+  // that keep only a few rows (a pool's peak falls between them)
+  const { range, big } = fullRange
+    ? { range: fullRange[1] - fullRange[0], big: Math.max(Math.abs(fullRange[0]), Math.abs(fullRange[1])) }
+    : rangeOf(refValues);
   const scale = Math.max(range, floor * big, EMPTY);
   let worst = 0, at = -1;
   for (let i = 0; i < refValues.length; i++) {
@@ -191,11 +199,10 @@ test('rate laws and assignment rules: pointwise equal to RoadRunner at its own s
   assert.ok(worst < 2e-5, `rate laws differ from RoadRunner: ${worst} at ${where}`);
 });
 
-const summary = [];
-for (const c of REF?.cases ?? []) {
-  test(`reference case ${c.id}`, (t) => {
+/** One reference case: the port against RoadRunner's rows, events and results. Returns a summary line. */
+function checkReferenceCase(c, t, repeats = 5) {
     const e = c.expected;
-    const [ms, out] = minTime(() => K.simulateBatch(c.inputs));
+    const [ms, out] = minTime(() => K.simulateBatch(c.inputs), repeats);
     const n = c.inputs.options.n_points;
     const dt = c.inputs.feeding.tau_max / (n - 1);
 
@@ -214,12 +221,13 @@ for (const c of REF?.cases ?? []) {
       if (!key) continue;                    // OUR_gated etc.: checked in the rate-law test
       assert.ok(out.series[key], `series ${key} is missing`);
       const jsAt = isRate ? (row) => out.series[key][row] * out.series.volume[row] : (row) => out.series[key][row];
-      const { worst: w, at } = worstDeviation(jsAt, ref, c.rows, skip, 2e-6);
+      const full = e.column_range?.[name];
+      const { worst: w, at } = worstDeviation(jsAt, ref, c.rows, skip, 2e-6, full);
       compared++;
       if (w > worst) { worst = w; where = `${name} at t = ${c.t[at]} h`; }
       assert.ok(w <= LIMIT, `${name}: ${(100 * w).toFixed(4)} % of range at t = ${c.t[at]} h (limit 0.5 %)`);
       // regression guard; a nearly flat series is judged against 1e-4 of its magnitude
-      const guard = worstDeviation(jsAt, ref, c.rows, skip, 1e-4);
+      const guard = worstDeviation(jsAt, ref, c.rows, skip, 1e-4, full);
       assert.ok(guard.worst <= TIGHT, `accuracy regression in ${name}: ${(100 * guard.worst).toFixed(5)} % at t = ${c.t[guard.at]} h`);
     }
     assert.ok(compared >= 24, 'too few series compared');
@@ -232,8 +240,12 @@ for (const c of REF?.cases ?? []) {
     assert.equal(out.series.n_spikes[n - 1], e.n_spikes_end, 'spike count of the accepted run');
     assert.equal(out.results.cap_accepted, e.n_spikes_end);
     assert.equal(out.stats.kinetic_runs, e.n_kinetic_runs, 'runs of the reduce-then-retry loop');
-    assert.equal(out.events.spikes.length, e.spike_times.length);
-    out.events.spikes.forEach((ts, i) => assert.ok(Math.abs(ts - e.spike_times[i]) <= dt * 1.000001, `spike ${i + 1} at ${ts} vs ${e.spike_times[i]}`));
+    // the reference lists the output rows in which the spike count rises (and, in the range
+    // audit, by how much: with a hairline band two spikes can fall into one row); the port
+    // lists one row time per spike
+    const refSpikes = e.spike_times.flatMap((ts, i) => Array(e.spike_counts?.[i] ?? 1).fill(ts));
+    assert.equal(out.events.spikes.length, refSpikes.length, 'spikes of the accepted run');
+    out.events.spikes.forEach((ts, i) => assert.ok(Math.abs(ts - refSpikes[i]) <= dt * 1.000001, `spike ${i + 1} at ${ts} vs ${refSpikes[i]}`));
     assert.equal(out.events.spike_times.length, e.n_spikes_end);
     out.events.spike_times.forEach((ts, i) => assert.ok(ts <= out.events.spikes[i] + 1e-9 && ts > out.events.spikes[i] - dt - 1e-9, 'event instant lies in the step before its row'));
     assert.ok(Math.abs(out.results.aeration_end - e.tau_stop_aeration) <= dt * 1.000001, 'end of aeration');
@@ -261,11 +273,15 @@ for (const c of REF?.cases ?? []) {
         assert.ok(relDiff(out.results[key], ref, floor) <= RESULT_LIMIT, `${key}: ${out.results[key]} vs ${ref}`);
       }
     }
-    summary.push({ id: c.id, ms, worst, steps: out.stats.steps, runs: out.stats.kinetic_runs, exact });
     t.diagnostic(`worst ${(100 * worst).toExponential(2)} % of range (${where}); tau ${out.results.tau.toFixed(4)} h `
       + `(RoadRunner ${e.tau.toFixed(4)}${exact ? ', same row' : ''}); ${out.results.n_spikes} spikes; `
       + `${out.stats.kinetic_runs} kinetic run(s), ${out.stats.steps} steps, ${ms.toFixed(1)} ms`);
-  });
+    return { id: c.id, ms, worst, steps: out.stats.steps, runs: out.stats.kinetic_runs, exact, status: out.status };
+}
+
+const summary = [];
+for (const c of REF?.cases ?? []) {
+  test(`reference case ${c.id}`, (t) => { summary.push(checkReferenceCase(c, t)); });
 }
 
 test(`timing budget: every reference call (retries included) stays under ${BUDGET_MS} ms${STRICT_TIMING ? '' : ' (loose bound; strict: tests/kinetics_bench.mjs)'}`, { skip: !REF }, (t) => {
@@ -279,6 +295,71 @@ test(`timing budget: every reference call (retries included) stays under ${BUDGE
   for (const s of summary) assert.ok(s.ms < BUDGET_MS, `${s.id}: ${s.ms.toFixed(1)} ms`);
   for (const s of single) assert.ok(s.ms < BUDGET_MS / 2, `${s.id}: single run took ${s.ms.toFixed(1)} ms`);
   assert.ok(summary.filter((s) => s.exact).length === summary.length, 'tau lands on RoadRunner\'s row in every case');
+});
+
+// ------------------------------------------------- range audit (every slider end)
+test('range audit file is present and made with the reference integrator', () => {
+  assert.ok(AUDIT, 'data/kinetics_range_audit.json is missing: run tests/make_range_audit_cases.mjs, then tests/make_kinetics_reference.py --audit');
+  assert.ok(AUDIT.cases.length >= 150, `${AUDIT.cases.length} cases`);
+  assert.equal(AUDIT.meta.integrator.name, 'cvode');
+  assert.equal(new Set(AUDIT.cases.map((c) => c.id)).size, AUDIT.cases.length, 'case ids are unique');
+});
+
+const auditSummary = [];
+const AUDIT_GROUPS = [...new Set((AUDIT?.cases ?? []).map((c) => c.group ?? 'other'))];
+for (const group of AUDIT_GROUPS) {
+  const cases = AUDIT.cases.filter((c) => (c.group ?? 'other') === group);
+  test(`range audit, ${group}: ${cases.length} RoadRunner runs at the ends of the lab's input ranges`, async (t) => {
+    for (const c of cases) {
+      await t.test(c.id, (tt) => { auditSummary.push({ group, ...checkReferenceCase(c, tt, 1) }); });
+    }
+  });
+}
+
+test('range audit: every case agrees with RoadRunner; tau lands on its row', { skip: !AUDIT }, (t) => {
+  assert.equal(auditSummary.length, AUDIT.cases.length);
+  const worst = auditSummary.reduce((a, b) => (b.worst > a.worst ? b : a));
+  const offRow = auditSummary.filter((s) => !s.exact);
+  const statuses = {};
+  for (const s of auditSummary) statuses[s.status] = (statuses[s.status] ?? 0) + 1;
+  t.diagnostic(`${auditSummary.length} cases; statuses ${JSON.stringify(statuses)}; worst trajectory deviation `
+    + `${(100 * worst.worst).toExponential(2)} % of range (${worst.id}); tau one output row away from RoadRunner in ${offRow.length} `
+    + `case(s)${offRow.length ? `: ${offRow.map((s) => s.id).join(', ')}` : ''}`);
+  // a tau one row off is inside the stated tolerance of tau (one output step), but it must stay rare
+  assert.ok(offRow.length <= Math.ceil(0.02 * auditSummary.length), `${offRow.length} cases with tau on a neighbouring row`);
+});
+
+// ------------------------------------------ the spike threshold cannot be zero
+// With a threshold of 0 g/L the spike fires when glucose "reaches" a level it only approaches
+// asymptotically: RoadRunner's CVODE fires on integration noise, this port on its own, and the
+// two disagree by up to four output rows (2.8 % in tau, 1.1 % in titer, simulation-fidelity
+// review, round 1). From 0.001 g/L upward they agree to the printed digits; the minimum is 0.01.
+test('spike threshold: zero (or anything under the minimum) is refused when spikes are allowed', () => {
+  assert.equal(K.MIN_SPIKE_THRESHOLD, 0.01);
+  const meta = K.OPERATING_VARIABLES.find((p) => p.id === 'threshold_conc');
+  assert.equal(meta.min, K.MIN_SPIKE_THRESHOLD, 'the suggested range starts at the minimum');
+  assert.match(meta.meaning, /zero/i, 'the description says why it cannot be zero');
+  for (const threshold of [0, 1e-12, 0.001, 0.0099, -1]) {
+    for (const cap of [1, 5, 50]) {
+      const out = K.simulateBatch({ feeding: { threshold_conc: threshold, max_n_spikes: cap } });
+      assert.equal(out.status, 'invalid_input', `threshold ${threshold}, cap ${cap}`);
+      assert.equal(out.ok, false);
+      if (threshold >= 0) assert.match(out.message, /at least 0\.01 g\/L/);
+      assert.equal(out.t.length, 0, 'no trajectory is returned');
+    }
+  }
+  // the four combinations of the review, at zero
+  for (const c of (AUDIT?.cases ?? []).filter((k) => k.group === 'threshold')) {
+    const zero = K.simulateBatch({ ...c.inputs, feeding: { ...c.inputs.feeding, threshold_conc: 0 } });
+    assert.equal(zero.status, 'invalid_input', c.id);
+    assert.equal(c.inputs.feeding.threshold_conc, K.MIN_SPIKE_THRESHOLD, `${c.id} is run at the minimum`);
+  }
+  assert.ok(!AUDIT || AUDIT.cases.filter((k) => k.group === 'threshold').length >= 4, 'threshold cases at the minimum are in the audit');
+  // at the minimum, and without spikes (the threshold is then never read), the batch runs
+  assert.equal(K.simulateBatch({ feeding: { threshold_conc: K.MIN_SPIKE_THRESHOLD, max_n_spikes: 5 } }).status, 'ok');
+  const plain = K.simulateBatch({ feeding: { threshold_conc: 0, max_n_spikes: 0 } });
+  assert.equal(plain.status, 'ok', plain.message);
+  assert.equal(plain.results.n_spikes, 0);
 });
 
 test('a 500-point, 120 h batch (the interactive case) runs in a few ms', () => {
@@ -653,6 +734,8 @@ test('robustness: odd inputs return a status and a message, never throw', () => 
     [undefined, 'ok'],
     [null, 'ok'],
     [{ feeding: { threshold_conc: 250 } }, 'invalid_input'],                 // threshold above target
+    [{ feeding: { threshold_conc: 0 } }, 'invalid_input'],                   // ill-conditioned spike trigger
+    [{ feeding: { threshold_conc: 0, max_n_spikes: 0 } }, 'ok'],             // no spikes: the threshold is not read
     [{ feeding: { spike_conc: 200 } }, 'invalid_input'],                    // feed more dilute than the target
     [{ feeding: { tau_max: -5 } }, 'invalid_input'],
     [{ feeding: { tau_max: 0 } }, 'invalid_input'],
@@ -753,7 +836,7 @@ test('robustness: 400 random slider combinations', (t) => {
       parameters[p.id] = v;
     }
     const target = 20 + rnd() * 330;
-    const feeding = { target_conc: target, threshold_conc: rnd() < 0.2 ? 0 : target * rnd(),
+    const feeding = { target_conc: target, threshold_conc: rnd() < 0.2 ? K.MIN_SPIKE_THRESHOLD : Math.max(K.MIN_SPIKE_THRESHOLD, target * rnd()),
       spike_conc: rnd() < 0.15 ? target * (1.01 + rnd() * 0.2) : Math.max(target + 1, 300 + rnd() * 500),
       max_n_spikes: Math.floor(rnd() * 50), tau_max: 12 + rnd() * 228 };
     const aeration = { stage_1_max_time: rnd() < 0.2 ? null : rnd() * 60, stage_1_max_x: rnd() < 0.2 ? null : 0.5 + rnd() * 30 };

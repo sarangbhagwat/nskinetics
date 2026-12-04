@@ -101,22 +101,24 @@ export const EXERCISES = [
     course: 'balances', level: 1,
     scenarios: ['A', 'B', 'opt_PI_TRY_informed'],
     focus: 'V513',
-    prompt: 'How many kilograms of fuel ethanol (denatured) does the plant make per tonne of corn it receives?',
+    prompt: 'How many kilograms of ethanol (the ethanol contained in the fuel-ethanol product, excluding the denaturant) does the plant make per tonne of corn it receives? This is the basis of the inspector\'s ethanol yield.',
     data: [
       { label: 'Corn feed', path: 'stream.corn.F_mass', units: 'kg/h' },
-      { label: 'Fuel ethanol product', path: 'stream.ethanol.F_mass', units: 'kg/h' },
+      { label: 'Ethanol in the fuel-ethanol product', path: 'stream.ethanol.comp.Ethanol', units: 'kg/h' },
+      { label: 'Fuel-ethanol product stream (denatured)', path: 'stream.ethanol.F_mass', units: 'kg/h' },
     ],
-    hints: ['Both flows are per hour, so their ratio is per hour too.', 'Divide kg/h of ethanol by t/h of corn.'],
+    hints: ['Both flows are per hour, so their ratio is per hour too.', 'Divide kg/h of ethanol contained by t/h of corn.'],
     units: 'kg/t', tolerance: 0.01,
     calc: (v) => {
-      const corn = v('stream.corn.F_mass'), eth = v('stream.ethanol.F_mass');
+      const corn = v('stream.corn.F_mass'), eth = v('stream.ethanol.comp.Ethanol'), denat = v('stream.ethanol.F_mass');
       const x = eth / (corn / 1000);
       return {
         value: x,
         steps: [
           `Corn: ${f4(corn)} kg/h = ${f4(corn / 1000)} t/h.`,
-          `Ethanol per tonne = ${f4(eth)} / ${f4(corn / 1000)} = ${fmt(x, '1f')} kg/t.`,
-          'A US dry mill makes about 2.8–2.9 gal of ethanol per bushel (25.4 kg), i.e. roughly 330 kg/t; an engineered co-producer makes less ethanol because part of the sugar goes to isobutanol.',
+          `Ethanol per tonne = ${f4(eth)} / ${f4(corn / 1000)} = ${fmt(x, '1f')} kg/t (the inspector shows the same as ${fmt(x / 1000, '3f')} kg/kg of corn).`,
+          `On the denatured product stream it would be ${f4(denat)} / ${f4(corn / 1000)} = ${fmt(denat / (corn / 1000), '1f')} kg/t: state the basis whenever you quote a yield.`,
+          'A US dry mill makes about 2.8–2.9 gal of denatured ethanol per bushel (25.4 kg), i.e. roughly 330 kg/t on that basis; an engineered co-producer makes less ethanol because part of the sugar goes to isobutanol.',
         ],
       };
     },
@@ -213,23 +215,25 @@ export const EXERCISES = [
     course: 'balances', level: 2,
     scenarios: ['A', 'B', 'opt_PI_TRY_informed'],
     focus: 'PWC901',
-    prompt: 'Count as fresh water every liquid inlet to the plant that is at least 99 wt % water and is not supplied by the process water center (that water is recycled). How many kilograms of fresh water does the plant take in per kilogram of alcohol, on the same basis as the inspector\'s water-intake ratio? (Use the alcohol flows listed below: the ethanol product and the isobutanol product.) Then convert it to gallons of water per gallon of alcohol.',
+    prompt: 'Count as fresh water every liquid inlet to the plant that is at least 99 wt % water and is not supplied by the process water center (that water is recycled). How many kilograms of fresh water does the plant take in per kilogram of alcohol contained in the products, i.e. the ethanol and isobutanol in the product streams, excluding the denaturant and the little water they carry? This is the basis of the inspector\'s water-intake ratio. Then convert it to gallons of water per gallon of alcohol.',
     data: [
       { label: 'Cooling-tower make-up', path: 'stream.cooling_tower_makeup_water.F_mass', units: 'kg/h' },
       { label: 'Dilution water, initial-feed train', path: 'stream.dilution_water_1.F_mass', units: 'kg/h' },
       { label: 'Fire water', path: 'stream.fire_water.F_mass', units: 'kg/h' },
       { label: 'Process make-up water', path: 'stream.makeup_water.F_mass', units: 'kg/h' },
       { label: 'Boiler make-up', path: 'stream.boiler_makeup_water.F_mass', units: 'kg/h' },
-      { label: 'Fuel ethanol product (denatured)', path: 'tea.production.ethanol', units: 'kg/h' },
-      { label: 'Isobutanol product', path: 'tea.production.isobutanol', units: 'kg/h' },
+      { label: 'Ethanol in the fuel-ethanol product', path: 'stream.ethanol.comp.Ethanol', units: 'kg/h' },
+      { label: 'Fuel-ethanol product stream (denatured, for comparison)', path: 'stream.ethanol.F_mass', units: 'kg/h' },
+      { label: 'Isobutanol in the isobutanol product', path: 'stream.isobutanol.comp.Isobutanol', units: 'kg/h' },
     ],
-    given: ['Small water inlets (cleaning-in-place water, enzyme solutions, cooling-tower chemicals) add well under 1 %; the answer includes them.', 'Densities: water 0.998, ethanol 0.789, isobutanol 0.802 kg/L (take the denatured ethanol as 0.789).'],
-    hints: ['Add the water inlets, then divide by the two alcohol products together.', 'For gal/gal, convert each mass to a volume with its own density: the ratio is not the same as kg/kg.'],
+    given: ['Small water inlets (cleaning-in-place water, enzyme solutions, cooling-tower chemicals) add well under 1 %; the answer includes them.', 'Densities: water 0.998, ethanol 0.789, isobutanol 0.802 kg/L.'],
+    hints: ['Add the water inlets, then divide by the ethanol plus isobutanol contained in the products (not the denatured product stream).', 'For gal/gal, convert each mass to a volume with its own density: the ratio is not the same as kg/kg.'],
     units: 'kg/kg', tolerance: 0.02,
     calc: (v, data, sc) => {
       const inlets = freshWaterInlets(data, sc);
       const w = inlets.reduce((a, x) => a + x.water, 0);
-      const e = v('tea.production.ethanol'), i = v('tea.production.isobutanol');
+      const e = v('stream.ethanol.comp.Ethanol'), i = v('stream.isobutanol.comp.Isobutanol');
+      const denat = v('stream.ethanol.F_mass');
       const x = w / (e + i);
       const galRatio = (w / 0.998) / (e / 0.789 + i / 0.802);
       const big = inlets.filter((s) => s.water >= 1000).map((s) => `${s.id} ${f4(s.water)}`).join(', ');
@@ -238,7 +242,8 @@ export const EXERCISES = [
         value: x,
         steps: [
           `Fresh water (kg/h): ${big}${small > 0 ? `, plus ${f3(small)} in small inlets` : ''}; total ${f4(w)} kg/h.`,
-          `Alcohol product: ${f4(e)} + ${f4(i)} = ${f4(e + i)} kg/h, so ${fmt(x, '2f')} kg of water per kg of alcohol.`,
+          `Alcohol contained in the products: ${f4(e)} kg/h ethanol + ${f4(i)} kg/h isobutanol = ${f4(e + i)} kg/h, so ${fmt(x, '2f')} kg of water per kg of alcohol.`,
+          `Basis matters: dividing by the denatured fuel-ethanol stream (${f4(denat)} kg/h, which includes denaturant and some water) instead of the ethanol it contains would give ${fmt(w / (denat + i), '2f')} kg/kg. The inspector, like this answer, uses the alcohol contained.`,
           `By volume: (${f4(w)}/0.998 L/h) / (${f4(e)}/0.789 + ${f4(i)}/0.802 L/h) = ${fmt(galRatio, '2f')} gal of water per gal of alcohol; the kg/kg figure is ${fmt(x / galRatio, '2f')} times larger because water is denser than the alcohols.`,
           'Modern US dry mills report roughly 2.5–3 gal of water per gal of ethanol, most of it evaporated in the cooling tower. Two model features move this number: the cooling tower evaporates a fixed 1 % of the circulating water (likely an underestimate, see the cooling-tower exercise), and the dilution water of the fermentor feed is drawn fresh rather than from recycled process water.',
         ],
@@ -806,6 +811,7 @@ export const EXERCISES = [
         value: x,
         steps: [
           `${f4(Q)} kJ/h / ${f4(e)} kg/h = ${f3(x)} MJ/kg.`,
+          'Basis: this is per kg of ethanol in the beer-column distillate, a column-level ratio; the inspector\'s plant-level heating ratio divides all process heating by the alcohol contained in the products instead.',
           'Compare with ethanol\'s lower heating value, 26.8 MJ/kg. The duty scales with the water boiled up, which scales with the broth flow per kg of ethanol: doubling the titer roughly halves it. That is the energy argument for high-titer fermentation.',
         ],
       };

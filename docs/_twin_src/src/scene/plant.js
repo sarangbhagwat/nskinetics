@@ -33,8 +33,43 @@ function signature(st) {
   return s;
 }
 
+// Short stable hash of a signature (cyrb53), so the table of measured outlines stays small.
+function hash(str) {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+const keyOf = (unitId, state) => `${unitId}|${hash(signature(state))}`;
+
 const SLOT_ALLOWANCE = 0.04;         // m added to every envelope: rounding of the design signature
-const measured = new Map();          // `${unitId}|${signature}` -> {w, d, h}
+// Outline of a unit built from one design: `${unitId}|${hash of the signature}` -> {w, d, h}, and
+// `${unitId}|extra|${detail}` -> what the full detail adds. Measuring means building every unit
+// in every distinct design, which took most of the start-up time; so the table is computed at
+// build time (tools/gen_envelopes.mjs) and loaded with `preloadEnvelopes`. Whatever is not in
+// the table (the data or the library changed since) is measured here as before.
+const measured = new Map();
+const stats = { preloaded: 0, hits: 0, built: 0 };
+
+/** Load outlines computed at build time: {key: [w, d, h]}. */
+export function preloadEnvelopes(entries) {
+  for (const [key, v] of Object.entries(entries ?? {})) {
+    if (Array.isArray(v) && v.length === 3 && v.every((x) => Number.isFinite(x)) && !measured.has(key)) { measured.set(key, { w: v[0], d: v[1], h: v[2] }); stats.preloaded += 1; }
+  }
+}
+
+/** Everything measured so far, as {key: [w, d, h]} (what the generator writes). */
+export function envelopeEntries() {
+  const round = (x) => Math.round(x * 1e4) / 1e4;
+  return Object.fromEntries([...measured].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([k, m]) => [k, [round(m.w), round(m.d), round(m.h)]]));
+}
+
+/** {preloaded, hits, built}: outlines taken from the table and built at run time. */
+export const envelopeStats = () => ({ ...stats });
 
 function fallbackEquipment(unit, error) {
   const group = new THREE.Group();
@@ -145,14 +180,15 @@ export class Plant {
       const seen = new Set();
       for (const sc of this.data.scenarioIds) {
         const { state } = this.stateFor(unit.id, sc);
-        const sig = signature(state);
-        if (seen.has(sig)) continue;
-        seen.add(sig);
-        const key = `${unit.id}|${sig}`;
+        const key = keyOf(unit.id, state);
+        if (seen.has(key)) continue;
+        seen.add(key);
         let m = measured.get(key);
-        if (!m) {
+        if (m) stats.hits += 1;
+        else {
           m = outline(unit, state, 'low');
           measured.set(key, m);
+          stats.built += 1;
           if (tick && performance.now() - t0 > 12) { await tick(); t0 = performance.now(); }
         }
         w = Math.max(w, m.w); d = Math.max(d, m.d); h = Math.max(h, m.h);
@@ -163,7 +199,8 @@ export class Plant {
         extra = { w: 0, d: 0, h: 0 };
         if (this.detail !== 'low') {
           const { state } = this.stateFor(unit.id, this.data.scenarioIds[0]);
-          const lo = measured.get(`${unit.id}|${signature(state)}`), hi = outline(unit, state, this.detail);
+          const lo = measured.get(keyOf(unit.id, state)), hi = outline(unit, state, this.detail);
+          stats.built += 1;
           extra = { w: Math.max(0, hi.w - lo.w), d: Math.max(0, hi.d - lo.d), h: Math.max(0, hi.h - lo.h) };
         }
         measured.set(extraKey, extra);
@@ -223,7 +260,7 @@ export class Plant {
         changed.push(unit.id);
         if (this.cutawayId === unit.id) g.userData.setCutaway?.(true);
         if (this.fermentorFrame && g.userData.setFermentorFrame) g.userData.setFermentorFrame(this.fermentorFrame);
-        if (tick && performance.now() - t0 > 14) { await tick(); t0 = performance.now(); }
+        if (tick && performance.now() - t0 > 14) { await tick(changed.length, this.data.units.length); t0 = performance.now(); }
       }
       this.applyVisual(e);
     }
@@ -243,8 +280,8 @@ export class Plant {
     e.geo = {
       x, z, w, d, h: ud.height,
       ports: {
-        ins: (ud.ports.ins ?? []).map((p) => ({ p: tp(p.position), d: td(p.direction) })),
-        outs: (ud.ports.outs ?? []).map((p) => ({ p: tp(p.position), d: td(p.direction) })),
+        ins: (ud.ports.ins ?? []).map((p) => ({ p: tp(p.position), d: td(p.direction), medium: p.medium ?? 'fluid', shape: p.shape ?? 'nozzle' })),
+        outs: (ud.ports.outs ?? []).map((p) => ({ p: tp(p.position), d: td(p.direction), medium: p.medium ?? 'fluid', shape: p.shape ?? 'nozzle' })),
       },
     };
     e.box.min.set(x - w / 2, 0, z - d / 2);
@@ -346,6 +383,9 @@ export class Plant {
     for (const e of this.entries.values()) {
       if (!e.group.userData.fallback) setEquipmentTheme(e.group, theme);
       this.applyVisual(e, true);
+      // Some colours (liquids coloured from the composition) are baked for the theme when a unit is
+      // built: mark the unit so the next build() makes it afresh and both themes look the same.
+      e.sig = null;
     }
   }
 

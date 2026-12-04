@@ -199,7 +199,10 @@ export function initTours(rt) {
       if (!tour) return false;
       opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       api.focusNext = true;
-      const ok = session.start(tour, stop);
+      // the player is about to be on screen: it states a scenario switch itself
+      rt.playerOpening = open;
+      let ok = false;
+      try { ok = session.start(tour, stop); } finally { rt.playerOpening = false; }
       if (ok && open) rt.openWorkspace(WORKSPACES.tours);
       return ok;
     },
@@ -427,7 +430,7 @@ export function mountTours(el, rt) {
     if (stop.focus && rt.refExists(stop.focus)) {
       els.chips.append(h('button', {
         type: 'button', class: 'lrn-meta__item lrn-meta__btn', title: 'Show it in the 3D view again',
-        onclick: () => { ctl.pauseAuto(); rt.show(stop.focus); },
+        onclick: () => { ctl.pauseAuto(); if (!session.lookAgain()) rt.show(stop.focus); },
       }, icon('locate'), rt.refTitle(stop.focus)));
     }
     if (v.overlay && v.overlay !== 'none') {
@@ -494,7 +497,7 @@ export function mountTours(el, rt) {
   rt.bus.on('state:scenario', () => { if (session.active && !session.isApplying && els) renderStop(); });
   rt.progress.on((what) => { if (!session.active && (what.kind === 'reset' || what.kind === 'tour')) catalogue(); });
 
-  rt.playerShown = () => !!els && els.el.isConnected && root.offsetParent !== null;
+  rt.playerShown = () => root.offsetParent !== null;
   if (session.active) { player(); renderStop({ focus: false }); } else catalogue();
 
   return {

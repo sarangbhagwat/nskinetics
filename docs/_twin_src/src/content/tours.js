@@ -95,8 +95,8 @@ export const TOURS = [
         focus: { type: 'unit', id: 'V513' },
         highlight: { units: ['V511', 'V509', 'MX4', 'V513'], streams: ['denaturant', 'ethanol'] },
         overlay: 'ethanol',
-        text: 'A small amount of gasoline-like denaturant is blended in, and the plant ships {{stream.ethanol.F_mass | t/h | 1f}} t/h of fuel ethanol. That is {{stream.ethanol.F_mass | kt/y | 0f}} kt per year from {{stream.corn.F_mass | kt/y | 0f}} kt of corn.',
-        question: { prompt: 'How many kilograms of fuel ethanol does the plant make per tonne of corn?', answer: 'About {{stream.ethanol.F_mass | sig3}} kg/h ÷ {{stream.corn.F_mass | t/h | sig3}} t/h. Work it out; the ethanol-per-tonne exercise gives the check.' },
+        text: 'A small amount of gasoline-like denaturant is blended in, and the plant ships {{stream.ethanol.F_mass | t/h | 1f}} t/h of fuel ethanol, of which {{stream.ethanol.comp.Ethanol | t/h | 1f}} t/h is ethanol (the inspector\'s per-kg-alcohol ratios use that contained ethanol). That is {{stream.ethanol.F_mass | kt/y | 0f}} kt per year from {{stream.corn.F_mass | kt/y | 0f}} kt of corn.',
+        question: { prompt: 'How many kilograms of ethanol (contained in the fuel-ethanol product, excluding the denaturant) does the plant make per tonne of corn?', answer: 'About {{stream.ethanol.comp.Ethanol | sig3}} kg/h ÷ {{stream.corn.F_mass | t/h | sig3}} t/h. Work it out; the ethanol-per-tonne exercise gives the check.' },
       },
       {
         title: 'Co-products: DDGS and corn oil',

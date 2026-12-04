@@ -234,7 +234,7 @@ export function createLab(el, ctx) {
     plantData: () => data.raw, scenario: () => S.scenario, scenarioId: () => S.scenarioId,
     unitState: () => data.unitState(FERMENTOR, S.scenarioId), unit: () => data.unit(FERMENTOR),
     edits: () => S.edits, values: () => S.resolved?.values ?? {}, run: () => S.run, baseRun: () => S.baseRun,
-    minFont: () => chartLayout().minFont,
+    minFont: () => chartLayout().minFont, inoculum: () => S.resolved?.inoculum ?? 'held',
     resetNonFeeding: () => {
       S.edits = Object.fromEntries(Object.entries(S.edits).filter(([k]) => k === 'feeding.target_conc' || k === 'feeding.max_n_spikes'));
       invalidate();
@@ -318,7 +318,7 @@ export function createLab(el, ctx) {
     if (S.tab === 'plant') plantView.update();
     if (S.tab === 'experiments') experiments.update();
     const st = S.run?.stats ?? {};
-    modelNote.textContent = `Model: ${S.scenario.kinetics?.model?.name ?? 'fed-batch yeast kinetics'}, integrated in your browser (${fix(S.simMs, 0)} ms${isNum(st.kinetic_runs) ? `, ${st.kinetic_runs} integration${st.kinetic_runs === 1 ? '' : 's'}` : ''}). Concentrations are per litre of water. “Plant” is the batch exported from the flowsheet for this scenario.`;
+    modelNote.textContent = `Model: ${S.scenario.kinetics?.model?.name ?? 'fed-batch yeast kinetics'}, integrated in your browser (${fix(S.simMs, 0)} ms${isNum(st.kinetic_runs) ? `, ${st.kinetic_runs} integration${st.kinetic_runs === 1 ? '' : 's'}` : ''}). Your batch is computed here by a JavaScript port of the fermentor’s kinetic model, tested against RoadRunner, the solver the flowsheet uses. “Plant” (dashed) is the batch exported from the BioSTEAM flowsheet for this scenario. The Plant tab marks each number as exported, computed here, or estimated. Concentrations are per litre of water.`;
     if (held?.isConnected) {
       const shift = held.getBoundingClientRect().top - heldTop;
       if (Math.abs(shift) >= 1) {
@@ -407,8 +407,8 @@ export function createLab(el, ctx) {
     const runs = [{ id: 'main', label: 'This batch', short: 'This', kind: 'main', run: S.run }];
     // the exported trajectory where it has every series of the chart, else the same inputs recomputed here
     const exported = plantRun();
-    if (S.showPlant && keys.every((k) => exported.series?.[k])) runs.push({ id: 'plant', label: 'Plant: the scenario as exported', short: 'Plant', kind: 'plant', run: exported });
-    else if (S.showPlant && has(S.baseRun)) runs.push({ id: 'plant', label: 'Plant inputs, recomputed', short: 'Plant', kind: 'plant', run: S.baseRun });
+    if (S.showPlant && keys.every((k) => exported.series?.[k])) runs.push({ id: 'plant', label: 'Plant: exported from the flowsheet', short: 'Plant', kind: 'plant', run: exported });
+    else if (S.showPlant && has(S.baseRun)) runs.push({ id: 'plant', label: 'Plant inputs, recomputed here', short: 'Plant', kind: 'plant', run: S.baseRun });
     S.pins.forEach((p, i) => { if (has(p.run)) runs.push({ id: p.id, label: p.name, short: `Pin ${i + 1}`, kind: 'pin', slot: i, run: p.run }); });
     return runs;
   }

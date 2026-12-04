@@ -4,6 +4,7 @@
 //   node build.mjs --out some/file.html (any path)
 //   node build.mjs --entry src/dev/scene_dev.js --out /tmp/x.html   (dev harness)
 //   node build.mjs --no-minify          (readable bundle, for debugging)
+//   node build.mjs --no-generate        (do not refresh src/scene/generated/envelopes.json first)
 //
 // The bundle inlines three.js, every src/ module, the stylesheet(s) imported
 // from JS and data/*.json, so the page works from file://, from the docs
@@ -23,6 +24,16 @@ const entry = resolve(here, opt('entry', 'src/main.js'));
 const out = resolve(opt('out', resolve(here, '../source/_static/digital_twin.html')));
 const template = resolve(here, opt('template', 'template.html'));
 const minify = !args.includes('--no-minify');
+
+// The outline table of the equipment is generated (and committed); bring it up
+// to date when the plant data or the equipment library changed. Without it the
+// app still works: it measures at start-up what the table lacks.
+if (!args.includes('--no-generate')) {
+  try {
+    const { ensureEnvelopes } = await import('./tools/gen_envelopes.mjs');
+    await ensureEnvelopes();
+  } catch (err) { console.warn(`gen_envelopes failed (the app will measure at start-up): ${err?.message ?? err}`); }
+}
 
 const result = await build({
   entryPoints: [entry],

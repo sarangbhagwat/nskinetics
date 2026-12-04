@@ -16,6 +16,8 @@
 //   #kind=pump            only units of one kind
 //   #kinds=1              one representative unit per kind
 //   #theme=dark  #cutaway=1  #detail=low  #scenario=B  #ports=1  #labels=0
+//   #notes=1              list the drawing notes (userData.notes) of the units
+//   #ghost=1              draw every unit as an idle (ghosted) one
 //   #best=0               size inactive units from the selected scenario only
 //                         (default: from the first scenario where they are active)
 //   #animate=0  #shadows=0  #az=35&el=22&dist=1   (automation / screenshots)
@@ -25,7 +27,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import plantData from '../../data/plant_data.json';
 import {
-  KINDS, buildEquipment, kindOf, tintEquipment, setGhost, setEquipmentTheme, disposeEquipment, bestUnitState,
+  KINDS, CUTAWAY_KINDS, supportsCutaway, buildEquipment, measureEquipment, kindOf, tintEquipment, setGhost,
+  setEquipmentTheme, disposeEquipment, bestUnitState,
 } from '../equipment/index.js';
 
 // ---------------------------------------------------------------- data
@@ -69,6 +72,8 @@ const state = {
   labels: params.labels !== '0',
   animate: params.animate !== '0',
   best: params.best !== '0',          // size bypassed units from a scenario where they run
+  notes: params.notes === '1',        // list the drawing notes (userData.notes) of the units shown
+  ghost: params.ghost === '1',        // draw every unit as the scene draws an idle one
 };
 
 // ---------------------------------------------------------------- page
@@ -81,6 +86,11 @@ bar.style.cssText = 'position:absolute;z-index:2;left:8px;top:8px;display:flex;g
 const readout = document.createElement('span');
 readout.style.cssText = 'font:12px ui-monospace,monospace;margin-left:6px';
 root.appendChild(bar);
+
+const notesPanel = document.createElement('div');
+notesPanel.style.cssText = 'position:absolute;z-index:2;left:8px;bottom:8px;max-width:min(720px,70vw);max-height:45vh;overflow:auto;'
+  + 'padding:8px 10px;border-radius:8px;background:rgba(20,26,32,.86);color:#e8eef3;font:12px/1.45 system-ui,sans-serif;display:none';
+root.appendChild(notesPanel);
 
 function button(label, onClick) {
   const el = document.createElement('button');
@@ -172,12 +182,16 @@ function selectedUnits() {
 
 function portMarkers(group) {
   const g = new THREE.Group();
+  // ports by medium: a ball for a pipe connection, a cube for a solids chute, a ring for a gas opening
   const mk = (p, color) => {
     const len = 1.2;
     const arrow = new THREE.ArrowHelper(p.direction, p.position, len, color, 0.35, 0.2);
     g.add(arrow);
-    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), new THREE.MeshBasicMaterial({ color }));
+    const geo = p.medium === 'solids' ? new THREE.BoxGeometry(0.22, 0.22, 0.22)
+      : p.medium === 'gas' ? new THREE.TorusGeometry(0.13, 0.035, 6, 14) : new THREE.SphereGeometry(0.09, 10, 8);
+    const dot = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color }));
     dot.position.copy(p.position);
+    if (p.medium === 'gas') dot.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), p.direction);
     g.add(dot);
   };
   for (const p of group.userData.ports.ins) mk(p, 0x1f8fff);
@@ -223,9 +237,39 @@ function rebuild() {
     pg.visible = state.ports;
     holder.add(pg);
     if (state.cutaway) it.group.userData.setCutaway(true);
-    items.set(it.unit.id, { unit: it.unit, group: it.group, label, portsGroup: pg });
+    if (state.ghost) setGhost(it.group, true);
+    // named anchors (e.g. the fermentor's lab-batch tank): a small tag at the published point
+    const tags = [];
+    for (const [name, p] of Object.entries(it.group.userData.anchors ?? {})) {
+      const tag = labelSprite(name === 'labBatch' ? 'lab batch' : name);
+      tag.position.copy(p).add(it.group.position);
+      tag.visible = state.labels;
+      tag.userData.small = true;
+      holder.add(tag);
+      tags.push(tag);
+    }
+    items.set(it.unit.id, { unit: it.unit, group: it.group, label, portsGroup: pg, tags });
   }
+  showNotes();
   frame();
+}
+
+function showNotes() {
+  notesPanel.style.display = state.notes ? 'block' : 'none';
+  if (!state.notes) return;
+  notesPanel.textContent = '';
+  const list = [...items.values()].slice(0, 12);
+  for (const it of list) {
+    const h = document.createElement('div');
+    h.style.cssText = 'font-weight:600;margin-top:4px';
+    h.textContent = `${it.unit.label ?? it.unit.id} (${it.group.userData.kind}) - drawing notes`;
+    notesPanel.appendChild(h);
+    const ul = document.createElement('ul');
+    ul.style.cssText = 'margin:2px 0 2px 16px;padding:0';
+    for (const n of it.group.userData.notes) { const li = document.createElement('li'); li.textContent = n; ul.appendChild(li); }
+    notesPanel.appendChild(ul);
+  }
+  if (items.size > list.length) { const more = document.createElement('div'); more.textContent = `... and ${items.size - list.length} more units (select fewer with #unit= or #kind=)`; notesPanel.appendChild(more); }
 }
 
 function boundsOf(ids) {
@@ -285,6 +329,10 @@ function render() {
     const d = camera.position.distanceTo(it.label.position);
     const s = Math.min(d * 0.028, items.size > 12 ? 2.4 : Infinity);
     it.label.scale.set(s * it.label.userData.aspect, s, 1);
+    for (const tag of it.tags) {
+      const st = Math.min(camera.position.distanceTo(tag.position) * 0.02, items.size > 12 ? 1.8 : Infinity);
+      tag.scale.set(st * tag.userData.aspect, st, 1);
+    }
   }
   renderer.render(scene, camera);
 }
@@ -304,7 +352,9 @@ button('Theme', () => { api.setTheme(state.theme === 'dark' ? 'light' : 'dark');
 button('Cutaway', () => { api.setCutaway(!state.cutaway); });
 button('Detail', () => { state.detail = state.detail === 'high' ? 'low' : 'high'; rebuild(); });
 button('Ports', () => { state.ports = !state.ports; for (const it of items.values()) it.portsGroup.visible = state.ports; });
-button('Labels', () => { state.labels = !state.labels; for (const it of items.values()) it.label.visible = state.labels; });
+button('Labels', () => { api.setLabels(!state.labels); });
+button('Notes', () => { state.notes = !state.notes; showNotes(); });
+button('Ghost', () => { api.ghostAll(!state.ghost); });
 button('Animate', () => { state.animate = !state.animate; });
 if (!Array.isArray(plantData) && Object.keys(data.scenarios).length > 1) {
   const sel = document.createElement('select');
@@ -335,7 +385,10 @@ const api = {
     for (const it of items.values()) it.group.userData.setCutaway(state.cutaway);
     render();
   },
-  setLabels(on) { state.labels = !!on; for (const it of items.values()) it.label.visible = state.labels; render(); },
+  setLabels(on) { state.labels = !!on; for (const it of items.values()) { it.label.visible = state.labels; for (const t of it.tags) t.visible = state.labels; } render(); },
+  setNotes(on) { state.notes = !!on; showNotes(); },
+  ghostAll(on) { state.ghost = !!on; for (const it of items.values()) setGhost(it.group, state.ghost); render(); },
+  CUTAWAY_KINDS, supportsCutaway, measureEquipment,
   setPorts(on) { state.ports = !!on; for (const it of items.values()) it.portsGroup.visible = state.ports; render(); },
   setAnimate(on) { state.animate = !!on; },
   setFlowing(on) { flowing = !!on; },
@@ -349,7 +402,11 @@ const api = {
     const i = renderer.info;
     return { drawCalls: i.render.calls, triangles: i.render.triangles, geometries: i.memory.geometries, programs: i.programs?.length ?? 0 };
   },
-  /** Contract check of every built unit: ports, bounds, footprint. */
+  /**
+   * Contract check of every built unit: ports (count, unit directions, on
+   * the equipment, medium and shape), bounds and footprint, cutaway support
+   * against CUTAWAY_KINDS, at least one drawing note.
+   */
   report() {
     const rows = [];
     for (const [id, it] of items) {
@@ -365,6 +422,9 @@ const api = {
       // a port should sit on (or just outside) the equipment, never far away
       const grown = box.clone().expandByScalar(0.5);
       const strayPorts = all.filter((p) => !grown.containsPoint(p.position)).length;
+      const portMeta = all.every((p) => ['fluid', 'solids', 'gas'].includes(p.medium) && ['nozzle', 'chute', 'opening'].includes(p.shape));
+      // the envelope is that of the high-detail model: a low-detail one may sit a little inside it
+      const tol = state.detail === 'low' ? 0.5 : 0.02;
       let tris = 0, calls = 0;
       it.group.traverse((o) => {
         if (!o.isMesh || !o.visible) return;
@@ -378,9 +438,12 @@ const api = {
       rows.push({
         id, kind: ud.kind, w: ud.footprint.w, d: ud.footprint.d, h: ud.height,
         bw: size.x, bd: size.z, bh: box.max.y, minY: box.min.y,
-        centred: Math.abs(box.min.x + box.max.x) < 0.02 && Math.abs(box.min.z + box.max.z) < 0.02,
-        sizeOK: Math.abs(size.x - ud.footprint.w) < 0.02 && Math.abs(size.z - ud.footprint.d) < 0.02 && Math.abs(box.max.y - ud.height) < 0.02,
-        finite, portsOK, fallbackPorts, badDir, strayPorts, tris: Math.round(tris), calls,
+        centred: Math.abs(box.min.x + box.max.x) < tol && Math.abs(box.min.z + box.max.z) < tol,
+        sizeOK: Math.abs(size.x - ud.footprint.w) < tol && Math.abs(size.z - ud.footprint.d) < tol && Math.abs(box.max.y - ud.height) < tol,
+        finite, portsOK, fallbackPorts, badDir, strayPorts, portMeta, tris: Math.round(tris), calls,
+        cutawayListed: supportsCutaway(ud.kind) === ud.hasCutaway, notesOK: ud.notes.length > 0,
+        solidsPorts: all.filter((p) => p.medium === 'solids').length, gasPorts: all.filter((p) => p.medium === 'gas').length,
+        anchors: Object.keys(ud.anchors ?? {}), designActive: ud.designActive,
         nIn: it.unit.ins.length, nOut: it.unit.outs.length, hasCutaway: ud.hasCutaway, hasUpdate: typeof ud.update === 'function',
         info: ud.info, notes: ud.notes,
       });

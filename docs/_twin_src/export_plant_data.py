@@ -28,7 +28,8 @@ Usage
 Needs NSKinetics with the ``isobutanol`` extra. About one minute per scenario
 once the numba caches are warm (several minutes the first time); the full
 export (ten scenarios, the phase-equilibrium curves and the two
-feeding-strategy surfaces of ``SURFACE_GRIDS``) takes about half an hour.
+feeding-strategy surfaces of ``SURFACE_GRIDS``) takes about 45 minutes on an
+idle machine.
 ``--scenarios`` alone leaves the surfaces out unless ``--feeding-surface``
 names them.
 
@@ -233,13 +234,28 @@ magnitudes below 1e-12 are written as 0; non-finite numbers as ``null``.
     target: target - offset), ``spike_conc``, ``tau_max``, ``indexing``,
     ``status`` (``ok`` / ``failed`` / ``not_run`` per grid point),
     ``messages {"i,j": reason}``, ``metrics {name: [[...]]}`` (null where
-    the point is not ok), ``units``, ``definitions``, ``baseline_point``
-    (``target_conc``, ``max_n_spikes``, ``threshold_conc``, ``index``,
-    ``metrics``: the baseline simulated before the grid, and
+    the point is not ok; continuous outcomes, among them ``reactor_volume``,
+    m3 of one fermentor), ``discrete {n_spikes, number_of_reactors,
+    plant_state}`` (integer outcomes of each node, same indexing, null where
+    the point is not ok) and ``plant_states[]``: the distinct sets of
+    switched-off units met on the grid, each ``{inactive_units,
+    bypassed_units, changed_units}`` (unit ids with ``active`` false, with
+    ``extra.bypassed`` true, and with either flag different from
+    ``plant_states[0]``, which is the state of the baseline strategy).
+    The response is discontinuous between two nodes whose ``discrete``
+    values differ, so interpolate only between nodes where all three agree.
+    ``tau_step`` (h): tau is always a row of the kinetic model's output grid
+    (``tau_max`` / 999 = 0.120 h apart); the model has no finer tau.
+    ``units``, ``definitions``, ``baseline_point`` (``target_conc``,
+    ``max_n_spikes``, ``threshold_conc``, ``index``, ``metrics`` and
+    ``discrete``: the baseline simulated before the grid, and
     ``metrics_resimulated_last``: simulated once more after it; with the grid
     point itself that is three simulations of one strategy, alike to the
     recycle tolerance, about 2e-5), ``counts``, ``simulation_seconds`` and
-    ``notes``. See ``run_surface_worker``.
+    ``notes``. The grid is ``SURFACE_GRIDS``: the nodes of
+    ``refine_target_conc`` are simulated after the others, so refining the
+    grid does not change the nodes it already had. See
+    ``run_surface_worker``.
 
 A second file, ``data/fermentation_reference.json`` (``--reference-out``),
 holds the full RoadRunner state trajectory of ``V406`` per scenario at 8
@@ -2416,13 +2432,20 @@ def run_thermo_worker(part_path):
 
 #: Default grids of the feeding-strategy surfaces: glucose target
 #: concentrations [g/L] and spike caps. The scenario's own target and cap are
-#: inserted so that its baseline is a grid point.
+#: inserted so that its baseline is a grid point. ``refine_target_conc`` are
+#: targets added later, near the baseline; they are simulated AFTER the nodes
+#: of ``target_conc``, in the order those always had, so that refining a grid
+#: leaves the values of its earlier nodes as they were (a node's result
+#: depends, at the level of the recycle tolerance, on the nodes simulated
+#: before it).
 SURFACE_GRIDS = {
     'A': {'target_conc': (60, 80, 100, 120, 140, 160, 180, 200, 210, 230, 240, 250,
                           265, 280, 300, 330, 360, 400),
+          'refine_target_conc': (190, 205, 215, 226, 235, 245, 255),
           'max_n_spikes': (0, 1, 2, 3, 4, 5, 7, 10, 16)},
     'opt_PI_TRY_informed': {
         'target_conc': (100, 120, 140, 160, 170, 180, 205, 220, 240, 260, 290, 320),
+        'refine_target_conc': (175, 187, 200, 212),
         'max_n_spikes': (0, 1, 2, 3, 5, 8)},
 }
 #: name -> (units, description) of the surface metrics.
@@ -2445,10 +2468,19 @@ SURFACE_METRICS = {
     'TCI': ('$', 'total capital investment'),
     'installed_equipment_cost': ('$', 'installed equipment cost'),
     'AOC': ('$/y', 'annual operating cost'),
+    'reactor_volume': ('m3', 'volume of one fermentor of V406 (it steps when '
+                             'discrete.number_of_reactors does)'),
+}
+#: name -> description of the integer outcomes of a node (``discrete``).
+SURFACE_DISCRETE = {
+    'n_spikes': 'glucose spikes actually fired (metrics.n_spikes as an integer)',
+    'number_of_reactors': 'fermentors of V406 (design "Number of reactors")',
+    'plant_state': 'index into plant_states: which units are inactive or bypassed',
 }
 
 
-def run_surface_worker(scenario, part_path, targets=None, caps=None, budget_min=25.0):
+def run_surface_worker(scenario, part_path, targets=None, caps=None, budget_min=90.0,
+                       refine_targets=None):
     """Re-simulate the whole flowsheet over a grid of feeding strategies of
     one scenario (in THIS process) and write the response surface.
 
@@ -2460,9 +2492,20 @@ def run_surface_worker(scenario, part_path, targets=None, caps=None, budget_min=
     ``solve_TEA()``, the calls of the package's feeding sweep
     (``analyses/feeding_strategies/evaluate_feeding_strategies.py``), and it
     is kept only if the flowsheet converged and the fermentor's spike-feed
-    balance closed. Points are visited outward from the baseline; when
-    `budget_min` runs out the rest are left ``not_run``. The baseline is
-    simulated first and again last, to show the surface is a state function.
+    balance closed. Points are visited outward from the baseline (the nodes
+    of `targets` first, then those of `refine_targets`); when `budget_min`
+    runs out the rest are left ``not_run``. The baseline is simulated first
+    and again last: the three simulations of it (first, as a grid node, last)
+    agree to the recycle tolerance, about 2e-5.
+
+    Besides the continuous ``metrics`` every node carries the integer
+    outcomes behind the jumps of the response (``discrete``): the spikes
+    fired, the number of fermentors and the index of its plant state, i.e.
+    of the set of units that are inactive or bypassed there (the same flags,
+    from the same code, as ``scenarios[id].units[uid].active`` and
+    ``extra.bypassed``). Between two nodes with different ``discrete``
+    values the response is not continuous. tau is always a row of the
+    kinetic model's output grid (``tau_step`` apart), never in between.
     """
     import warnings
     warnings.filterwarnings('ignore')
@@ -2474,15 +2517,43 @@ def run_surface_worker(scenario, part_path, targets=None, caps=None, budget_min=
     bundle = scenarios.load_scenario(scenario)
     spec = bundle['spec']
     V406, tea, stream = bundle['V406'], sm.corn_EtOH_IBO_sys_tea, sm.f.stream
+    system = sm.corn_EtOH_IBO_sys
+    topo = build_topology(system, sm.unit_groups, Collector())
+    unit_order = [r['id'] for r in topo['units']]
     grid = SURFACE_GRIDS.get(scenario, SURFACE_GRIDS['A'])
     base_target, base_cap = float(spec.target_conc), int(spec.max_n_spikes)
     offset = base_target - float(spec.threshold_conc)
-    targets = sorted({float(i) for i in (targets or grid['target_conc'])} | {base_target})
+    if targets is None and refine_targets is None:
+        refine_targets = grid.get('refine_target_conc', ())
+    first_targets = sorted({float(i) for i in (targets or grid['target_conc'])} | {base_target})
+    targets = sorted({*first_targets, *(float(i) for i in (refine_targets or ()))})
     caps = sorted({int(i) for i in (caps or grid['max_n_spikes'])} | {base_cap})
     nT, nC = len(targets), len(caps)
     metrics = {name: [[None] * nC for _ in range(nT)] for name in SURFACE_METRICS}
+    discrete = {name: [[None] * nC for _ in range(nT)] for name in SURFACE_DISCRETE}
     status = [['not_run'] * nC for _ in range(nT)]
     messages, seconds = {}, [[None] * nC for _ in range(nT)]
+    plant_states, state_keys = [], {}
+
+    def plant_state():
+        """Index (into plant_states) of the set of inactive and of bypassed
+        units of the flowsheet as it stands, by the rules of extract_units."""
+        records, _ = extract_units(system, topo, Collector())
+        inactive = [ID for ID in unit_order if not records[ID]['active']]
+        bypassed = [ID for ID in unit_order if records[ID]['extra'].get('bypassed')]
+        key = (tuple(inactive), tuple(bypassed))
+        if key not in state_keys:
+            state_keys[key] = len(plant_states)
+            if plant_states:
+                first = plant_states[0]
+                changed = [ID for ID in unit_order
+                           if (ID in inactive) != (ID in first['inactive_units'])
+                           or (ID in bypassed) != (ID in first['bypassed_units'])]
+            else:
+                changed = []
+            plant_states.append({'inactive_units': inactive, 'bypassed_units': bypassed,
+                                 'changed_units': changed})
+        return state_keys[key]
 
     def evaluate(target, cap):
         """Simulate one feeding strategy; return (metrics, failure reason)."""
@@ -2514,8 +2585,19 @@ def run_surface_worker(scenario, part_path, targets=None, caps=None, budget_min=
             'MPSP_isobutanol': solution['MPSPs']['isobutanol'],
             'IRR': solution['IRR'], 'NPV': tea.NPV, 'TCI': tea.TCI,
             'installed_equipment_cost': tea.installed_equipment_cost, 'AOC': tea.AOC,
+            'reactor_volume': V406.design_results.get('Reactor volume'),
         }
-        return {k: (None if v is None else float(v)) for k, v in point.items()}, reason
+        point = {k: (None if v is None else float(v)) for k, v in point.items()}
+        if reason is None:
+            point['discrete'] = {
+                'n_spikes': int(round(d['curr_n_glu_spikes'])),
+                'number_of_reactors': int(round(V406.design_results['Number of reactors'])),
+                'plant_state': plant_state(),
+            }
+        return point, reason
+
+    def without_discrete(point):
+        return None if point is None else {k: v for k, v in point.items() if k != 'discrete'}
 
     def part(done, baseline_first, baseline_last=None):
         iT, iC = targets.index(base_target), caps.index(base_cap)
@@ -2530,16 +2612,33 @@ def run_surface_worker(scenario, part_path, targets=None, caps=None, budget_min=
                 'threshold_conc': [t - offset for t in targets],
                 'spike_conc': float(sm.fbs_spec.current_specifications['spike_conc']),
                 'tau_max': float(sm.fbs_spec.current_specifications['tau_max']),
+                'tau_step': (float(sm.fbs_spec.current_specifications['tau_max'])
+                             / (len(V406.nsk_results) - 1)),
                 'indexing': 'metrics[name][i][j] and status[i][j] are at '
                             'target_conc[i], max_n_spikes[j]',
                 'status': status, 'messages': messages,
                 'metrics': metrics,
+                'discrete': discrete,
+                'plant_states': plant_states,
                 'units': {name: units for name, (units, _) in SURFACE_METRICS.items()},
-                'definitions': {name: text for name, (_, text) in SURFACE_METRICS.items()},
+                'definitions': {
+                    **{name: text for name, (_, text) in SURFACE_METRICS.items()},
+                    **{f'discrete.{name}': text for name, text in SURFACE_DISCRETE.items()},
+                    'plant_states': (
+                        'inactive_units: units that carry no flow (active = false); '
+                        'bypassed_units: units that pass their feed through without '
+                        'design or cost (extra.bypassed); changed_units: units whose '
+                        'either flag differs from plant_states[0], the state of the '
+                        'baseline strategy'),
+                    'tau_step': ('tau is a row of the kinetic model\'s output grid: a '
+                                 'multiple of tau_step [h]'),
+                },
                 'baseline_point': {'target_conc': base_target, 'max_n_spikes': base_cap,
                                    'threshold_conc': float(spec.threshold_conc),
-                                   'index': [iT, iC], 'metrics': baseline_first,
-                                   'metrics_resimulated_last': baseline_last},
+                                   'index': [iT, iC],
+                                   'metrics': without_discrete(baseline_first),
+                                   'discrete': baseline_first.get('discrete'),
+                                   'metrics_resimulated_last': without_discrete(baseline_last)},
                 'counts': {s: sum(row.count(s) for row in status)
                            for s in ('ok', 'failed', 'not_run')},
                 'simulation_seconds': round(sum(s for row in seconds for s in row if s), 1),
@@ -2550,7 +2649,10 @@ def run_surface_worker(scenario, part_path, targets=None, caps=None, budget_min=
                     'threshold_offset. max_n_spikes is a cap: once the batch cannot '
                     'absorb more spikes, larger caps give the same plant (see the '
                     'n_spikes metric). Failed and not-run points are null in every '
-                    'metric; messages["i,j"] holds the reason.'),
+                    'metric; messages["i,j"] holds the reason. The response jumps '
+                    'where an integer outcome changes: do not interpolate between '
+                    'nodes whose discrete values (n_spikes, number_of_reactors, '
+                    'plant_state) differ.'),
             },
         }
 
@@ -2560,9 +2662,17 @@ def run_surface_worker(scenario, part_path, targets=None, caps=None, budget_min=
         write_json(part_path, clean({'scenario': scenario, 'ok': False,
                                      'issues': [f'baseline failed: {reason}']}), depth=5)
         return 3
-    iT0, iC0 = targets.index(base_target), caps.index(base_cap)
-    order = sorted(((i, j) for i in range(nT) for j in range(nC)),
-                   key=lambda ij: ((ij[0] - iT0) / nT) ** 2 + ((ij[1] - iC0) / nC) ** 2)
+    def outward(some_targets):
+        """Nodes of `some_targets` x caps, nearest to the baseline first
+        (distances in index units of that grid), as indices of the full grid."""
+        nearest = min(range(len(some_targets)), key=lambda i: abs(some_targets[i] - base_target))
+        n, j0 = len(some_targets), caps.index(base_cap)
+        nodes = sorted(((i, j) for i in range(n) for j in range(nC)),
+                       key=lambda ij: ((ij[0] - nearest) / n) ** 2 + ((ij[1] - j0) / nC) ** 2)
+        return [(targets.index(some_targets[i]), j) for i, j in nodes]
+
+    later_targets = [t for t in targets if t not in first_targets]
+    order = outward(first_targets) + (outward(later_targets) if later_targets else [])
     for n, (i, j) in enumerate(order):
         if (time.time() - t0) / 60.0 > budget_min:
             print(f'[surface {scenario}] budget of {budget_min} min used after {n} points')
@@ -2574,6 +2684,8 @@ def run_surface_worker(scenario, part_path, targets=None, caps=None, budget_min=
             status[i][j] = 'ok'
             for name in SURFACE_METRICS:
                 metrics[name][i][j] = point[name]
+            for name in SURFACE_DISCRETE:
+                discrete[name][i][j] = point['discrete'][name]
         else:
             status[i][j] = 'failed'
             messages[f'{i},{j}'] = reason
@@ -2656,7 +2768,11 @@ NOTES = (
     'effect and is not swept.',
     'feeding_surface: every grid point is a full re-simulation of the '
     'flowsheet with another glucose target and spike cap (the spike '
-    'threshold follows the target), not an interpolation.',
+    'threshold follows the target), not an interpolation. The plant response '
+    'jumps where an integer outcome changes (spikes fired, number of '
+    'fermentors, a unit switching on or off); each node carries those under '
+    'discrete, so do not interpolate between nodes whose discrete values '
+    'differ.',
     'fermentation.t and series are a downsampled view of the simulation '
     'output (see fermentation.definitions); the full trajectories are in '
     'data/fermentation_reference.json.',
@@ -3005,6 +3121,11 @@ def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO,
             warnings.append(f'feeding_surface {scenario}: {counts["failed"]} failed and '
                             f'{counts["not_run"]} not-run grid points (null)')
         surfaces[scenario] = surface['surface']
+    position = {u['id']: i for i, u in enumerate(base['units'])}
+    for surface in surfaces.values():   # unit ids in the order of the units array
+        for state in surface.get('plant_states', ()):
+            for IDs in state.values():
+                IDs.sort(key=lambda ID: position.get(ID, len(position)))
     reference_rows = {scenario: part['reference'] for scenario, part in parts.items()}
     for part in parts.values():
         downsample_fermentation(part['record']['fermentation'],
@@ -3074,9 +3195,16 @@ def main(argv=None):
                              f'output (default {FERMENTATION_MAX_POINTS}; 0 keeps '
                              'every row of the simulation output). The reference '
                              'file always has every row')
-    parser.add_argument('--surface-budget-min', type=float, default=25.0,
+    parser.add_argument('--surface-budget-min', type=float, default=90.0,
                         help='minutes after which a surface stops and leaves '
-                             'the remaining grid points not_run (default 25)')
+                             'the remaining grid points not_run (default 90; '
+                             'the default grids take about 7 and 30 minutes on '
+                             'an idle machine)')
+    parser.add_argument('--surface-refine-targets', nargs='+', type=float, default=None,
+                        help='further targets [g/L], simulated after the grid of '
+                             '--surface-targets so that its values stay as they '
+                             'were (default: SURFACE_GRIDS, when --surface-targets '
+                             'is not given)')
     parser.add_argument('--surface-targets', nargs='+', type=float, default=None,
                         help='glucose target concentrations of the surface grid '
                              '[g/L] (default: SURFACE_GRIDS)')
@@ -3105,7 +3233,8 @@ def main(argv=None):
     if args.surface_worker is not None:
         return run_surface_worker(args.surface_worker, args.part,
                                   targets=args.surface_targets, caps=args.surface_caps,
-                                  budget_min=args.surface_budget_min)
+                                  budget_min=args.surface_budget_min,
+                                  refine_targets=args.surface_refine_targets)
 
     registered = list(SCENARIO_INFO)
     requested = args.scenarios or registered
@@ -3144,6 +3273,8 @@ def main(argv=None):
             arguments += ['--surface-targets', *map(str, args.surface_targets)]
         if args.surface_caps:
             arguments += ['--surface-caps', *map(str, args.surface_caps)]
+        if args.surface_refine_targets:
+            arguments += ['--surface-refine-targets', *map(str, args.surface_refine_targets)]
         if run_part(f'surface {scenario}', arguments, surface_part(scenario),
                     os.path.join(parts_dir, f'feeding_surface_{scenario}.log'),
                     args.reuse_parts):

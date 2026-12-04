@@ -107,6 +107,19 @@ export const STATUS = Object.freeze({
   invalid_input: 'The inputs cannot be simulated (see message); nothing was integrated.',
 });
 
+/**
+ * Smallest spike threshold that can be simulated, g/L. At a threshold of zero
+ * the spike event `s_glu <= threshold` is ill-conditioned: glucose approaches
+ * zero asymptotically and the moment the trigger turns true is decided by
+ * integrator noise (CVODE's in RoadRunner, the clipping of round-off here), so
+ * the two implementations fire the spike up to four output rows apart and the
+ * batch times differ by up to 3 %. From 0.001 g/L upwards they agree
+ * (data/kinetics_range_audit.json holds the cases at this minimum); the limit
+ * leaves a factor of ten. A plain batch is `max_n_spikes: 0`, where the
+ * threshold is never read and any value below the target is accepted.
+ */
+export const MIN_SPIKE_THRESHOLD = 0.01;
+
 // Beyond this working-volume growth the run is abandoned (the package has no
 // such stop: its volume guard acts after the run, see `status`).
 const HARD_VOLUME_RATIO = 1e6;
@@ -251,6 +264,11 @@ export function normalizeInputs({ parameters, initial, feeding, aeration, option
       + `(got ${feed.threshold_conc} < ${feed.target_conc} < ${feed.spike_conc} g/L).`);
   }
   if (!(feed.threshold_conc >= 0)) fail('The spike threshold cannot be negative.');
+  if (feed.max_n_spikes > 0 && feed.threshold_conc < MIN_SPIKE_THRESHOLD) {
+    fail(`The spike threshold must be at least ${MIN_SPIKE_THRESHOLD} g/L (got ${feed.threshold_conc}). At zero the spike would fire `
+      + 'when glucose "reaches" a level it only approaches, so its timing is set by numerical noise and the result cannot be '
+      + `reproduced. Use ${MIN_SPIKE_THRESHOLD} g/L or more, or set the maximum number of spikes to 0 for a batch without feeding.`);
+  }
   if (!(init.x > 0)) fail('The initial charge needs some yeast (cell density x > 0).');
   if (!(init.env > 0)) fail('The initial volume must be positive.');
   for (const id of SPECIES_IDS) if (init[id] < 0) fail(`The initial concentration of ${id} cannot be negative.`);

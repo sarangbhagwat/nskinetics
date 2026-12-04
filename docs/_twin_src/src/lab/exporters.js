@@ -50,6 +50,7 @@ export function trajectoryCSV(run, { diagnostics = false, toHarvest = false, com
 export function inputsJSON({ scenario, edits = {}, inputs, run }) {
   const doc = {
     model: scenario?.kinetics?.model?.name ?? 'bhagwat2026',
+    computed_by: 'JavaScript port of the fermentor kinetics, in the browser (tested against RoadRunner); not an export of the BioSTEAM flowsheet',
     scenario: scenario ? { id: scenario.id, label: scenario.label } : null,
     changed: describeEdits(scenario, edits).map((e) => ({ input: e.key, label: e.label, units: e.units || '-', baseline: e.from, value: e.to })),
     inputs,
@@ -60,7 +61,8 @@ export function inputsJSON({ scenario, edits = {}, inputs, run }) {
 
 /** Comment lines describing a run, for the head of the CSV. */
 export function runComments({ scenario, edits = {}, run }) {
-  const out = [`Fed-batch fermentation model, scenario ${scenario?.label ?? scenario?.id ?? '?'}`];
+  const out = [`Fed-batch fermentation model, scenario ${scenario?.label ?? scenario?.id ?? '?'}`,
+    'computed in the browser by the JavaScript port of the fermentor kinetics (tested against RoadRunner); not an export of the BioSTEAM flowsheet'];
   const changed = describeEdits(scenario, edits);
   out.push(changed.length
     ? `changed: ${changed.map((e) => `${e.key} = ${e.to === null ? 'none' : plain(e.to)}`).join('; ')}`

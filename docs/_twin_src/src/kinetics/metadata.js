@@ -247,8 +247,9 @@ export const PARAMETER_BY_ID = Object.freeze(Object.fromEntries(PARAMETERS.map((
 export const OPERATING_VARIABLES = Object.freeze([
   { id: 'target_conc', group: 'feeding', label: 'Glucose target', units: 'g/L', default: 221.25, min: 20, max: 350, scale: 'lin',
     meaning: 'Glucose concentration of the initial charge and the level every spike restores.' },
-  { id: 'threshold_conc', group: 'feeding', label: 'Spike threshold', units: 'g/L', default: 217.125, min: 0, max: 345, scale: 'lin',
-    meaning: 'A spike of concentrated feed is added when glucose falls to this level. Must stay below the target.' },
+  // min: MIN_SPIKE_THRESHOLD of batch.js (a threshold of zero is ill-conditioned and is refused there)
+  { id: 'threshold_conc', group: 'feeding', label: 'Spike threshold', units: 'g/L', default: 217.125, min: 0.01, max: 345, scale: 'lin',
+    meaning: 'A spike of concentrated feed is added when glucose falls to this level. Must stay below the target, and cannot be zero: glucose only approaches zero, so a spike “at zero” would fire at a moment set by numerical noise.' },
   { id: 'spike_conc', group: 'feeding', label: 'Spike-feed glucose', units: 'g/L', default: 600, min: 300, max: 800, scale: 'lin',
     meaning: 'Glucose concentration of the spike feed. A dilute feed (close to the target) means large volumes per spike.' },
   { id: 'max_n_spikes', group: 'feeding', label: 'Maximum number of spikes', units: '-', default: 16, min: 0, max: 50, scale: 'lin', integer: true,

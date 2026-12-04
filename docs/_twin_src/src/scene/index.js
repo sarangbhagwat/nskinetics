@@ -31,7 +31,8 @@ import * as THREE from 'three';
 import { THEMES, pipeLegendFor } from './theme.js';
 import { computeLayout, findOverlaps, siteIssues } from './layout.js';
 import { routePipes, findPipeClashes } from './routing.js';
-import { Plant } from './plant.js';
+import envelopeTable from './generated/envelopes.json';
+import { Plant, preloadEnvelopes, envelopeStats } from './plant.js';
 import { PipeSystem } from './pipes.js';
 import { Environment } from './environment.js';
 import { LabelLayer } from './labels.js';
@@ -40,7 +41,7 @@ import { Picker } from './picking.js';
 import { Outliner } from './outline.js';
 import { makeAppearance, fluidClass, routeRadius } from './appearance.js';
 import { OVERLAYS } from '../core/overlays.js';
-import { PIPE_EXAGGERATION, PIPE_VELOCITY, PIPE_R_MIN, PIPE_R_MAX } from './constants.js';
+import { PIPE_EXAGGERATION, PIPE_VELOCITY, PIPE_R_MIN, PIPE_R_MAX, RACK_HALF } from './constants.js';
 
 /** Yield to the event loop without the 4 ms clamp of nested timeouts. */
 const yieldNow = () => new Promise((resolve) => {
@@ -121,8 +122,11 @@ export async function createScene(container, ctx) {
   if (disposed) return null;
   const buildStats = {};
   let t = performance.now();
+  // outlines computed at build time (tools/gen_envelopes.mjs); what the table lacks is measured now
+  preloadEnvelopes(envelopeTable?.entries);
   const sizes = await plant.measureEnvelopes(yieldNow);
   buildStats.measureMs = performance.now() - t;
+  buildStats.envelopes = envelopeStats();
   if (disposed) return null;
   const layout = computeLayout(data, sizes);
   plant.setLayout(layout);
@@ -133,7 +137,11 @@ export async function createScene(container, ctx) {
   pipes.setTheme(palette);
   rig.setSite(layout.site, layout.bounds);
   t = performance.now();
-  await plant.build(state.scenario, yieldNow);
+  // the one long step left at start-up: say how far it is
+  await plant.build(state.scenario, (done, total) => {
+    if (total) message.textContent = `Building the plant… ${Math.min(99, Math.round((100 * done) / total))} %`;
+    return yieldNow();
+  });
   buildStats.equipmentMs = performance.now() - t;
   if (disposed) return null;
 
@@ -164,7 +172,31 @@ export async function createScene(container, ctx) {
   let routes = new Map();
   let siteProblems = [];
 
+  /** The home view frames the equipment of the present scenario and the main rack, with a little ground around. */
+  function setHomeBox() {
+    const content = [...plant.entries.values()].map((e) => e.box).filter((b) => !b.isEmpty());
+    const rack = layout.channels.find((c) => c.kind === 'rack');
+    if (rack) content.push(new THREE.Box3(new THREE.Vector3(rack.lo, 0, -RACK_HALF), new THREE.Vector3(rack.hi, 8, RACK_HALF)));
+    if (!content.length) return;
+    const box = new THREE.Box3();
+    for (const b of content) box.union(b);
+    // very tall items (a stack, a column top) may reach out of the frame; the plan must not
+    box.max.y = Math.min(box.max.y, 30);
+    box.min.y = 0;
+    box.expandByVector(new THREE.Vector3(6, 0, 6));
+    rig.setHome(box, content);
+  }
+
+  // streams that leave or enter the equipment through a solids port (chute, conveyor head): drawn as ducts
+  const ducts = new Set();
   function reroute() {
+    setHomeBox();
+    ducts.clear();
+    for (const e of plant.entries.values()) {
+      e.unit.ins.forEach((sid, i) => { if (sid && e.geo.ports.ins[i]?.medium === 'solids') ducts.add(sid); });
+      e.unit.outs.forEach((sid, i) => { if (sid && e.geo.ports.outs[i]?.medium === 'solids') ducts.add(sid); });
+    }
+    for (const id of ducts) solids.add(id);
     const channelUse = new Map();
     const radiusOf = routeRadius(data, state.scenario);
     routes = routePipes({ units: data.units, streams: data.streams, layout, geo: plant.geo(), radiusOf, gas, intakes, small, solids, channelUse });
@@ -180,7 +212,7 @@ export async function createScene(container, ctx) {
   }
 
   function restyle() {
-    appearance = makeAppearance({ data, scenario: state.scenario, overlay: state.overlay, palette, highlight, only: isolation?.streams ?? null });
+    appearance = makeAppearance({ data, scenario: state.scenario, overlay: state.overlay, palette, highlight, only: isolation?.streams ?? null, ducts });
     plant.setTints(appearance.scale ? appearance.tintOf : null);
     pipes.rebuild(appearance.styleOf);
     invalidate();
@@ -211,6 +243,8 @@ export async function createScene(container, ctx) {
       if (shared) {
         blockLabels.push({ id: pad.id, text: pad.title, sub: '', size: padSize, pos: new THREE.Vector3(pad.x0 + Math.min(12, (pad.x1 - pad.x0) / 2), 0.3, outerZ) });
       }
+      // a pad without process equipment (control room, truck loading) shows its own name
+      if (!here.length && pad.title) areaLabels.push({ id: `pad:${pad.id}`, text: '', sub: pad.title, size: padSize, pos: new THREE.Vector3(pad.x0 + Math.min(12, (pad.x1 - pad.x0) / 2), 0.3, outerZ) });
       for (const id of here) {
         const a = areaById.get(id), r = layout.areaRects.get(id);
         const size = Math.hypot(r.x1 - r.x0, r.z1 - r.z0);
@@ -229,9 +263,13 @@ export async function createScene(container, ctx) {
       const at = r.terminal.labelAt ?? r.terminal.at;
       const name = s?.label || s?.name || r.id;
       const text = r.terminal.type === 'truck' ? name : r.terminal.end === 'source' ? `${name} →` : `→ ${name}`;
-      flags.push({ id: r.id, text, sub: r.terminal.type === 'truck' ? '' : r.terminal.end === 'source' ? 'to battery limit' : 'from battery limit', size: 3,
+      const out = r.terminal.end === 'source';
+      const sub = { truck: '', tote: out ? 'to a tote' : 'from a tote', vent: 'vent to atmosphere', intake: 'air intake' }[r.terminal.type]
+        ?? (out ? 'to battery limit' : 'from battery limit');
+      flags.push({ id: r.id, text, sub, size: 3,
         pos: new THREE.Vector3(at[0], at[1] + (r.terminal.type === 'truck' ? 2.6 : 0.9), at[2]) });
     }
+    if (env.ventStack) flags.push({ id: 'site:vent-stack', text: 'Vent stack', sub: 'loading and tank vapours', size: 6, pos: new THREE.Vector3(env.ventStack.x, env.ventStack.y + 0.8, env.ventStack.z) });
     labels.set('stream', flags);
     refreshPins();
   }
@@ -595,7 +633,15 @@ export async function createScene(container, ctx) {
       if (!playback) { playback = { unit: id }; applyCutaway(); }
       const e = plant.entries.get(id);
       const progress = Number.isFinite(frame.progress) ? frame.progress : frame.tau > 0 && Number.isFinite(frame.t) ? frame.t / frame.tau : null;
-      labels.set('play', [{ id, text: playbackText(frame), sub: '', pos: e.anchor, box: e.box, size: 10, progress }]);
+      // the readout stands over the one tank that follows the lab run (the library marks it), else over the unit
+      const mark = e.group.getObjectByName('anchor:labBatch');
+      let pos = e.anchor, box = e.box;
+      if (mark) {
+        e.group.updateWorldMatrix(true, true);
+        pos = mark.getWorldPosition(new THREE.Vector3());
+        box = new THREE.Box3(pos.clone().add(new THREE.Vector3(-2, -0.5, -2)), pos.clone().add(new THREE.Vector3(2, 0.5, 2)));
+      }
+      labels.set('play', [{ id, text: playbackText(frame), sub: '', pos, box, size: 10, progress }]);
       labelsDirty = true;
     } else if (playback) {
       playback = null;
@@ -868,6 +914,17 @@ export async function createScene(container, ctx) {
       /** Build problems of equipment plus violations of the plot-plan rules (separation distances, bund, loading). */
       issues: () => [...plant.issues.map((i) => ({ ...i })), ...siteProblems.map((i) => ({ ...i }))],
       unresolved: () => routes.unresolved ?? [],
+      /** The router's inputs as plain JSON (to run routing.js under node). */
+      routeArgs: () => {
+        const radiusOf = routeRadius(data, state.scenario);
+        return {
+          units: data.units.map((u) => ({ id: u.id, ins: u.ins, outs: u.outs })),
+          streams: data.streams.map((s) => ({ id: s.id, source: s.source, sink: s.sink, role: s.role })),
+          layout: { ...layout, units: [...layout.units] }, geo: [...plant.geo()],
+          radii: Object.fromEntries(data.streams.map((s) => [s.id, radiusOf(s.id)])),
+          gas: [...gas], intakes: [...intakes], small: [...small], solids: [...solids],
+        };
+      },
       channelUse: () => [...(routes.use ?? [])].map(([id, u]) => ({ id, tiers: u.tiers, spans: u.spans.length })),
       routes: () => [...routes.values()].map((r) => ({ id: r.id, mode: r.mode, points: r.points, terminal: r.terminal })),
       env,

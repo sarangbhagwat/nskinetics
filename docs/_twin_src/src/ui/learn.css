@@ -273,8 +273,9 @@ details[open] > summary .lrn-sec__chev { transform: rotate(90deg); }
   margin: -4px -14px 0; padding: 4px 14px 14px;
 }
 .lrn-tourfoot {
-  flex: none; z-index: 3; margin: 0 -14px; padding: 8px 14px calc(8px + env(safe-area-inset-bottom, 0px));
+  position: relative; flex: none; z-index: 3; margin: 0 -14px; padding: 8px 14px calc(8px + env(safe-area-inset-bottom, 0px));
   background: var(--surface); border-top: 1px solid var(--border);
+  box-shadow: 0 -6px 10px -8px rgba(0, 0, 0, 0.28);   /* the stop goes on underneath */
 }
 /* without a measured panel height the navigation sticks to the bottom edge instead */
 .lrn-tours.is-playing:not(.has-port) .lrn-tourfoot { position: sticky; bottom: 0; }

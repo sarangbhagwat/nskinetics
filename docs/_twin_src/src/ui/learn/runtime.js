@@ -19,14 +19,18 @@
 //   emits    learn:tour-stop {id, index, count, title, scenario}
 //            learn:tour-end {id}
 //            learn:progress {kind, id}
-//            camera:focus, scene:highlight, ui:toast (README section 2)
+//            camera:focus, scene:highlight, ui:toast (README section 2);
+//            a tour stop on a low unit sends camera:focus {type: 'unit', id,
+//            closeUp: true, isolate: true} (scene options, see model.stopCamera)
+// Scene API used directly (all optional): listUnits() for the drawn size of a
+// unit, isolate(null) to end an isolation when a tour stop has no camera
+// request of its own and when the tour ends.
 import { GLOSSARY } from '../../content/glossary.js';
 import { TOURS } from '../../content/tours.js';
 import { EXERCISES } from '../../content/exercises.js';
 import { KIND_INFO, UNIT_INFO } from '../../content/units.js';
 import { renderLive, createGlossaryMatcher, buildWhereIndex } from './text.js';
 import { createProgressStore, createTourSession, parseLearnHash } from './model.js';
-import { closeUp } from './camera.js';
 import { h, button, symbolNodes } from './dom.js';
 
 export const WORKSPACES = { tours: 'tours', exercises: 'exercises', glossary: 'glossary' };
@@ -212,12 +216,17 @@ function createRuntime(ctx) {
     // The tour player states a scenario switch in the stop itself; a toast on
     // top of that could cover the tour navigation, so it is only used when
     // the player is not on screen (the tour then runs from the tour bar).
-    toast: (m, k, why) => { if (why === 'stop-scenario' && rt.playerShown && rt.playerShown()) return; rt.toast(m, k); },
+    toast: (m, k, why) => { if (why === 'stop-scenario' && (rt.playerOpening || (rt.playerShown && rt.playerShown()))) return; rt.toast(m, k); },
     scenarioIds: rt.scenarioIds,
     scenarioLabel: (id) => rt.scenarioLabel(id),
     onProgress: (id, index, count) => progress.recordStop(id, index, count),
     outletsOf: (unitId) => rt.ctx.data.unit(unitId)?.outs || [],
-    closeUp: (unitId, opts) => closeUp(rt.ctx.scene, unitId, opts),
+    unitSize: (unitId) => {
+      const scene = rt.ctx.scene;
+      const u = scene && typeof scene.listUnits === 'function' ? scene.listUnits().find((x) => x.id === unitId) : null;
+      return u ? { w: u.w, d: u.d, h: u.h } : null;
+    },
+    isolate: (unitId) => { const scene = rt.ctx.scene; if (scene && typeof scene.isolate === 'function') scene.isolate(unitId); },
   });
   for (const key of ['scenario', 'overlay', 'selection', 'cutaway', 'compareScenario']) {
     bus.on(`state:${key}`, (ev) => rt.session.noteUserChange(key, ev?.value));

@@ -29,7 +29,7 @@
 // PARAMETERS, OPERATING_VARIABLES, SPECIES, REACTIONS and SERIES describe
 // them and the outputs for a UI.
 
-export { simulateBatch, normalizeInputs, selectTauIndex, V406_DEFAULTS, STATUS } from './batch.js';
+export { simulateBatch, normalizeInputs, selectTauIndex, V406_DEFAULTS, STATUS, MIN_SPIKE_THRESHOLD } from './batch.js';
 export {
   createModel, resolveParameters, DEFAULT_PARAMETERS, DEFAULT_INITIAL_FRACTIONS, CARBON_FRACTION,
   SATURATION_CONSTANTS, SPECIES_IDS, STATE_IDS, RATE_IDS, S as STATE_INDEX, R_ID as RATE_INDEX, N_SPECIES, N_DYN, N_STATE,

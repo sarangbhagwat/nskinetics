@@ -30,6 +30,21 @@ function topo(raw) {
   return raw.__twIndex;
 }
 
+/**
+ * Display tag of a unit: its label, or its id when another unit shares the
+ * label (MX6 and MX6_2 are both labelled "MX6").
+ */
+export function unitTag(raw, unitId) {
+  const T = topo(raw);
+  if (!T.labelCount) {
+    T.labelCount = new Map();
+    for (const u of raw.units) T.labelCount.set(u.label, (T.labelCount.get(u.label) ?? 0) + 1);
+  }
+  const u = T.unit.get(unitId);
+  if (!u) return unitId ?? '';
+  return (T.labelCount.get(u.label) ?? 0) > 1 ? u.id : (u.label ?? u.id);
+}
+
 // ------------------------------------------------------------ mass balance
 /**
  * Mass balance of one unit from its connected streams.
@@ -590,7 +605,7 @@ export function streamTableRows(raw, scId) {
     const areas = [s.source, s.sink].map((u) => T.unit.get(u)?.area).filter(Boolean);
     return {
       id: s.id, label: s.label ?? '', name: s.name ?? '', source: s.source ?? '', sink: s.sink ?? '',
-      sourceLabel: T.unit.get(s.source)?.label ?? '', sinkLabel: T.unit.get(s.sink)?.label ?? '',
+      sourceLabel: s.source ? unitTag(raw, s.source) : '', sinkLabel: s.sink ? unitTag(raw, s.sink) : '',
       role: s.role, phase: st.F_mass > 0 ? st.phase : null, areas: [...new Set(areas)],
       F_mass: st.F_mass ?? 0, F_mol: st.F_mol ?? 0, F_vol: st.F_vol ?? 0,
       T_C: isNum(st.T) ? st.T - 273.15 : null, P_bar: isNum(st.P) ? st.P / 1e5 : null,
@@ -673,4 +688,47 @@ export function compositionRows(chemicals, ss) {
       mol: m != null && molTotal > 0 ? m / molTotal : null, pseudo: isPseudo(c), conc: ss.F_vol ? f / ss.F_vol : null };
   });
   return { rows, pseudo: rows.filter((r) => r.pseudo).map((r) => r.name) };
+}
+
+// ------------------------------------------------------- phase sanity
+// Antoine constants, log10(P / bar) = A - B / (T / K + C) (NIST WebBook fits;
+// used only to flag obviously impossible states, not for any displayed value).
+const ANTOINE = {
+  Water: [5.0768, 1659.793, -45.854],
+  Ethanol: [5.24677, 1598.673, -46.424],
+  Isobutanol: [4.43126, 1236.911, -101.528],
+};
+/** Boiling temperature of a pure volatile component at P (Pa), °C, or null. */
+export function tsatC(chem, P) {
+  const k = ANTOINE[chem];
+  if (!k || !isNum(P) || P <= 0) return null;
+  const [A, B, C] = k;
+  return B / (A - Math.log10(P / 1e5)) - C - 273.15;
+}
+/** Water's boiling temperature at P (Pa), °C. */
+export const waterTsatC = (P) => tsatC('Water', P);
+
+/**
+ * A stream the simulation reports in a phase its conditions contradict: a
+ * liquid made (>= 99 wt %) of volatile components that is hotter than every one
+ * of them boils at its pressure, or a mostly-water liquid (>= 50 wt %) hotter
+ * than water boils. BioSTEAM does not re-flash every stream, so such states are
+ * carried as computed. Returns a short note, or null.
+ */
+export function phaseOddity(ss) {
+  if (!ss || !(ss.F_mass > 0) || ss.phase !== 'l') return null;
+  const T = ss.T - 273.15;
+  const frac = (c) => (ss.comp?.[c] ?? 0) / ss.F_mass;
+  const vol = Object.keys(ANTOINE).filter((c) => frac(c) >= 0.01);
+  const volFrac = Object.keys(ANTOINE).reduce((a, c) => a + frac(c), 0);
+  let limit = null; let why = '';
+  if (volFrac >= 0.99 && vol.length) {
+    limit = Math.max(...vol.map((c) => tsatC(c, ss.P)));
+    why = `a liquid of ${vol.map((c) => c.toLowerCase()).join(' and ')} at ${T.toFixed(1)} °C, above the boiling point of each of them at ${(ss.P / 1e5).toFixed(2)} bar (highest ${limit.toFixed(0)} °C)`;
+  } else if (frac('Water') >= 0.5) {
+    limit = tsatC('Water', ss.P);
+    why = `a liquid that is ${Math.round(frac('Water') * 100)} wt % water at ${T.toFixed(1)} °C, above the ${limit.toFixed(0)} °C at which water boils at ${(ss.P / 1e5).toFixed(2)} bar`;
+  }
+  if (limit == null || T <= limit + 1) return null;
+  return `As reported by the simulation: ${why}. BioSTEAM does not re-flash every stream, so this state is carried as computed; a real stream would be partly or fully vapour.`;
 }

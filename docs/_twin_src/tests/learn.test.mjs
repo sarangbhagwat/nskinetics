@@ -18,11 +18,9 @@ import {
 import {
   createProgressStore, exerciseScenarios, pickScenario, exerciseView, answerText, answerKeyRow,
   answerKeyTSV, answerKeyMarkdown, tourPlan, stopView, stopDwellMs, createTourSession, parseLearnHash,
-  stopHighlight, stopOutlets,
+  stopHighlight, stopOutlets, stopCamera, LOW_UNIT_M,
 } from '../src/ui/learn/model.js';
-import { closeUp, poseAt, visibleShare } from '../src/ui/learn/camera.js';
-import { CUTAWAY_KINDS, kindHasInternals } from '../src/ui/learn/kinds.js';
-import { KINDS, buildEquipment } from '../src/equipment/index.js';
+import { KINDS, CUTAWAY_KINDS, supportsCutaway, buildEquipment } from '../src/equipment/index.js';
 import { searchGlossary, letterOf } from '../src/ui/learn/glossary.js';
 import { GLOSSARY } from '../src/content/glossary.js';
 import { TOURS } from '../src/content/tours.js';
@@ -31,6 +29,7 @@ import { KIND_INFO, UNIT_INFO, COURSES, getUnitInfo, noteApplies, unitNoteTexts 
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DATA = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'data', 'plant_data.json'), 'utf8'));
+const SRC = path.join(HERE, '..', 'src');
 const SCENARIOS = Object.keys(DATA.scenarios);
 // A rendered text must hold no raw placeholder and no broken number; the em
 // dash is what the resolver writes for a missing value (authors may use it too,
@@ -643,129 +642,106 @@ test('tour session: every stop sets overlay, cutaway, comparison and highlight f
   assert.ok(!('cutaway' in bare.state) && !('compareScenario' in bare.state));
 });
 
-test('tour session: a small focused unit gets a close-up, and its surroundings are ghosted', () => {
+test('stopCamera: a low unit is asked for as an isolated close-up; content can decide for itself', () => {
+  const sizes = { DEC: { w: 5.4, d: 2.9, h: 2.6 }, PUMP: { w: 1.6, d: 0.7, h: 1 }, COL: { w: 4, d: 4, h: 30 } };
+  const sizeOf = (id) => sizes[id] || null;
+  const unit = (id, more = {}) => ({ focus: { type: 'unit', id }, ...more });
+  assert.deepEqual(stopCamera(unit('DEC'), sizeOf), { type: 'unit', id: 'DEC', closeUp: true, isolate: true });
+  assert.deepEqual(stopCamera(unit('PUMP'), sizeOf), { type: 'unit', id: 'PUMP', closeUp: true, isolate: true });
+  assert.deepEqual(stopCamera(unit('COL'), sizeOf), { type: 'unit', id: 'COL' }, 'a tall unit keeps the standard framing');
+  assert.ok(LOW_UNIT_M > 2.6 && LOW_UNIT_M < 30);
+  // content markers win over the size rule
+  assert.deepEqual(stopCamera(unit('COL', { closeUp: true }), sizeOf), { type: 'unit', id: 'COL', closeUp: true, isolate: true });
+  assert.deepEqual(stopCamera(unit('COL', { closeUp: true, isolate: false }), sizeOf), { type: 'unit', id: 'COL', closeUp: true });
+  assert.deepEqual(stopCamera(unit('DEC', { closeUp: false }), sizeOf), { type: 'unit', id: 'DEC' });
+  assert.deepEqual(stopCamera(unit('DEC', { isolate: false }), sizeOf), { type: 'unit', id: 'DEC', closeUp: true });
+  // no size known (no scene), a failing lookup: the standard request
+  assert.deepEqual(stopCamera(unit('DEC')), { type: 'unit', id: 'DEC' });
+  assert.deepEqual(stopCamera(unit('GONE'), sizeOf), { type: 'unit', id: 'GONE' });
+  assert.deepEqual(stopCamera(unit('DEC'), () => { throw new Error('no scene'); }), { type: 'unit', id: 'DEC' });
+  // streams, areas, authored poses and stops without a focus are not second-guessed
+  assert.deepEqual(stopCamera({ focus: { type: 'stream', id: 'feed' } }, sizeOf), { type: 'stream', id: 'feed' });
+  assert.deepEqual(stopCamera({ focus: { type: 'area', id: '200' }, closeUp: true }, sizeOf), { type: 'area', id: '200' });
+  const pose = { position: [1, 2, 3], target: [0, 0, 0] };
+  assert.deepEqual(stopCamera({ focus: { type: 'unit', id: 'DEC' }, pose }, sizeOf), { type: 'pose', pose });
+  assert.equal(stopCamera({ text: 'x' }, sizeOf), null);
+  assert.equal(stopCamera({ focus: { type: 'unit' } }, sizeOf), null);
+});
+
+test('tour session: a low focused unit gets an isolated close-up with its outlets marked; isolation never outlives its stop', () => {
   const tour = {
     id: 'c', scenario: 'A',
     stops: [
-      { title: 'small, own highlight', focus: { type: 'unit', id: 'DEC' }, highlight: { units: ['DEC', 'MIX'], streams: ['feed'] }, text: '{{stream.org.F_mass}}' },
-      { title: 'small, no highlight', focus: { type: 'unit', id: 'DEC' }, text: 'Layers {{stream.org.F_mass}} and {{stream.aq.F_mass}}.' },
+      { title: 'low, own highlight', focus: { type: 'unit', id: 'DEC' }, highlight: { units: ['DEC', 'MIX'], streams: ['feed'] }, text: '{{stream.org.F_mass}}' },
+      { title: 'low, no highlight', focus: { type: 'unit', id: 'DEC' }, text: 'Layers {{stream.org.F_mass}} and {{stream.aq.F_mass}}.' },
       { title: 'tall', focus: { type: 'unit', id: 'COL' }, text: 'x' },
-      { title: 'a stream', focus: { type: 'stream', id: 'feed' }, text: 'x' },
+      { title: 'no focus', text: 'x' },
       { title: 'authored pose', focus: { type: 'unit', id: 'DEC' }, pose: { position: [1, 2, 3], target: [0, 0, 0] }, text: 'x' },
     ],
   };
   const host = fakeHost({ scenario: 'A', overlay: 'none', reducedMotion: false });
-  const asked = [];
+  const isolations = [];
   host.outletsOf = (id) => (id === 'DEC' ? ['org', 'aq'] : []);
-  host.closeUp = (id, opts) => { asked.push([id, opts]); return id === 'DEC'; };
+  host.unitSize = (id) => (id === 'DEC' ? { w: 5.4, d: 2.9, h: 2.6 } : id === 'COL' ? { w: 4, d: 4, h: 30 } : null);
+  host.isolate = (id) => isolations.push(id);
   const s = createTourSession(host);
   host.bind(s);
+  const cameras = () => host.log.filter((e) => e[0] === 'camera:focus').length;
   s.start(tour, 0);
-  assert.deepEqual(asked, [['DEC', { duration: undefined }]]);
-  assert.deepEqual(lastOf(host.log, 'camera:focus'), { type: 'unit', id: 'DEC' }, 'the standard request is still sent');
+  assert.deepEqual(lastOf(host.log, 'camera:focus'), { type: 'unit', id: 'DEC', closeUp: true, isolate: true });
+  assert.equal(cameras(), 1, 'one camera request per stop');
   assert.deepEqual(lastOf(host.log, 'scene:highlight'), { units: ['DEC', 'MIX'], streams: ['feed', 'org'] }, 'the content highlight plus the outlet the text reads');
   s.next();
   assert.deepEqual(lastOf(host.log, 'scene:highlight'), { units: ['DEC'], streams: ['org', 'aq'] }, 'no highlight in the content: the unit and its outlets');
   s.next();
-  assert.equal(asked.length, 3);
-  assert.deepEqual(lastOf(host.log, 'scene:highlight'), { units: [], streams: [] }, 'no close-up, no ghosting');
-  s.next(); s.next();
-  assert.equal(asked.length, 3, 'streams and authored poses are not second-guessed');
-  // reduced motion: the close-up jumps; a failing close-up never breaks the tour
+  assert.deepEqual(lastOf(host.log, 'camera:focus'), { type: 'unit', id: 'COL' }, 'the scene ends the isolation with this plain request');
+  assert.deepEqual(lastOf(host.log, 'scene:highlight'), { units: [], streams: [] }, 'no close-up, nothing marked');
+  assert.deepEqual(isolations, []);
+  s.next();
+  assert.equal(cameras(), 3, 'a stop without a focus does not move the camera');
+  assert.deepEqual(isolations, [null], 'but it ends an isolation left by the stop before');
+  s.next();
+  assert.deepEqual(lastOf(host.log, 'camera:focus'), { type: 'pose', pose: { position: [1, 2, 3], target: [0, 0, 0] } }, 'an authored pose is not second-guessed');
+  // looking again repeats the stop's own camera request
+  s.goTo(1);
+  const before = cameras();
+  assert.equal(s.lookAgain(), true);
+  assert.equal(cameras(), before + 1);
+  assert.deepEqual(lastOf(host.log, 'camera:focus'), { type: 'unit', id: 'DEC', closeUp: true, isolate: true });
+  s.goTo(3);
+  assert.equal(s.lookAgain(), false, 'nothing to look at in a stop without a focus');
+  // reduced motion: the camera jumps
   host.state.reducedMotion = true;
   s.goTo(0);
-  assert.deepEqual(asked.at(-1), ['DEC', { duration: 0 }]);
-  host.closeUp = () => { throw new Error('no scene'); };
+  assert.deepEqual(lastOf(host.log, 'camera:focus'), { type: 'unit', id: 'DEC', closeUp: true, isolate: true, duration: 0 });
+  // leaving the tour ends the isolation; a scene without isolation never breaks the tour
+  isolations.length = 0;
+  s.exit();
+  assert.deepEqual(isolations, [null]);
+  assert.equal(s.lookAgain(), false);
+  host.isolate = () => { throw new Error('no isolation in this scene'); };
+  host.unitSize = () => { throw new Error('no scene'); };
+  assert.equal(s.start(tour, 3), true);
   assert.equal(s.goTo(1), true);
+  assert.deepEqual(lastOf(host.log, 'camera:focus'), { type: 'unit', id: 'DEC', duration: 0 });
   assert.deepEqual(lastOf(host.log, 'scene:highlight'), { units: [], streams: [] });
+  assert.equal(s.exit(), true);
 });
 
-// A stand-in for the scene API: the camera is a pose, a unit is visible from a
-// compass direction when `clear(theta)` says so, and the scene's own framing
-// of the unit is `framing` (rad off the vertical) from 20 m.
-function fakeScene({ framing = 0.32, clear = () => true, start = { position: [0, 10, 30], target: [0, 0, 0] } } = {}) {
-  let pose = { position: [...start.position], target: [...start.target] };
-  const moves = [];
-  const theta = () => Math.atan2(pose.position[0] - pose.target[0], pose.position[2] - pose.target[2]);
-  return {
-    moves,
-    getPose: () => ({ position: [...pose.position], target: [...pose.target] }),
-    setPose(p, opts = {}) { pose = { position: [...p.position], target: [...p.target] }; moves.push(['setPose', opts.duration]); },
-    focus(target, opts = {}) {
-      if (target.id === 'GONE') return false;
-      const t = [100, 1, 50];
-      const th = theta();
-      pose = { position: [t[0] + 20 * Math.sin(framing) * Math.sin(th), t[1] + 20 * Math.cos(framing), t[2] + 20 * Math.sin(framing) * Math.cos(th)], target: t };
-      moves.push(['focus', opts.duration]);
-      return true;
-    },
-    unitScreenPosition: () => ({ x: 500, y: 300, visible: clear(theta()) > 0 }),
-    pick: (x) => (x < 500 + 140 * (clear(theta()) - 0.5) ? { type: 'unit', id: 'DEC' } : { type: 'stream', id: 'pipe' }),
-    theta, pose: () => pose,
-  };
-}
-const turnOf = (scene, from) => {
-  let d = scene.theta() - from;
-  while (d > Math.PI) d -= 2 * Math.PI;
-  while (d < -Math.PI) d += 2 * Math.PI;
-  return d;
-};
-
-test('closeUp flies to an oblique view of a small unit from the clearest nearby direction', () => {
-  // clear all round: keep the heading, look from about 57 degrees off the vertical, closer than the scene's framing
-  let scene = fakeScene();
-  assert.equal(closeUp(scene, 'DEC', { duration: 700 }), true);
-  const p = scene.pose();
-  const off = [p.position[0] - p.target[0], p.position[1] - p.target[1], p.position[2] - p.target[2]];
-  const r = Math.hypot(...off);
-  assert.deepEqual(p.target, [100, 1, 50], 'looks at the point the scene framed');
-  assert.ok(Math.abs(Math.acos(off[1] / r) - 1.0) < 1e-9, 'oblique');
-  assert.ok(Math.abs(r - 16) < 1e-9, '0.8 of the scene distance');
-  assert.ok(Math.abs(turnOf(scene, 0)) < 1e-9, 'no turn when the view is clear');
-  assert.deepEqual(scene.moves.at(-1), ['setPose', 700], 'the last move is the animated one');
-  assert.deepEqual(scene.moves.at(-2), ['setPose', 0], 'and it starts from where the camera was');
-  // a pipe rack hides the unit from the current heading and the two next to it: turn to the first clear side
-  scene = fakeScene({ clear: (th) => (Math.abs(th) < 1.0 ? 0 : 1) });
-  assert.equal(closeUp(scene, 'DEC'), true);
-  assert.ok(Math.abs(Math.abs(turnOf(scene, 0)) - Math.PI / 2) < 1e-9, 'a quarter turn, not more');
-  // partly hidden everywhere but one direction: that direction wins although it is the far side
-  scene = fakeScene({ clear: (th) => (Math.abs(Math.abs(th) - Math.PI) < 0.1 ? 1 : 0.45) });
-  assert.equal(closeUp(scene, 'DEC'), true);
-  assert.ok(Math.abs(Math.abs(turnOf(scene, 0)) - Math.PI) < 1e-9);
-  // hidden from every side: the scene's own framing stays, flown to as usual
-  scene = fakeScene({ clear: () => 0 });
-  assert.equal(closeUp(scene, 'DEC', { duration: 500 }), false);
-  assert.deepEqual(scene.moves.at(-1), ['focus', 500]);
-  // a tall unit is already framed from the side: nothing to improve
-  scene = fakeScene({ framing: 0.9 });
-  assert.equal(closeUp(scene, 'COL'), false);
-  assert.deepEqual(scene.moves.at(-1), ['focus', undefined]);
-  // unknown unit, missing scene, a scene without the picking API
-  assert.equal(closeUp(fakeScene(), 'GONE'), false);
-  assert.equal(closeUp(null, 'DEC'), false);
-  assert.equal(closeUp({ focus() {}, getPose() {} }, 'DEC'), false);
-  // a scene with its own close-up is simply asked
-  const calls = [];
-  assert.equal(closeUp({ closeUp: (id, o) => { calls.push([id, o]); return true; } }, 'DEC', { duration: 0 }), true);
-  assert.deepEqual(calls, [['DEC', { duration: 0 }]]);
-  // poseAt and visibleShare on their own
-  const q = poseAt([1, 2, 3], 10, Math.PI / 2, 0);
-  assert.ok(Math.abs(q.position[0] - 1) < 1e-9 && Math.abs(q.position[1] - 2) < 1e-9 && Math.abs(q.position[2] - 13) < 1e-9);
-  assert.equal(visibleShare(fakeScene({ clear: () => 1 }), 'DEC'), 1);
-  assert.equal(visibleShare(fakeScene({ clear: () => 0 }), 'DEC'), 0);
-});
-
-test('the kinds with a cutaway match what the equipment library really builds', () => {
-  // src/ui/learn/kinds.js mirrors a fact of src/equipment: this fails when a
-  // kind gains or loses its internals there and the mirror is not updated.
+test('the Learn card takes cutaway support from the equipment library, not from a list of its own', () => {
+  const card = fs.readFileSync(path.join(SRC, 'ui/learn/card.js'), 'utf8');
+  assert.match(card, /import \{ supportsCutaway \} from '\.\.\/\.\.\/equipment\/index\.js';/);
+  assert.ok(!fs.existsSync(path.join(SRC, 'ui/learn/kinds.js')), 'no hand-kept mirror of the list');
+  assert.ok(!/CUTAWAY_KINDS\s*=/.test(card));
+  // what the card is told agrees with what the library really builds
   for (const kind of KINDS) {
     const group = buildEquipment({ id: 'T1', kind, ins: ['a'], outs: ['b'] }, undefined, {});
-    assert.equal(kindHasInternals(kind), !!group.userData.hasCutaway, `kind "${kind}"`);
+    assert.equal(supportsCutaway(kind), !!group.userData.hasCutaway, `kind "${kind}"`);
   }
   for (const kind of CUTAWAY_KINDS) assert.ok(KINDS.includes(kind), `"${kind}" is an equipment kind`);
-  assert.equal(kindHasInternals('no_such_kind'), false);
-  // every kind of the plant data is a kind of the library
-  for (const u of DATA.units) assert.equal(typeof kindHasInternals(u.kind), 'boolean');
+  assert.equal(supportsCutaway('no_such_kind'), false);
+  // a unit record works as well as a kind name
+  for (const u of DATA.units) assert.equal(supportsCutaway(u), supportsCutaway(u.kind), u.id);
 });
 
 test('tour session: starting a second tour restores the first before it begins; missing scenarios are skipped', () => {

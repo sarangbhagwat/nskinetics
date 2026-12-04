@@ -18,17 +18,17 @@
 // west to east along the rack):
 //   north of the rack, the process train in order: grain receiving and
 //     silos, milling and cook/liquefaction/saccharification, the sugar
-//     evaporators, the fermentor battery, then distillation and dehydration;
+//     evaporators, the fermentor battery, distillation and dehydration, and
+//     at the east gate the product tank farm and the truck loading rack;
 //   south of the rack, what serves or follows it: wastewater treatment at
 //     the west end, the utilities next to it (the boiler burns the biogas),
 //     stillage processing with the DDGS dryer and its store below the beer
-//     column whose bottoms it takes, the control room, and at the east gate
-//     the product tank farm and the truck loading rack.
+//     column whose bottoms it takes, then the control room.
 //
 // Separation rules behind the order (checked by `siteIssues` in layout.js):
 //   * fired equipment (boiler, dryer burners, thermal oxidizer) stands at
-//     least 60 m from the flammable product tanks: the control room block
-//     lies between the dryer and the tank farm;
+//     least 60 m from the flammable product tanks: the tank farm is on the
+//     other side of the rack from the dryer, east of the distillation block;
 //   * the boiler is not next to the grain silos and elevator (dust);
 //   * the cooling tower stands at the outer edge, away from the boiler, so
 //     its plume does not drift into the boiler air intake;
@@ -41,8 +41,8 @@
 
 export const PLOT_PLAN = {
   sides: {
-    north: ['receiving', 'cook', 'sugar', 'fermentation', 'distillation'],
-    south: ['wastewater', 'utilities', 'stillage', 'control', 'tankfarm', 'loading'],
+    north: ['receiving', 'cook', 'sugar', 'fermentation', 'distillation', 'tankfarm', 'loading'],
+    south: ['wastewater', 'utilities', 'stillage', 'control'],
   },
   blocks: {
     receiving: {

@@ -11,7 +11,7 @@ import { COURSES, getUnitInfo, noteApplies, unitNoteTexts } from '../../content/
 import { relatedForUnit } from './text.js';
 import { getRuntime } from './runtime.js';
 import { h, icon, button, section, mathBlock, mathInline, symbolNodes } from './dom.js';
-import { kindHasInternals } from './kinds.js';
+import { supportsCutaway } from '../../equipment/index.js';
 
 function list(items, cls = 'lrn-list') {
   return h('ul', { class: cls }, items);
@@ -54,7 +54,8 @@ export function createLearnCard(unitId, ctx, opts = {}) {
     return root;
   }
   const { kind, info } = getUnitInfo(unit);
-  const hasInternals = kindHasInternals(unit.kind);
+  // the equipment library says which kinds open in the cutaway view
+  const hasInternals = supportsCutaway(unit);
   let cutBtn = null;
 
   function render() {

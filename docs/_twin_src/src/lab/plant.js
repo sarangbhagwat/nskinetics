@@ -15,14 +15,26 @@
 //    uses (maximum vessel volume given, loading time solved); it reproduces
 //    the exported design of every scenario from the exported broth flow.
 //    What the lab cannot know without the flowsheet is the broth flow of a
-//    CHANGED batch; `estimateBattery` scales it with the sugar loading and
-//    says so.
+//    CHANGED batch; `estimateBattery` estimates it from the water the batch
+//    carries per kilogram of sugar and says so.
 //
 // 2. The plant's response to the feeding strategy, read from the optional
 //    `feeding_surface` of plant_data.json (export_plant_data.py,
 //    run_surface_worker: full flowsheet re-simulations over a grid of glucose
-//    target x spike cap, the threshold following the target). `plantResponse`
-//    decides whether the student's edits are covered by it and interpolates.
+//    target x spike cap, the threshold following the target). The response is
+//    NOT smooth: the number of spikes the batch absorbs and the number of
+//    fermentors change in whole steps, and the cost steps with them. So
+//    `plantResponse` never blends across such a step and never along the
+//    spike-cap axis (a cap is an integer):
+//      - a strategy that is a simulated node, or provably the same plant as
+//        one (a cap above the spikes the batch fires), returns that node;
+//      - between two simulated targets it returns both nodes, and a blended
+//        value with its bracket only when no discrete outcome differs
+//        between them;
+//      - a cap that was not simulated and does change the batch returns the
+//        nearest simulated cap, labelled as such.
+//    Batch-level numbers (batch time, titer, yield, productivity) are never
+//    read from the surface: the lab computes them itself.
 
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
 
@@ -108,12 +120,17 @@ export function glucoseThroughput(scenario, unit) {
 /**
  * Battery for the student's batch.
  *
- * Exact: the sizing arithmetic (given a broth flow and tau) and the sugar
- * loading of both batches. Estimate: the broth flow of the changed batch,
- * taken as the baseline flow scaled by the sugar loading at the same sugar
- * throughput, F_vol = F_vol,base * c_base / c (the water needed per kg of
- * sugar changes; the volume the solutes and solids add per m3 of water is
- * assumed unchanged).
+ * From the kinetics: the batch time and the sugar loading of both batches.
+ * Exact arithmetic: the sizing, given a broth flow and tau. Estimate: the
+ * broth flow of the changed batch. The plant mills the same corn whatever the
+ * feeding strategy, so the same sugar and solids arrive per hour and only the
+ * water changes: F = F(plant) + G·(1/c − 1/c(plant)), with G the glucose to
+ * V406 (kg/h) and c the sugar loading (kg per m3 of water). Against full
+ * flowsheet simulations of 14 feeding strategies in two scenarios this flow
+ * is within 0.7 % (4 % in one case where a third of the sugar is left
+ * unfermented) and the number of fermentors is the same in all of them; it
+ * remains an estimate, because the volume of the dissolved products and the
+ * evaporator are not modelled. Without G the flow is scaled by c(plant)/c.
  *
  * @param {object} a
  * @param {object} a.exported      exportedBattery(...) of the scenario
@@ -126,8 +143,12 @@ export function estimateBattery({ exported, baseResults, results, glucose = null
   if (!exported || !results || !isNum(results.tau)) return null;
   const cBase = sugarLoading(baseResults), c = sugarLoading(results);
   if (!(cBase > 0) || !(c > 0)) return null;
-  const flowScale = cBase / c;
-  const F_vol = exported.F_vol * flowScale;
+  let F_vol = exported.F_vol * cBase / c;
+  if (isNum(glucose) && glucose > 0) {
+    const f = exported.F_vol + glucose * (1 / c - 1 / cBase);
+    if (f > 0) F_vol = f;
+  }
+  const flowScale = F_vol / exported.F_vol;
   const size = sizeBattery({ F_vol, tau: results.tau, tau_0: exported.tau_0, V_wf: exported.V_wf, V_max: exported.V_max });
   if (!size) return null;
   const made = (y) => (isNum(glucose) && isNum(y) ? glucose * y : null);
@@ -139,7 +160,7 @@ export function estimateBattery({ exported, baseResults, results, glucose = null
     water_flow_base: isNum(glucose) ? glucose / cBase : null,
     ethanol_made: made(results.ethanol_yield), isobutanol_made: made(results.isobutanol_yield),
     ethanol_made_base: made(baseResults?.ethanol_yield), isobutanol_made_base: made(baseResults?.isobutanol_yield),
-    sameAsBaseline: Math.abs(flowScale - 1) < 1e-9 && Math.abs(results.tau - exported.tau) < 1e-6,
+    sameAsBaseline: Math.abs(c / cBase - 1) < 1e-9 && Math.abs(results.tau - exported.tau) < 1e-6,
   };
 }
 
@@ -163,67 +184,164 @@ export function pointOk(surface, i, j) {
   return isNum(first?.[i]?.[j]);
 }
 
-function bracket(axis, v) {
+const sameJSON = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const shaped = (grid, nT, nC) => Array.isArray(grid) && grid.length === nT && grid.every((row) => Array.isArray(row) && row.length === nC);
+
+/** Batch-level outcomes: the lab computes these itself and never reads them from the surface. */
+export const BATCH_METRICS = new Set(['tau', 'ethanol_titer', 'isobutanol_titer', 'ethanol_yield', 'isobutanol_yield',
+  'ethanol_productivity', 'isobutanol_productivity']);
+
+const fieldCache = new WeakMap();
+/**
+ * The per-node fields of a surface: `metrics` and any other grid-shaped array
+ * at its top level (except `status`), each classed as discrete or continuous.
+ * Discrete = an outcome that moves in steps, across which nothing may be
+ * blended: every field whose node values are not plain numbers (booleans,
+ * arrays, strings), every field the data lists in `surface.discrete`, and
+ * every dimensionless field (unit "-", "count" or none) whose values are all
+ * whole numbers (spikes fired, number of reactors).
+ *
+ * @returns {{grids: Object<string, Array>, discrete: string[], continuous: string[]}}
+ */
+export function surfaceFields(surface) {
+  if (fieldCache.has(surface)) return fieldCache.get(surface);
+  const nT = surface.axes.target_conc.length, nC = surface.axes.max_n_spikes.length;
+  const grids = {};
+  for (const [name, grid] of Object.entries(surface.metrics ?? {})) if (shaped(grid, nT, nC)) grids[name] = grid;
+  for (const [name, grid] of Object.entries(surface)) {
+    if (name === 'status' || name === 'metrics' || name in grids) continue;
+    if (shaped(grid, nT, nC)) grids[name] = grid;
+  }
+  const listed = new Set(Array.isArray(surface.discrete) ? surface.discrete : []);
+  const countUnit = (name) => { const u = surface.units?.[name]; return u === undefined || u === null || u === '' || u === '-' || u === 'count'; };
+  const discrete = [], continuous = [];
+  for (const [name, grid] of Object.entries(grids)) {
+    let numeric = true, whole = true, seen = 0;
+    for (const row of grid) for (const v of row) {
+      if (v === null || v === undefined) continue;
+      seen += 1;
+      if (typeof v !== 'number') numeric = false;
+      else if (!Number.isInteger(v)) whole = false;
+    }
+    const isDiscrete = listed.has(name) || !numeric || (seen > 0 && whole && countUnit(name));
+    (isDiscrete ? discrete : continuous).push(name);
+  }
+  const out = { grids, discrete, continuous };
+  fieldCache.set(surface, out);
+  return out;
+}
+
+/** Every field of node (i, j): {name: value}. */
+export function nodeValues(surface, i, j) {
+  const { grids } = surfaceFields(surface);
+  return Object.fromEntries(Object.entries(grids).map(([name, grid]) => [name, grid[i][j] ?? null]));
+}
+
+/** Discrete fields in which two nodes differ: [{name, a, b}]. */
+export function discreteDifferences(surface, [i0, j0], [i1, j1]) {
+  const { grids, discrete } = surfaceFields(surface);
+  return discrete.filter((name) => !sameJSON(grids[name][i0][j0], grids[name][i1][j1]))
+    .map((name) => ({ name, a: grids[name][i0][j0], b: grids[name][i1][j1] }));
+}
+
+/**
+ * The simulated column that stands for a spike cap at target row i. A cap is
+ * an integer and is never interpolated:
+ *   'exact'       the cap is a simulated column;
+ *   'equivalent'  the cap was not simulated, but a simulated batch of this
+ *                 row fired fewer spikes than its own cap and no more than
+ *                 the requested one: both caps are above what the batch can
+ *                 absorb, so the plant is the same one (effective cap =
+ *                 min(cap, spikes fired));
+ *   'nearest'     neither: the nearest simulated cap, which is a DIFFERENT
+ *                 plant and must be labelled as such.
+ * Returns null when the row has no converged node.
+ *
+ * @returns {{j: number, mode: 'exact'|'equivalent'|'nearest', cap: number, fired: number|null}|null}
+ */
+export function capColumn(surface, i, cap) {
+  const C = surface.axes.max_n_spikes, n = surface.metrics?.n_spikes;
+  const ok = C.map((_, j) => j).filter((j) => pointOk(surface, i, j));
+  if (!ok.length || !isNum(cap)) return null;
+  const fired = (j) => (isNum(n?.[i]?.[j]) ? n[i][j] : null);
+  const near = (list) => list.reduce((best, j) => (Math.abs(C[j] - cap) < Math.abs(C[best] - cap) ? j : best), list[0]);
+  const hit = ok.find((j) => C[j] === cap);
+  if (hit !== undefined) return { j: hit, mode: 'exact', cap: C[hit], fired: fired(hit) };
+  const same = ok.filter((j) => fired(j) !== null && fired(j) < C[j] && fired(j) <= cap);
+  if (same.length) { const j = near(same); return { j, mode: 'equivalent', cap: C[j], fired: fired(j) }; }
+  const j = near(ok);
+  return { j, mode: 'nearest', cap: C[j], fired: fired(j) };
+}
+
+function targetRows(axis, v) {
   const n = axis.length;
-  if (v <= axis[0]) return [0, 0, 0];
-  if (v >= axis[n - 1]) return [n - 1, n - 1, 0];
+  const tol = 1e-9 * Math.max(1, Math.abs(v));
+  if (v < axis[0] - tol || v > axis[n - 1] + tol) return null;
+  for (let i = 0; i < n; i += 1) if (Math.abs(axis[i] - v) <= tol) return [i, i, 0];
   let lo = 0;
   while (lo < n - 2 && axis[lo + 1] <= v) lo += 1;
-  const f = (v - axis[lo]) / (axis[lo + 1] - axis[lo]);
-  return f < 1e-12 ? [lo, lo, 0] : [lo, lo + 1, f];
+  return [lo, lo + 1, (v - axis[lo]) / (axis[lo + 1] - axis[lo])];
 }
 
 /**
- * Bilinear interpolation of every metric at (target, cap) between the
- * nearest simulated grid points.
+ * What the surface says about a feeding strategy (target, cap).
  *
- * @returns {{ok: boolean, reason?: string, values?: Object<string, number|null>, exact?: boolean,
- *            corners: Array<{i, j, target_conc, max_n_spikes, weight, ok}>}}
- *   `exact` is true when the point is itself a grid point. `ok` is false when
- *   the point lies outside the grid or a needed grid point has no result.
+ * @param {object} surface
+ * @param {number} target        glucose target, g/L
+ * @param {number} cap           spike cap
+ * @param {object} [o]
+ * @param {number} [o.fired]     spikes the lab's own batch fired at this strategy; when given, a
+ *                               blend also needs both nodes to have fired exactly that many
+ * @returns {{ok: boolean, reason?: string, kind?: 'node'|'between'|'nearest',
+ *            nodes: Array<{i, j, target_conc, max_n_spikes, cap_mode, fired, values}>,
+ *            exact?: boolean, fraction?: number, smooth?: boolean, differences?: Array<{name, a, b}>,
+ *            blended?: Object<string, {value, min, max}>|null}}
+ *   kind 'node': the strategy is a simulated plant (`nodes[0]`), `exact` is true.
+ *   kind 'between': the target lies between two simulated targets (`nodes[0]`, `nodes[1]`).
+ *     `smooth` says that no discrete outcome differs between them; only then `blended` holds, for
+ *     every continuous plant-level metric, the linear blend and its bracket (the two node values).
+ *   kind 'nearest': the cap is not simulated and not equivalent to a simulated one; `nodes` are
+ *     the simulated plants at the nearest cap (one or two targets). Nothing is blended.
  */
-export function interpolateSurface(surface, target, cap) {
-  const T = surface.axes.target_conc, C = surface.axes.max_n_spikes;
-  if (!isNum(target) || !isNum(cap)) return { ok: false, reason: 'no point', corners: [] };
-  const tol = 1e-9 * Math.max(1, Math.abs(target));
-  if (target < T[0] - tol || target > T[T.length - 1] + tol) {
-    return { ok: false, reason: 'target_outside', corners: [] };
+export function surfaceLookup(surface, target, cap, { fired = null } = {}) {
+  const T = surface.axes.target_conc;
+  if (!isNum(target) || !isNum(cap)) return { ok: false, reason: 'no_point', nodes: [] };
+  const rows = targetRows(T, target);
+  if (!rows) return { ok: false, reason: 'target_outside', nodes: [] };
+  const [i0, i1, f] = rows;
+  const nodes = [];
+  for (const i of i0 === i1 ? [i0] : [i0, i1]) {
+    const col = capColumn(surface, i, cap);
+    if (!col) return { ok: false, reason: 'missing_point', nodes };
+    nodes.push({ i, j: col.j, target_conc: T[i], max_n_spikes: col.cap, cap_mode: col.mode, fired: col.fired, values: nodeValues(surface, i, col.j) });
   }
-  if (cap < C[0] || cap > C[C.length - 1]) return { ok: false, reason: 'cap_outside', corners: [] };
-  const [i0, i1, fi] = bracket(T, target);
-  const [j0, j1, fj] = bracket(C, cap);
-  const corners = [];
-  for (const [i, wi] of i0 === i1 ? [[i0, 1]] : [[i0, 1 - fi], [i1, fi]]) {
-    for (const [j, wj] of j0 === j1 ? [[j0, 1]] : [[j0, 1 - fj], [j1, fj]]) {
-      corners.push({ i, j, target_conc: T[i], max_n_spikes: C[j], weight: wi * wj, ok: pointOk(surface, i, j) });
+  if (nodes.some((n) => n.cap_mode === 'nearest')) {
+    // one cap for both targets, so that the two plants shown differ in the target only
+    if (nodes.length === 2 && nodes[0].j !== nodes[1].j) {
+      const j = nodes.find((n) => n.cap_mode === 'nearest').j;
+      for (const n of nodes) {
+        if (n.j === j || !pointOk(surface, n.i, j)) continue;
+        n.j = j; n.max_n_spikes = surface.axes.max_n_spikes[j]; n.cap_mode = 'nearest';
+        n.fired = surface.metrics?.n_spikes?.[n.i]?.[j] ?? null; n.values = nodeValues(surface, n.i, j);
+      }
+    }
+    return { ok: true, kind: 'nearest', nodes, exact: false, fraction: f, smooth: false, differences: [], blended: null };
+  }
+  if (nodes.length === 1) return { ok: true, kind: 'node', nodes, exact: true, fraction: 0, smooth: true, differences: [], blended: null };
+  const differences = discreteDifferences(surface, [nodes[0].i, nodes[0].j], [nodes[1].i, nodes[1].j]);
+  const firedDiffers = isNum(fired) && nodes.some((n) => isNum(n.fired) && n.fired !== fired);
+  const smooth = differences.length === 0 && !firedDiffers;
+  let blended = null;
+  if (smooth) {
+    blended = {};
+    for (const name of surfaceFields(surface).continuous) {
+      if (BATCH_METRICS.has(name)) continue;
+      const a = nodes[0].values[name], b = nodes[1].values[name];
+      if (!isNum(a) || !isNum(b)) continue;
+      blended[name] = { value: a + f * (b - a), min: Math.min(a, b), max: Math.max(a, b) };
     }
   }
-  if (corners.some((c) => !c.ok)) return { ok: false, reason: 'missing_point', corners };
-  const values = {};
-  for (const [name, grid] of Object.entries(surface.metrics)) {
-    let v = 0, valid = true;
-    for (const c of corners) {
-      const g = grid?.[c.i]?.[c.j];
-      if (!isNum(g)) { valid = false; break; }
-      v += c.weight * g;
-    }
-    values[name] = valid ? v : null;
-  }
-  return { ok: true, values, exact: corners.length === 1, corners };
-}
-
-/**
- * Spike caps above the grid give the same plant once the batch cannot absorb
- * more spikes (surface notes): true when, at the largest simulated cap, the
- * grid points bracketing `target` fired fewer spikes than that cap.
- */
-export function capSaturated(surface, target) {
-  const T = surface.axes.target_conc, C = surface.axes.max_n_spikes;
-  const n = surface.metrics.n_spikes;
-  if (!n || target < T[0] || target > T[T.length - 1]) return false;
-  const [i0, i1] = bracket(T, target);
-  const j = C.length - 1;
-  return [i0, i1].every((i) => pointOk(surface, i, j) && isNum(n[i][j]) && n[i][j] < C[j]);
+  return { ok: true, kind: 'between', nodes, exact: false, fraction: f, smooth, differences, firedDiffers, blended };
 }
 
 /**
@@ -231,17 +349,21 @@ export function capSaturated(surface, target) {
  *
  * Available only when a surface exists for the scenario and the student
  * changed nothing but the variables on its axes (glucose target, spike cap);
- * the threshold must still follow the target, as it does on the surface.
+ * the threshold and the inoculum must still follow the target, as they do in
+ * the flowsheet.
  *
  * @param {object} a
  * @param {object} a.plantData        plant_data.json
  * @param {string} a.scenarioId
  * @param {Object<string, number>} a.edits      the lab's edits
  * @param {Object<string, number>} a.values     effective control values (resolveInputs)
- * @returns {{available: boolean, code: string, message: string, surface?: object, point?: {target_conc, max_n_spikes},
- *            interpolation?: object, baseline?: object, capClamped?: boolean}}
+ * @param {number} [a.fired]          spikes the lab's batch fired (results.n_spikes)
+ * @returns {{available: boolean, code: string, message: string, surface?: object, baseline?: object,
+ *            point?: {target_conc, max_n_spikes}, lookup?: object}}
+ *   `lookup` is the result of `surfaceLookup`. Only `lookup.kind === 'node'` describes the
+ *   student's own plant; nothing else may carry a better/worse verdict for it.
  */
-export function plantResponse({ plantData, scenarioId, edits, values }) {
+export function plantResponse({ plantData, scenarioId, edits, values, fired = null }) {
   if (!plantData || plantData.feeding_surface === null || plantData.feeding_surface === undefined) {
     return { available: false, code: 'no_surface',
       message: 'This build of the data has no plant-wide feeding surface yet. Only the fermentor-level numbers above can be shown.' };
@@ -265,29 +387,28 @@ export function plantResponse({ plantData, scenarioId, edits, values }) {
         : others.some((k) => k.startsWith('initial.')) ? 'The inoculum changed'
           : 'A feeding variable outside the simulated grid changed (threshold, spike feed or maximum time)';
     return { ...base, available: false, code: strain ? 'strain_changed' : 'other_changed', others,
-      message: `${what}: the plant-wide response needs a full flowsheet simulation. Reset those inputs to read it from the precomputed surface.` };
+      message: `${what}: the plant-wide response needs a full flowsheet simulation. Reset those inputs to read it from the simulated plants.` };
   }
-  const T = surface.axes.target_conc, C = surface.axes.max_n_spikes;
-  const target = values['feeding.target_conc'];
-  let cap = values['feeding.max_n_spikes'];
-  let capClamped = false;
-  if (cap > C[C.length - 1] && capSaturated(surface, target)) { cap = C[C.length - 1]; capClamped = true; }
-  const interpolation = interpolateSurface(surface, target, cap);
-  const point = { target_conc: target, max_n_spikes: values['feeding.max_n_spikes'] };
-  if (!interpolation.ok) {
-    const message = interpolation.reason === 'target_outside'
+  const T = surface.axes.target_conc;
+  const point = { target_conc: values['feeding.target_conc'], max_n_spikes: values['feeding.max_n_spikes'] };
+  const lookup = surfaceLookup(surface, point.target_conc, point.max_n_spikes, { fired });
+  if (!lookup.ok) {
+    const message = lookup.reason === 'target_outside'
       ? `The glucose target is outside the simulated range (${T[0]} to ${T[T.length - 1]} g/L).`
-      : interpolation.reason === 'cap_outside'
-        ? `The spike cap is outside the simulated range (${C[0]} to ${C[C.length - 1]}).`
-        : 'The flowsheet did not converge (or was not run) at one of the neighbouring grid points.';
-    return { ...base, available: false, code: interpolation.reason, point, interpolation, message };
+      : 'The flowsheet did not converge (or was not run) at a neighbouring simulated strategy.';
+    return { ...base, available: false, code: lookup.reason, point, lookup, message };
   }
-  return { ...base, available: true, code: 'ok', point, interpolation, capClamped,
-    message: interpolation.exact ? 'This point was simulated with the full flowsheet.'
-      : `Interpolated between ${interpolation.corners.length} flowsheet simulations.` };
+  const message = lookup.kind === 'node' ? 'This feeding strategy was simulated with the full flowsheet.'
+    : lookup.kind === 'nearest' ? 'No plant was simulated with this spike cap; the nearest simulated cap is shown.'
+      : lookup.smooth ? 'Between two simulated plants with the same discrete outcomes.'
+        : 'Between two simulated plants that differ in a step; nothing is blended.';
+  return { ...base, available: true, code: 'ok', point, lookup, message };
 }
 
-/** Metrics worth showing first, with how to print them. */
+/**
+ * Plant-level metrics worth showing, with how to print them. Batch-level
+ * outcomes (BATCH_METRICS) are deliberately absent.
+ */
 export const SURFACE_METRICS = [
   { id: 'MPSP_ethanol', label: 'Ethanol MPSP', units: '$/kg', decimals: 3, lowerIsBetter: true },
   { id: 'MPSP_isobutanol', label: 'Isobutanol MPSP', units: '$/kg', decimals: 3, lowerIsBetter: true },
@@ -296,8 +417,43 @@ export const SURFACE_METRICS = [
   { id: 'AOC', label: 'Annual operating cost', units: 'M$/y', decimals: 1, scale: 1e-6, lowerIsBetter: true },
   { id: 'ethanol_production', label: 'Ethanol product', units: 'kg/h', decimals: 0, lowerIsBetter: false },
   { id: 'isobutanol_production', label: 'Isobutanol product', units: 'kg/h', decimals: 0, lowerIsBetter: false },
-  { id: 'tau', label: 'Batch time', units: 'h', decimals: 1, lowerIsBetter: true },
 ];
+
+/**
+ * Better or worse than the plant's own strategy, for a value that IS a
+ * simulated node; null when the difference does not show at the printed
+ * precision. Never call this with a blended value.
+ */
+export function verdict(metric, value, baseValue) {
+  if (!isNum(value) || !isNum(baseValue)) return null;
+  const d = (value - baseValue) * (metric.scale ?? 1);
+  if (Math.abs(d) <= 0.5 * 10 ** -metric.decimals) return { delta: d, verdict: null };
+  return { delta: d, verdict: (d < 0) === !!metric.lowerIsBetter ? 'better' : 'worse' };
+}
+
+/**
+ * What the plant-response panel prints for a lookup: one row per plant-level
+ * metric. A verdict (better/worse than the plant's own strategy) exists only
+ * on node values, which are flowsheet simulations; a blend is a value with
+ * its bracket and nothing else.
+ *
+ * @returns {Array<{metric: object, nodes: Array<{value, delta, verdict}>, blend: {value, min, max}|null}>}
+ */
+export function responseRows(surface, lookup) {
+  const base = surface.baseline_point?.metrics;
+  const first = lookup?.nodes?.[0]?.values;
+  if (!first) return [];
+  return SURFACE_METRICS.filter((m) => {
+    const v = first[m.id];
+    if (!surface.metrics[m.id] || !isNum(v)) return false;
+    // a product this scenario does not make
+    return !(Math.abs(v) < 1e-12 && /isobutanol|ethanol_production/.test(m.id) && !(base?.[m.id] > 0));
+  }).map((metric) => ({
+    metric,
+    nodes: lookup.nodes.map((n) => ({ value: n.values[metric.id], ...(verdict(metric, n.values[metric.id], base?.[metric.id]) ?? { delta: null, verdict: null }) })),
+    blend: lookup.blended?.[metric.id] ?? null,
+  }));
+}
 
 /** Finite range of a metric over the converged grid points: {min, max, n} or null. */
 export function metricRange(surface, metric) {

@@ -495,7 +495,9 @@ export function thermal_oxidizer(b, d) {
   b.restPorts('in', (k) => ({ pos: [x0 + L * (0.3 + 0.15 * k), yc, zOf(0) - r], dir: [0, 0, -1], r: 0.12 }));
   b.restPorts('out', (k) => ({ pos: [x0 + L * 0.6, yc + r, zOf(nv - 1) + k * 0.01], dir: [0, 1, 0], r: 0.12 }));
   b.info = { chambers: nv, chamberVolume: V, chamberDiameter: D, chamberLength: L, stackHeight: hs };
-  b.note(`${nv < nData ? `${nv} of ${nData}` : nv === 1 ? 'The one' : `All ${nv}`} combustion chamber${nData > 1 ? 's' : ''} of the simulation ${nData > 1 ? 'are' : 'is'} drawn, each holding the simulated ${fmtVolume(V)}.`);
+  b.note(nData === 1
+    ? `The one combustion chamber of the simulation is drawn; it holds the simulated ${fmtVolume(V)}.`
+    : `${nv < nData ? `${nv} of ${nData}` : `All ${nv}`} combustion chambers of the simulation are drawn, each holding the simulated ${fmtVolume(V)}.`);
   b.note('The chamber proportions, burners, blowers and the stack are typical; the simulation gives only the number and volume of the chambers.');
   b.labelAnchor = G.V(xs * 0.3, yH + 1.6, 0);
   b.internals((c) => {

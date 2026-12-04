@@ -72,6 +72,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_OUT = os.path.join(HERE, '..', 'data', 'kinetics_reference.json')
+DEFAULT_AUDIT_OUT = os.path.join(HERE, '..', 'data', 'kinetics_range_audit.json')
 
 # Columns stored for every case: the integrator state, the fed-batch and
 # aeration bookkeeping, and the derived quantities the results are read from.
@@ -466,6 +467,8 @@ def run_case(V406, te_r, case, defaults):
     # Stored samples: every row ('full'), every 9th ('coarse') or every 3rd,
     # falling back to a stride that divides n_rows - 1 so the last row is kept.
     prefer = (1,) if case.get('full') else (9, 3, 2, 4, 5, 1) if case.get('coarse') else (3, 2, 4, 5, 1)
+    if case.get('stride'):
+        prefer = (case['stride'],) + prefer
     stride = next(s for s in prefer if (n_rows - 1) % s == 0)
     rows = list(range(0, n_rows, stride))
     wanted = STATE_COLUMNS + BOOKKEEPING_COLUMNS + DERIVED_COLUMNS
@@ -502,6 +505,14 @@ def run_case(V406, te_r, case, defaults):
         end_state={c: _num(d[c][-1]) for c in STATE_COLUMNS},
         error=error,
     )
+    if case.get('compact'):
+        # only what differs from the shipped model (the port has the same defaults)
+        parameters = {k: v for k, v in parameters.items() if v != defaults[k]}
+        # With few stored rows the samples do not show a pool's peak or two spikes that
+        # fall in one output row, so the whole run's range of every stored column and the
+        # number of spikes behind each spike row are stored with them.
+        expected['column_range'] = {c: [_num(np.min(d[c]), 9), _num(np.max(d[c]), 9)] for c in wanted}
+        expected['spike_counts'] = [int(round(counts[i] - counts[i - 1])) for i in spike_rows]
     return dict(
         id=case['id'],
         description=case['description'],
@@ -526,8 +537,14 @@ def main(argv=None):
     parser.add_argument('--out', default=DEFAULT_OUT)
     parser.add_argument('--cases', default=None,
                         help='comma-separated case ids (default: all)')
+    parser.add_argument('--audit', default=None, metavar='CASES.json',
+                        help='range audit: run the cases listed by '
+                             'make_range_audit_cases.mjs and write '
+                             'data/kinetics_range_audit.json (or --out)')
     args = parser.parse_args(argv)
     warnings.simplefilter('ignore')
+    if args.audit:
+        return run_audit(args.audit, args.out if args.out != DEFAULT_OUT else DEFAULT_AUDIT_OUT)
 
     V406, te_r = build_fermentor()
     r = te_r._te
@@ -584,6 +601,114 @@ def main(argv=None):
         fh.write('\n')
     print(f'wrote {path} ({os.path.getsize(path)/1e6:.2f} MB, {len(out["cases"])} cases)',
           file=sys.stderr)
+
+
+def _same_request(item, entry):
+    """True when a stored audit entry is the run of this listed case."""
+    def same(a, b):
+        if isinstance(a, (int, float)) and not isinstance(a, bool) and isinstance(b, (int, float)):
+            return abs(a - b) <= 1e-12 * max(1.0, abs(a), abs(b))
+        return a == b
+    got = entry.get('inputs', {})
+    if 'column_range' not in entry.get('expected', {}):
+        return False
+    if set(item['parameters']) != set(got.get('parameters', {})):
+        return False
+    for block in ('parameters', 'initial', 'feeding', 'aeration', 'options'):
+        for key, value in item[block].items():
+            other = got.get(block, {}).get(key)
+            if isinstance(value, list):
+                value, other = list(value), list(other) if other is not None else None
+            if not same(value, other):
+                return False
+    return True
+
+
+def run_audit(cases_path, out_path, reuse=True):
+    """Range audit of the fermentation lab (``--audit``).
+
+    ``cases_path`` is written by ``tests/make_range_audit_cases.mjs``: one
+    batch for every end of every input range the lab offers, the spike
+    threshold at the smallest value the port accepts, and the hard
+    combinations of the simulation-fidelity review, each with the complete
+    fermentor inputs. Every case goes through :func:`run_case` (the real V406
+    code path) and is stored in the schema of ``kinetics_reference.json``
+    with 10 sampled rows and only the parameters that differ from the shipped
+    model, so ``tests/kinetics.test.mjs`` compares it like any reference
+    case. Runs already in ``out_path`` whose inputs are those of a listed
+    case are kept (``reuse``), so adding a case or moving one range end does
+    not repeat the others."""
+    with open(cases_path) as fh:
+        listed = json.load(fh)
+    previous = {}
+    if reuse and os.path.exists(out_path):
+        with open(out_path) as fh:
+            previous = {c['id']: c for c in json.load(fh).get('cases', [])}
+    V406, te_r = build_fermentor()
+    r = te_r._te
+    te_r.reset(reset_spike_cap=True)
+    defaults = model_constants(r)
+    integrator = r.getIntegrator()
+    import roadrunner
+    out = dict(
+        meta=dict(
+            generated=datetime.date.today().isoformat(),
+            generator='docs/_twin_src/tests/make_range_audit_cases.mjs, then '
+                      'docs/_twin_src/tests/make_kinetics_reference.py --audit',
+            driver='FermentationSaccharomycesEthanolIsobutanol.simulate_kinetics (V406)',
+            integrator=dict(name=integrator.getName(),
+                            relative_tolerance=integrator.relative_tolerance,
+                            absolute_tolerance=integrator.absolute_tolerance),
+            versions=dict(roadrunner=roadrunner.__version__),
+            notes=['Same schema as kinetics_reference.json; inputs.parameters lists only the '
+                   'constants that differ from the shipped model. expected.column_range is '
+                   '[min, max] of each stored column over all rows of the run (the scale of the '
+                   'comparison); expected.spike_counts is the number of spikes that first show '
+                   'in each of expected.spike_rows.',
+                   'group "range": one end of one input range of the fermentation lab, '
+                   'everything else as the scenario ran it; "threshold": the spike threshold '
+                   'at the smallest accepted value; "hard": hard combinations; "experiment": '
+                   'runs of guided experiments that set an input outside its slider range; '
+                   '"surface": corners of the whole-plant map.'],
+        ),
+        cases=[],
+    )
+    failed = []
+    for item in listed:
+        unknown = [k for k in item['parameters'] if k not in defaults]
+        assert not unknown, (item['id'], unknown)
+        kept = previous.get(item['id'])
+        if kept is not None and _same_request(item, kept):
+            kept.update(description=item['description'], group=item['group'],
+                        scenario=item['scenario'], patch=item['patch'])
+            out['cases'].append(kept)
+            print(f"{item['id']:52s} kept", file=sys.stderr)
+            continue
+        case = dict(id=item['id'], description=item['description'], compact=True, stride=111,
+                    parameters=item['parameters'], initial=item['initial'],
+                    feeding=item['feeding'], aeration=item['aeration'],
+                    options=item['options'])
+        try:
+            entry = run_case(V406, te_r, case, defaults)
+        except Exception as e:  # noqa: BLE001 - recorded, the audit goes on
+            failed.append(item['id'])
+            print(f"{item['id']:52s} FAILED {type(e).__name__}: {str(e)[:200]}", file=sys.stderr)
+            continue
+        entry['group'] = item['group']
+        entry['scenario'] = item['scenario']
+        entry['patch'] = item['patch']
+        e = entry['expected']
+        print(f"{item['id']:52s} tau={e['tau']:8.3f} n_spikes={e['n_spikes']:3d} "
+              f"runs={e['n_kinetic_runs']:2d} EtOH={e['at_tau']['[s_EtOH]']:8.3f} "
+              f"IBO={e['at_tau']['[s_IBO]']:7.3f} ok={e['tau_update_success']} "
+              f"err={(e['error'] or '')[:60]}", file=sys.stderr)
+        out['cases'].append(entry)
+    path = os.path.abspath(out_path)
+    with open(path, 'w') as fh:
+        json.dump(out, fh, separators=(',', ':'), allow_nan=False)
+        fh.write('\n')
+    print(f'wrote {path} ({os.path.getsize(path)/1e6:.2f} MB, {len(out["cases"])} cases, '
+          f'{len(failed)} failed: {failed})', file=sys.stderr)
 
 
 if __name__ == '__main__':

@@ -67,12 +67,26 @@ export class CameraRig {
   /** Site extents: orbit limits and the box the home view frames. */
   setSite(site, bounds) {
     this.homeBox.set(new THREE.Vector3(site.x0, 0, site.z0), new THREE.Vector3(site.x1, 22, site.z1));
+    this.homeContent = null;
     this.limits = new THREE.Box3(new THREE.Vector3(bounds.x0, 0, bounds.z0), new THREE.Vector3(bounds.x1, 70, bounds.z1));
     const r = Math.hypot(bounds.x1 - bounds.x0, bounds.z1 - bounds.z0) / 2;
     this.baseMaxDistance = r * 3.4;
     this.controls.maxDistance = this.baseMaxDistance;
     this.camera.far = r * 40;
     this.camera.updateProjectionMatrix();
+    this.updateLimits();
+  }
+
+  /**
+   * What the home view frames: the plant itself (equipment and main rack of
+   * the present scenario) rather than the whole site; the apron and the
+   * perimeter road around it are context. `content`: the boxes that must not
+   * show behind a keep-clear rectangle (default: the box itself).
+   * @param {THREE.Box3} box  @param {THREE.Box3[]} [content]
+   */
+  setHome(box, content = null) {
+    this.homeBox.copy(box);
+    this.homeContent = content;
     this.updateLimits();
   }
 
@@ -90,7 +104,7 @@ export class CameraRig {
     let best = null;
     views.forEach(([azimuth, polar], i) => {
       const dir = new THREE.Vector3().setFromSphericalCoords(1, polar, azimuth);
-      const f = this.fit(this.homeBox, dir, 0.03);
+      const f = this.fit(this.homeBox, dir, 0.03, this.homeContent);
       const score = f.distance * (1 + 0.04 * i);          // prefer the familiar view unless turning gains something
       if (!best || score < best.score) best = { azimuth, polar, dir, score, ...f };
     });
@@ -264,20 +278,79 @@ export class CameraRig {
    * `margin` is a fraction of the viewport kept free on every side.
    * @returns {{target: THREE.Vector3, distance: number}}
    */
-  fit(box, dir, margin = 0.06) {
+  fit(box, dir, margin = 0.06, content = null) {
     let best = null;
-    for (const rect of this.freeRects()) {
+    const rects = this.freeRects();
+    for (const rect of rects) {
       const f = this.fitIn(box, dir, rect, margin);
+      if (!best || f.distance < best.distance) best = f;
+    }
+    if (this.keepClear?.length) {
+      // Or the whole free rectangle, as long as nothing of the box shows behind what stands in its
+      // corner: seen at an angle a box leaves the corners of its bounding rectangle empty.
+      const { w, h } = this.size, i = this.insets, pad = 10;
+      const clear = this.keepClear.map((o) => ({ x0: ((o.left - pad) / w) * 2 - 1, x1: ((o.left + o.width + pad) / w) * 2 - 1,
+        y0: 1 - ((o.top + o.height + pad) / h) * 2, y1: 1 - ((o.top - pad) / h) * 2 }));
+      const full = { x0: (i.left / w) * 2 - 1, x1: 1 - (i.right / w) * 2, y0: (i.bottom / h) * 2 - 1, y1: 1 - (i.top / h) * 2 };
+      const f = this.fitIn(box, dir, full, margin, clear, content ?? [box]);
       if (!best || f.distance < best.distance) best = f;
     }
     return best;
   }
 
-  fitIn(box, dir, rect, margin) {
+  /** Does anything of the box, seen from `target + dir * d`, show inside one of the NDC rectangles? */
+  shows(boxes, target, dir, d, cam, rects) {
+    cam.position.copy(target).addScaledVector(dir, d);
+    cam.lookAt(target);
+    cam.updateMatrixWorld();
+    return boxes.some((box) => this.showsBox(box, cam, rects));
+  }
+
+  showsBox(box, cam, rects) {
+    const c = [];
+    for (let i = 0; i < 8; i++) {
+      _v.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).project(cam);
+      c.push([_v.x, _v.y]);
+    }
+    const inside = (x, y) => rects.some((r) => x > r.x0 && x < r.x1 && y > r.y0 && y < r.y1);
+    // along the twelve edges
+    for (let a = 0; a < 8; a++) {
+      for (const bit of [1, 2, 4]) {
+        if (a & bit) continue;
+        const b = a | bit;
+        for (let k = 0; k <= 12; k++) if (inside(c[a][0] + (c[b][0] - c[a][0]) * k / 12, c[a][1] + (c[b][1] - c[a][1]) * k / 12)) return true;
+      }
+    }
+    // a rectangle wholly inside the outline of the ground or of the top face
+    const within = (q, x, y) => {
+      let sign = 0;
+      for (let k = 0; k < 4; k++) {
+        const p0 = q[k], p1 = q[(k + 1) % 4];
+        const cr = (p1[0] - p0[0]) * (y - p0[1]) - (p1[1] - p0[1]) * (x - p0[0]);
+        if (cr !== 0) { if (sign && Math.sign(cr) !== sign) return false; sign = Math.sign(cr); }
+      }
+      return true;
+    };
+    for (const face of [[c[0], c[1], c[5], c[4]], [c[2], c[3], c[7], c[6]]]) {
+      if (rects.some((r) => within(face, (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2))) return true;
+    }
+    return false;
+  }
+
+  fitIn(box, dir, rect, margin, clear = null, content = null) {
     const cam = this.camera.clone();
     const m = margin * 2;
     const free = { x0: rect.x0 + m, x1: rect.x1 - m, y0: rect.y0 + m, y1: rect.y1 - m };
     const target = box.getCenter(new THREE.Vector3());
+    if (clear) {
+      // centre as without the obstacle, then back away until nothing shows behind it
+      const f = this.fitIn(box, dir, rect, margin);
+      let lo = f.distance, hi = f.distance * 2.2;
+      if (!this.shows(content, f.target, dir, lo, cam, clear)) return f;
+      if (this.shows(content, f.target, dir, hi, cam, clear)) return { target: f.target, distance: Infinity };
+      for (let k = 0; k < 14; k++) { const mid = (lo + hi) / 2; if (this.shows(content, f.target, dir, mid, cam, clear)) lo = mid; else hi = mid; }
+      return { target: f.target, distance: hi };
+    }
     let distance = this.fitDistance(box, target, dir, free, cam);
     const horizontal = Math.hypot(dir.x, dir.z);
     if (horizontal > 1e-3 && dir.y > 0.2) {

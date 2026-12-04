@@ -228,7 +228,7 @@ export function distillation_column(b, d) {
     ? 'Partial condenser: only the reflux is condensed. The product leaves the reflux drum as vapour.'
     : 'Total condenser: all the overhead vapour is condensed. Part returns as reflux, the rest is the liquid product.');
   b.notes.push(liq.known
-    ? `Liquid colours in the cutaway show composition: ${String(liq.lk).toLowerCase()} is ${Math.round(liq.wTop * 100)} % by mass at the top and ${liq.wBot < 0.005 ? 'almost absent' : `${Math.round(liq.wBot * 100)} %`} at the bottom; the rest is ${String(liq.hk).toLowerCase()}.`
+    ? `Liquid colours in the cutaway show composition: ${String(liq.lk).toLowerCase()} is ${Math.round(liq.wTop * 100)} % by mass at the top and ${liq.wBot < 0.005 ? 'almost absent' : `${Math.round(liq.wBot * 100)} %`} at the bottom; the rest is mostly ${String(liq.hk).toLowerCase()}.`
     : 'This column is not in use in this scenario, so it is drawn with default sizes and liquid colours.');
   b.notes.push('The condenser, reflux drum and reboiler are drawn at typical proportions to the column; the simulation reports only their heat duties.');
   b.labelAnchor = G.V(0, v.yTop + 1.8, 0);

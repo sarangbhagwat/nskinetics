@@ -110,7 +110,7 @@ export function fermentor(b, d) {
   const yEave = padH + H, yApex = yEave + roofH;
   const A = 4.0;                                   // half width of the pipe alley
   // bays of two rows along a pipe alley: 1 bay up to 12 tanks, 2 up to 32, 3 up to 48, ...
-  const bays = N <= 12 ? 1 : Math.ceil(N / 16);
+  const bays = N <= 12 ? 1 : Math.ceil(N / 12);
   const sides = N >= 4 ? [-1, 1] : [-1];
   const rowsTotal = bays * sides.length;
   const cols = Math.ceil(N / rowsTotal);

@@ -318,6 +318,35 @@ export function stopDwellMs(view) {
   return Math.min(45000, Math.max(8000, ms));
 }
 
+/** Equipment lower than this (m) stands below the pipe racks and is easily hidden by them. */
+export const LOW_UNIT_M = 4.5;
+
+/**
+ * The camera request of one stop, as a `camera:focus` payload, or null.
+ *
+ * An authored `pose` wins. A unit that is low (`sizeOf(id).h < LOW_UNIT_M`:
+ * a decanter, a pump, a heat exchanger) is asked for as an oblique close-up
+ * with its surroundings standing back (`closeUp`, `isolate`: scene options of
+ * camera:focus), because from the scene's standard distance the racks and
+ * pipes around it hide it. Content can decide for itself with
+ * `closeUp: true|false` and `isolate: true|false` on the stop.
+ */
+export function stopCamera(stop, sizeOf = null) {
+  if (stop?.pose) return { type: 'pose', pose: stop.pose };
+  const focus = stop?.focus;
+  if (!focus?.type || !focus.id) return null;
+  const cam = { type: focus.type, id: focus.id };
+  if (focus.type !== 'unit') return cam;
+  let size = null;
+  if (typeof sizeOf === 'function') { try { size = sizeOf(focus.id); } catch (err) { size = null; } }
+  const low = !!size && Number.isFinite(size.h) && size.h < LOW_UNIT_M;
+  const closeUp = typeof stop.closeUp === 'boolean' ? stop.closeUp : low;
+  const isolate = typeof stop.isolate === 'boolean' ? stop.isolate : closeUp;
+  if (closeUp) cam.closeUp = true;
+  if (isolate) cam.isolate = true;
+  return cam;
+}
+
 /**
  * The tour state machine.
  *
@@ -327,8 +356,8 @@ export function stopDwellMs(view) {
  *   scenarioIds: [id], scenarioLabel(id) -> text,
  *   onProgress?(tourId, index, count),
  *   outletsOf?(unitId) -> [streamId],
- *   closeUp?(unitId, {duration}) -> boolean   oblique close-up of a small unit;
- *                                             true when the camera took it
+ *   unitSize?(unitId) -> {w, d, h}|null   drawn size in metres (see `stopCamera`),
+ *   isolate?(unitId|null)                 end (null) the scene's isolation of a unit
  * }
  *
  * start() remembers the student's scenario, overlay, selection, cutaway,
@@ -354,6 +383,11 @@ export function createTourSession(host) {
     try { fn(); } finally { applying = false; }
   }
 
+  function endIsolation() {
+    if (typeof host.isolate !== 'function') return;
+    try { host.isolate(null); } catch (err) { /* a scene without isolation */ }
+  }
+
   function enter(i, { announce = true } = {}) {
     index = i;
     const stop = tour.stops[i];
@@ -374,22 +408,21 @@ export function createTourSession(host) {
       const focus = stop.focus;
       if (focus?.type && focus.id) patch.selection = { type: focus.type, id: focus.id };
       if (Object.keys(patch).length) host.setState(patch);
-      host.emit('scene:highlight', { units: [...step.highlight.units], streams: [...step.highlight.streams] });
-      const cam = stop.pose ? { type: 'pose', pose: stop.pose } : (focus ? { type: focus.type, id: focus.id } : null);
+      const cam = stopCamera(stop, host.unitSize);
+      // A close-up without a highlight of its own in the content marks the
+      // unit and the outlets its text reads; any other stop shows its plan.
+      const mark = cam?.closeUp && !stop.highlight
+        ? { units: [cam.id], streams: stopOutlets(stop, host.outletsOf) }
+        : { units: [...step.highlight.units], streams: [...step.highlight.streams] };
+      host.emit('scene:highlight', mark);
       if (cam) {
+        if (cam.closeUp) actions.push({ type: 'closeup', value: cam.id });
         if (st.reducedMotion) cam.duration = 0;
         host.emit('camera:focus', cam);
-        // A single small unit: ask for an oblique close-up instead of the
-        // scene's default framing, and ghost its surroundings when the stop
-        // lists no highlight of its own.
-        if (cam.type === 'unit' && typeof host.closeUp === 'function') {
-          let close = false;
-          try { close = !!host.closeUp(cam.id, { duration: st.reducedMotion ? 0 : undefined }); } catch (err) { close = false; }
-          if (close) {
-            actions.push({ type: 'closeup', value: cam.id });
-            if (!stop.highlight) host.emit('scene:highlight', { units: [cam.id], streams: stopOutlets(stop, host.outletsOf) });
-          }
-        }
+      } else {
+        // the scene ends an isolation with the next camera request; a stop
+        // without one must not keep the isolation of the stop before
+        endIsolation();
       }
     });
     const switched = actions.find((a) => a.type === 'scenario');
@@ -444,6 +477,15 @@ export function createTourSession(host) {
     },
     /** Re-apply the current stop (after the student changed the scenario away from it). */
     reapply() { if (tour) enter(index, { announce: false }); },
+    /** Fly to the current stop's view again (the student looked elsewhere). */
+    lookAgain() {
+      if (!tour) return false;
+      const cam = stopCamera(tour.stops[index], host.unitSize);
+      if (!cam) return false;
+      if (host.getState().reducedMotion) cam.duration = 0;
+      host.emit('camera:focus', cam);
+      return true;
+    },
 
     exit({ silent = false } = {}) {
       if (!tour) return false;
@@ -456,6 +498,7 @@ export function createTourSession(host) {
         if ('compareScenario' in saved) patch.compareScenario = saved.compareScenario;
         host.setState(patch);
         host.emit('scene:highlight', saved.highlight);
+        endIsolation();
       });
       lastHighlight = saved.highlight;
       tour = null; plan = []; index = -1;

@@ -292,6 +292,14 @@ export class Environment {
           for (let i = 0; i < 10; i++) box(x, 0.3 + i * 0.3, z + 5.4 + (9 - i) * 0.28 * 1, 1.0, 0.05, 0.28, 0);   // stair
         }
         for (const b of bays) box(b.x, 0.5, z - s * 9.2, 1.8, 0.9, 0.9, 7);     // pump skid of each product at the rack side
+        // vent stack of the loading arms and tank breathing vents, at the outer corner of the pad, with its header from the canopy
+        const xs = p.x1 - 2.5, zv = far - s * 2.5;
+        box(xs, 0.25, zv, 2.2, 0.5, 2.2, 2); box(xs, 9.5, zv, 0.5, 18, 0.5, 0); box(xs, 18.7, zv, 0.8, 0.5, 0.8, 7);
+        box(xs, 12, zv, 1.5, 0.08, 1.5, 0);
+        for (const dx of [-0.75, 0.75]) box(xs + dx, 12.55, zv, 0.04, 1.1, 1.5, 1);
+        for (const dz of [-0.75, 0.75]) box(xs, 12.55, zv + dz, 1.5, 1.1, 0.04, 1);
+        box(xs, 6.95, (z + s * 7 + zv) / 2, 0.16, 0.16, Math.abs(zv - (z + s * 7)), 0);
+        this.ventStack = { x: xs, y: 19, z: zv };
       }
     }
     // ---- battery-limit plates at the ends of the main rack

@@ -67,10 +67,11 @@ function scalePosition(scale, v) {
 
 /**
  * @param {object} o {data, scenario, overlay, palette, highlight: {active, units: Set, streams: Set},
- *   only: Set<streamId>|null  the pipes of an isolated unit; all others are veiled (thin, translucent)}
+ *   only: Set<streamId>|null  the pipes of an isolated unit; all others are veiled (thin, translucent),
+ *   ducts: Set<streamId>|null  streams that run between solids ports of the equipment: drawn as conveyor ducts}
  * @returns {{scale, styleOf(streamId), tintOf(unitId)}}
  */
-export function makeAppearance({ data, scenario, overlay, palette, highlight, only = null }) {
+export function makeAppearance({ data, scenario, overlay, palette, highlight, only = null, ducts = null }) {
   let scale = null;
   try { scale = overlayScale(overlay, scenario); } catch (err) { console.warn('[scene] overlay', overlay, err); }
   const neutral = new THREE.Color(palette.neutral);
@@ -83,7 +84,8 @@ export function makeAppearance({ data, scenario, overlay, palette, highlight, on
     const s = data.stream(id);
     const flowing = !!st && st.F_mass > 0;
     let radius = pipeRadius(st);
-    const cls = fluidClass(st);
+    // a stream between solids ports of the equipment (chutes, conveyors) is conveyed solids whatever its phase label
+    const cls = flowing && ducts?.has(id) ? 'solid' : fluidClass(st);
     let color, band = false;
     if (scale) {
       const v = flowing ? scale.streamValue(id) : null;

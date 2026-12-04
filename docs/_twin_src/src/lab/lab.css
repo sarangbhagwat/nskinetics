@@ -254,6 +254,15 @@ button.lab-legend__toggle { cursor: pointer; }
 .lab-tag { display: inline-block; padding: 0 5px; border-radius: 4px; border: 1px solid var(--border); font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; vertical-align: 1px; }
 .lab-tag--exact { color: var(--good); border-color: currentColor; }
 .lab-tag--est { color: var(--warn); border-color: currentColor; border-style: dashed; }
+.lab-tag--sim { color: var(--accent); border-color: currentColor; }
+.lab-plant__batch { margin: 6px 0 8px !important; padding: 6px 8px; border-radius: var(--radius); background: var(--surface-2); font-variant-numeric: tabular-nums; }
+.lab-plant__batchnote { color: var(--muted); font-size: var(--lab-small); }
+.lab-calc--nodes thead th { white-space: normal; text-align: right; vertical-align: bottom; min-width: 84px; }
+.lab-calc__nodetitle { display: block; font-weight: 650; }
+.lab-calc--nodes td .lab-delta { font-weight: 400; white-space: normal; }
+.lab-calc--nodes td.is-step { color: var(--warn); }
+.lab-calc__blend { font-weight: 400 !important; font-style: italic; }
+.lab-calc__discrete td { font-weight: 400; }
 .lab-plant__notes { margin: 8px 0 0; padding-left: 16px; list-style: disc; color: var(--muted); font-size: var(--lab-small); display: grid; gap: 4px; }
 .lab-plant__why { padding: 8px 10px; border: 1px dashed var(--border); border-radius: var(--radius); margin-bottom: 6px !important; }
 .lab-plant__dev { color: var(--bad); font-weight: 700; font-size: var(--lab-small); margin-bottom: 4px !important; }

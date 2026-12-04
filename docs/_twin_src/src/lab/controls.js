@@ -75,11 +75,12 @@ function createRow(c, io) {
   const commit = () => {
     let v = Number(number.value);
     if (number.value.trim() === '' || !Number.isFinite(v)) { number.value = numText(c, last?.value); return; }
-    // typed values may leave the slider's range, within the limits of the model
-    const lo = c.scale === 'log' ? c.min / 10 : c.min;
-    const hi = c.max * 2;
-    v = Math.min(hi, Math.max(lo, v));
+    // A typed value is held to the slider's range: both ends of every range are batches checked
+    // against RoadRunner (data/kinetics_range_audit.json); beyond them nothing is.
+    const typed = v;
+    v = Math.min(c.max, Math.max(c.min, v));
     if (c.integer) v = Math.round(v);
+    if (v !== typed) number.value = numText(c, v);        // show what will run, also while the box has the focus
     io.write(v);
   };
   number.addEventListener('change', commit);
@@ -106,8 +107,8 @@ export function createControls(api) {
       const value = api.values()[c.key];
       let note = '';
       if (c.follows && !isModified(edits, c.key)) {
-        note = c.readOnly ? 'Follows the glucose target, as the plant conditions the charge to it.'
-          : 'Follows the glucose target at the plant’s distance until you set it.';
+        note = c.followsNote ?? (c.readOnly ? 'Follows the glucose target, as the plant conditions the charge to it.'
+          : 'Follows the glucose target at the plant’s distance until you set it.');
       }
       return { value, base: c.base, modified: isModified(edits, c.key), note };
     },

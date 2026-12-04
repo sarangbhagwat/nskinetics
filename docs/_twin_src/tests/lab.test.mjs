@@ -14,15 +14,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { data } from '../src/core/app.js';
-import { simulateBatch, inputsFromScenario, PARAMETERS, SERIES } from '../src/kinetics/index.js';
+import fs from 'node:fs';
+import { simulateBatch, inputsFromScenario, PARAMETERS, SERIES, MIN_SPIKE_THRESHOLD } from '../src/kinetics/index.js';
+import { rangeCases, auditCases, presetCases, outsideRanges } from './make_range_audit_cases.mjs';
 import {
   baselineInputs, baseValue, buildControls, controlByKey, setEdit, applyPatch, carryEdits, resolveInputs,
   describeEdits, editKinds, toSlider, fromSlider, rangeFor, decimalsOf, LEVERS, LEVER_BY_ID, leverControl,
-  leverState, leverPatch, leverReset, strainGroups, SECTIONS,
+  leverState, leverPatch, leverReset, strainGroups, SECTIONS, inoculumDilution, MASH_STREAM_ID,
 } from '../src/lab/inputs.js';
 import {
-  sizeBattery, exportedBattery, estimateBattery, sugarLoading, glucoseThroughput, interpolateSurface,
-  plantResponse, surfaceOf, capSaturated, SURFACE_METRICS, metricRange,
+  sizeBattery, exportedBattery, estimateBattery, sugarLoading, glucoseThroughput, surfaceLookup, capColumn,
+  surfaceFields, nodeValues, discreteDifferences, responseRows, verdict, BATCH_METRICS,
+  plantResponse, surfaceOf, pointOk, SURFACE_METRICS, metricRange,
 } from '../src/lab/plant.js';
 import { frameAt, frames, createClock, valueAt, sampleAt, harvestTime, locate } from '../src/lab/playback.js';
 import {
@@ -139,6 +142,109 @@ test('resolveInputs: no edits reproduce the plant batch; threshold and charge fo
   assert.equal(t.notes.length, 1);
   // the charge cannot be edited on its own
   assert.equal(resolveInputs(A, { 'initial.s_glu': 1 }).inputs.initial.s_glu, base.initial.s_glu);
+});
+
+test('resolveInputs: the spike threshold never goes under the minimum the kinetics accepts', () => {
+  const A = sc('A');
+  const c = controlByKey(A, 'feeding.threshold_conc');
+  assert.equal(c.min, MIN_SPIKE_THRESHOLD, 'the slider and the typed value start at the minimum');
+  assert.match(c.meaning, /cannot be zero/);
+  for (const v of [0, 1e-9, MIN_SPIKE_THRESHOLD / 2]) {
+    const r = resolveInputs(A, { 'feeding.threshold_conc': v });
+    assert.equal(r.inputs.feeding.threshold_conc, MIN_SPIKE_THRESHOLD, `threshold ${v}`);
+    assert.equal(r.values['feeding.threshold_conc'], MIN_SPIKE_THRESHOLD, 'the control shows what ran');
+    assert.ok(r.notes.some((n) => /threshold/i.test(n)), 'and the page says that it was held');
+    assert.equal(simulateBatch(r.inputs).status, 'ok');
+  }
+  // called directly, the kinetics refuses it instead of running silently
+  const direct = simulateBatch({ ...baselineInputs(A), feeding: { ...baselineInputs(A).feeding, threshold_conc: 0 } });
+  assert.equal(direct.status, 'invalid_input');
+  const rep = statusReport(direct, resolveInputs(A, {}).values);
+  assert.ok(rep.label && rep.text && rep.tone !== 'good');
+});
+
+test('resolveInputs: the inoculum follows the dilution of the charge, as in the flowsheet', () => {
+  for (const id of ids) {
+    const s = sc(id), base = baselineInputs(s);
+    assert.equal(inoculumDilution(s, base.feeding.target_conc), 1, `${id}: no change at the plant's own target`);
+    const r0 = resolveInputs(s, {});
+    assert.equal(r0.inputs.initial.x, base.initial.x, `${id}: the plant batch is untouched`);
+    assert.equal(r0.inoculum, 'follows');
+    // yeast is dosed per kg of mash; a more dilute charge (lower target) has less mash per litre
+    const lo = resolveInputs(s, { 'feeding.target_conc': base.feeding.target_conc * 0.5 });
+    const hi = resolveInputs(s, { 'feeding.target_conc': base.feeding.target_conc * 1.4 });
+    assert.ok(lo.inputs.initial.x < base.initial.x && hi.inputs.initial.x > base.initial.x, id);
+    close(lo.inputs.initial.x, base.initial.x * inoculumDilution(s, base.feeding.target_conc * 0.5), 1e-12);
+    assert.equal(lo.values['initial.x'], lo.inputs.initial.x, 'the control shows the density that ran');
+    // x0 is proportional to (water + solids) / water of the charge
+    const mash = s.streams[MASH_STREAM_ID];
+    const solids = (mash.F_mass - mash.comp.Water) / mash.comp.Water;
+    close(inoculumDilution(s, base.feeding.target_conc * 0.5), (1 + solids / 2) / (1 + solids), 1e-12);
+    // a density set by hand is kept as typed
+    const set = resolveInputs(s, { 'feeding.target_conc': base.feeding.target_conc * 0.5, 'initial.x': 0.02 });
+    assert.equal(set.inputs.initial.x, 0.02);
+    assert.equal(set.inoculum, 'set');
+  }
+  assert.equal(inoculumDilution({ streams: {} }, 100), null, 'no mash stream: no coupling');
+  assert.equal(inoculumDilution(sc('A'), null), null);
+});
+
+test('input ranges: values stay inside them; every range end and every preset beyond one has a RoadRunner reference run', () => {
+  // the range of a control is fixed: a scenario value outside the textbook range extends it
+  // exactly to that value, nothing else does (src/lab/controls.js clamps typed values to it)
+  for (const id of ids) {
+    for (const c of buildControls(sc(id))) {
+      if (c.readOnly || c.base === null) continue;
+      assert.ok(c.min <= c.base && c.base <= c.max, `${id} ${c.key}: ${c.min} <= ${c.base} <= ${c.max}`);
+      const meta = c.block === 'parameters' ? PARAMETERS.find((p) => p.id === c.id) : null;
+      if (meta && c.scale === meta.scale && c.base >= meta.min && c.base <= meta.max) {
+        assert.deepEqual([c.min, c.max], [meta.min, meta.max], `${id} ${c.key} keeps the documented range`);
+      }
+      assert.deepEqual(rangeFor(c, c.base), { min: c.min, max: c.max });
+    }
+  }
+  // an edit carried to a scenario with a narrower range arrives at that range's end
+  let carried = 0;
+  for (const from of ids) for (const to of ids) {
+    if (from === to) continue;
+    const there = new Map(buildControls(sc(to)).map((c) => [c.key, c]));
+    for (const c of buildControls(sc(from))) {
+      const d = there.get(c.key);
+      if (!d || c.readOnly || !(c.max > d.max)) continue;
+      const moved = carryEdits({ [c.key]: c.max }, sc(to));
+      const v = resolveInputs(sc(to), moved).values[c.key];
+      assert.ok(v <= d.max && v >= d.min, `${c.key} from ${from} to ${to}: ${v} is inside ${d.min} to ${d.max}`);
+      carried += 1;
+    }
+  }
+  assert.ok(carried > 0, 'some ranges differ between scenarios');
+  // a preset that goes beyond a range (guided experiments, corners of the plant map) is a case of its own
+  const presets = presetCases(raw);
+  assert.ok(presets.some((c) => c.group === 'experiment'));
+  for (const c of presets.filter((k) => k.group === 'experiment')) assert.ok(outsideRanges(sc(c.scenario), c.patch).length > 0, c.id);
+  for (const id of ids) for (const ex of EXPERIMENTS) {
+    const env = { scenario: sc(id), base: baselineInputs(sc(id)), baseRun: baseRun(id), plantData: raw };
+    if (!ex.applies(env)) continue;
+    const refRun = runWith(id, ex.reference(env));
+    for (const [run, edits] of Object.entries({ reference: ex.reference(env), test: ex.test({ ...env, refRun }), ...(ex.also ? { also: ex.also({ ...env, refRun }) } : {}) })) {
+      const covered = presets.some((c) => c.scenario === id && c.group === 'experiment' && c.id.endsWith(`_${run}`) && JSON.stringify(c.patch) === JSON.stringify(applyPatch(sc(id), {}, edits)));
+      assert.ok(covered || outsideRanges(sc(id), edits).length === 0, `${id} ${ex.id} ${run}: outside a range and not in the audit`);
+    }
+  }
+  const audit = JSON.parse(fs.readFileSync(new URL('../data/kinetics_range_audit.json', import.meta.url), 'utf8'));
+  const byId = new Map(audit.cases.map((c) => [c.id, c]));
+  assert.ok(rangeCases(raw).length >= 150, `${rangeCases(raw).length} range ends`);
+  for (const w of auditCases(raw)) {
+    const c = byId.get(w.id);
+    assert.ok(c, `no RoadRunner run for ${w.id} (${JSON.stringify(w.patch)}): re-run tests/make_range_audit_cases.mjs and make_kinetics_reference.py --audit, or narrow the range`);
+    assert.deepEqual(c.patch, w.patch, `${w.id}: the audited value is today's range end`);
+    // the batch RoadRunner ran is the batch the lab runs at that end
+    assert.deepEqual(Object.keys(c.inputs.parameters).sort(), Object.keys(w.parameters).sort(), `${w.id} parameters`);
+    for (const group of ['parameters', 'feeding', 'aeration', 'initial']) for (const [k, v] of Object.entries(w[group])) {
+      if (typeof v === 'number') close(c.inputs[group][k], v, 1e-9, `${w.id} ${group}.${k}`);
+      else assert.equal(c.inputs[group][k] ?? null, v ?? null, `${w.id} ${group}.${k}`);
+    }
+  }
 });
 
 test('sliders: positions map back to values, snapped to the step; ranges widen for out-of-range values', () => {
@@ -278,6 +384,35 @@ test('battery sizing reproduces the exported V406 design of every scenario', () 
     close(sugarLoading(r), (r.ethanol_titer + r.isobutanol_titer) / (r.ethanol_yield + r.isobutanol_yield), 1e-6, `${id} loading`);
     close(est.ethanol_made, glucose * r.ethanol_yield, 1e-12);
   }
+  // Full flowsheet runs of the simulation-fidelity review (its exp_A.json, exp_TRY.json): broth
+  // flow, number of fermentors and vessel volume at feeding strategies away from the baseline.
+  // The lab's estimate (its own batch + the water the charge needs) gives the same number of
+  // fermentors and the vessel volume within 1 % (4.1 % where a third of the sugar is left).
+  const LIVE = {
+    A: [[100, 0, 418.7, 4, 2831, 15.26], [250, 5, 185.0, 5, 3696, 68.95], [330, 16, 143.1, 4, 3559, 64.14], [235, 16, 189.6, 5, 2954, 53.09],
+      [190, 8, 207.6, 4, 2697, 32.07], [226, 16, 190.3, 4, 3759, 50.33], [245, 0, 191.0, 4, 3627, 48.29]],
+    opt_PI_TRY_informed: [[160, 5, 239.1, 3, 3446, 22.94], [200, 1, 218.6, 4, 2908, 32.91], [187, 3, 226.9, 4, 2715, 29.31],
+      [175, 8, 229.0, 4, 2557, 27.15], [210, 0, 213.6, 4, 2813, 32.55]],
+  };
+  for (const [id, points] of Object.entries(LIVE)) {
+    const exported = exportedBattery(data.unitState('V406', id));
+    const glucose = glucoseThroughput(sc(id), data.unit('V406'));
+    for (const [target, cap, F, N, V, tau] of points) {
+      const run = runWith(id, applyPatch(sc(id), {}, { 'feeding.target_conc': target, 'feeding.max_n_spikes': cap }));
+      const est = estimateBattery({ exported, baseResults: baseRun(id).results, results: run.results, glucose });
+      const where = `${id} (${target}, ${cap})`;
+      assert.ok(Math.abs(run.results.tau - tau) <= 0.13, `${where}: batch time ${run.results.tau} vs ${tau} h in the flowsheet`);
+      assert.equal(est.N, N, `${where}: number of fermentors`);
+      const loose = target === 330 ? 0.05 : 0.01;
+      close(est.F_vol, F, loose, `${where}: broth flow`);
+      close(est.reactor_volume, V, loose, `${where}: vessel volume`);
+      assert.equal(est.sameAsBaseline, false);
+    }
+  }
+  // without the glucose throughput the flow falls back to the ratio of the sugar loadings
+  const rA = runWith('A', { 'feeding.target_conc': 100, 'feeding.max_n_spikes': 0 });
+  const fallback = estimateBattery({ exported: exportedBattery(data.unitState('V406', 'A')), baseResults: baseRun('A').results, results: rA.results });
+  close(fallback.flow_scale, sugarLoading(baseRun('A').results) / sugarLoading(rA.results), 1e-12);
   assert.equal(sizeBattery({ F_vol: 0, tau: 10 }), null);
   // a longer batch needs more or larger vessels; N is the ceiling of the continuous count
   const s1 = sizeBattery({ F_vol: 500, tau: 30 }), s2 = sizeBattery({ F_vol: 500, tau: 90 });
@@ -286,34 +421,213 @@ test('battery sizing reproduces the exported V406 design of every scenario', () 
   close(s1.working_volume * s1.N, s1.total_working_volume);
 });
 
-test('feeding surface: bilinear interpolation, grid points, missing points, outside the grid', () => {
-  // a plane is reproduced exactly by bilinear interpolation
-  const T = [50, 100, 200], C = [0, 2, 6];
-  const plane = (t, c) => 3 + 0.01 * t - 0.2 * c;
-  const surface = {
+// A small hand-made surface with the features of the real ones: the batch absorbs fewer spikes
+// at high targets (so the cap stops binding), and a cost that steps with the spikes fired.
+function toySurface() {
+  const T = [50, 100, 200, 300], C = [0, 2, 6];
+  const absorbs = { 50: 9, 100: 9, 200: 3, 300: 1 };
+  const fired = (t, c) => Math.min(c, absorbs[t]);
+  const cost = (t, c) => 3 + 0.01 * t - 0.2 * fired(t, c);
+  const grid = (g) => T.map((t) => C.map((c) => g(t, c)));
+  return {
     axes: { target_conc: T, max_n_spikes: C },
-    status: T.map(() => C.map(() => 'ok')),
-    metrics: { MPSP_ethanol: T.map((t) => C.map((c) => plane(t, c))), n_spikes: T.map(() => C.map((c) => Math.min(c, 3))) },
+    status: grid(() => 'ok'),
+    units: { MPSP_ethanol: '$/kg', n_spikes: '-', tau: 'h', TCI: '$', number_of_reactors: '-' },
+    metrics: { MPSP_ethanol: grid(cost), n_spikes: grid(fired), tau: grid((t) => t / 5), TCI: grid((t) => 1e6 * Math.round(t)) },
+    baseline_point: { target_conc: 100, max_n_spikes: 2, index: [1, 1], metrics: { MPSP_ethanol: cost(100, 2), n_spikes: 2, TCI: 1e8, tau: 20 } },
   };
-  const at = interpolateSurface(surface, 130, 3);
-  assert.equal(at.ok, true);
-  assert.equal(at.exact, false);
-  assert.equal(at.corners.length, 4);
-  close(at.corners.reduce((s, c) => s + c.weight, 0), 1);
-  close(at.values.MPSP_ethanol, plane(130, 3), 1e-12);
-  const grid = interpolateSurface(surface, 100, 2);
-  assert.equal(grid.exact, true);
-  assert.equal(grid.corners.length, 1);
-  close(grid.values.MPSP_ethanol, plane(100, 2));
-  assert.equal(interpolateSurface(surface, 100, 4).corners.length, 2);
-  assert.equal(interpolateSurface(surface, 20, 2).reason, 'target_outside');
-  assert.equal(interpolateSurface(surface, 100, 9).reason, 'cap_outside');
+}
+
+test('feeding surface: nodes are returned exactly; nothing is blended across a step or along the cap axis', () => {
+  const surface = toySurface();
+  const { discrete, continuous } = surfaceFields(surface);
+  assert.deepEqual(discrete, ['n_spikes'], 'whole-number counts are discrete; TCI (whole dollars) is not');
+  assert.ok(continuous.includes('MPSP_ethanol') && continuous.includes('TCI') && continuous.includes('tau'));
+
+  // a node
+  const node = surfaceLookup(surface, 100, 2);
+  assert.equal(node.kind, 'node');
+  assert.equal(node.exact, true);
+  assert.deepEqual(node.nodes[0].values, nodeValues(surface, 1, 1));
+  assert.equal(node.blended, null);
+
+  // between two targets with the same spikes fired: both nodes, and a blend with its bracket
+  const smooth = surfaceLookup(surface, 60, 2);
+  assert.equal(smooth.kind, 'between');
+  assert.equal(smooth.exact, false);
+  assert.equal(smooth.smooth, true);
+  assert.deepEqual(smooth.nodes.map((n) => [n.i, n.j]), [[0, 1], [1, 1]]);
+  const b = smooth.blended.MPSP_ethanol;
+  close(b.value, 0.8 * surface.metrics.MPSP_ethanol[0][1] + 0.2 * surface.metrics.MPSP_ethanol[1][1], 1e-12);
+  assert.ok(b.min <= b.value && b.value <= b.max);
+  assert.deepEqual(Object.keys(b).sort(), ['max', 'min', 'value'], 'a blend carries a bracket and no verdict');
+  for (const name of BATCH_METRICS) assert.ok(!(name in smooth.blended), `${name} is never read from the surface`);
+  assert.ok(!('n_spikes' in smooth.blended), 'a discrete field is never blended');
+
+  // between two targets whose batches fire different numbers of spikes: no blend
+  const step = surfaceLookup(surface, 150, 6);
+  assert.equal(step.kind, 'between');
+  assert.equal(step.smooth, false);
+  assert.equal(step.blended, null);
+  assert.deepEqual(step.differences, [{ name: 'n_spikes', a: 6, b: 3 }]);
+  // the lab's own batch fires another number of spikes than both nodes: no blend either
+  assert.equal(surfaceLookup(surface, 60, 2, { fired: 1 }).blended, null);
+  assert.ok(surfaceLookup(surface, 60, 2, { fired: 2 }).blended);
+
+  // the cap axis: exact column, or the same plant because the cap does not bind, or the nearest cap
+  assert.deepEqual(capColumn(surface, 2, 6), { j: 2, mode: 'exact', cap: 6, fired: 3 });
+  assert.deepEqual(capColumn(surface, 2, 4), { j: 2, mode: 'equivalent', cap: 6, fired: 3 }, 'cap 4 >= 3 spikes fired: the plant of cap 6');
+  assert.deepEqual(capColumn(surface, 2, 40), { j: 2, mode: 'equivalent', cap: 6, fired: 3 }, 'a cap above the grid that does not bind');
+  assert.equal(capColumn(surface, 0, 4).mode, 'nearest', 'at 50 g/L the batch would fire 4 spikes: not simulated');
+  assert.equal(capColumn(surface, 0, 40).mode, 'nearest');
+  assert.equal(capColumn(surface, 3, 1).mode, 'equivalent', 'cap 1 = the one spike the batch fires under cap 2');
+  const eq = surfaceLookup(surface, 200, 4);
+  assert.equal(eq.kind, 'node');
+  assert.deepEqual(eq.nodes[0].values, nodeValues(surface, 2, 2));
+  const near = surfaceLookup(surface, 50, 4);
+  assert.equal(near.kind, 'nearest');
+  assert.equal(near.exact, false);
+  assert.equal(near.blended, null);
+  const near2 = surfaceLookup(surface, 60, 4);
+  assert.equal(near2.kind, 'nearest');
+  assert.equal(near2.blended, null);
+  assert.equal(near2.nodes.length, 2);
+  assert.equal(near2.nodes[0].j, near2.nodes[1].j, 'both targets at the same nearest cap');
+
+  // outside, missing, other discrete fields
+  assert.equal(surfaceLookup(surface, 20, 2).reason, 'target_outside');
+  assert.equal(surfaceLookup(surface, 301, 2).reason, 'target_outside');
   surface.status[1][1] = 'failed';
-  assert.equal(interpolateSurface(surface, 130, 3).reason, 'missing_point');
-  assert.equal(interpolateSurface(surface, 60, 0).ok, true, 'points away from the failed one still work');
-  // caps above the grid: allowed once the batch cannot use more spikes
-  assert.equal(capSaturated(surface, 150), true);
-  assert.deepEqual(metricRange(surface, 'MPSP_ethanol').n, 8);
+  assert.equal(pointOk(surface, 1, 1), false);
+  assert.equal(surfaceLookup(surface, 60, 2).kind, 'nearest', 'the failed node is not used: the nearest converged cap is');
+  assert.equal(surfaceLookup(surface, 250, 2).ok, true, 'points away from the failed one still work');
+  assert.deepEqual(metricRange(surface, 'MPSP_ethanol').n, 11);
+  // any integer, boolean or array-valued node field is discrete, wherever it sits
+  const more = toySurface();
+  more.metrics.number_of_reactors = more.axes.target_conc.map((t) => more.axes.max_n_spikes.map(() => (t < 100 ? 4 : 5)));
+  more.bypassed_units = more.axes.target_conc.map((t) => more.axes.max_n_spikes.map(() => (t > 250 ? ['F302'] : [])));
+  more.metrics.converged = more.axes.target_conc.map(() => more.axes.max_n_spikes.map(() => true));
+  assert.deepEqual(surfaceFields(more).discrete.sort(), ['bypassed_units', 'converged', 'n_spikes', 'number_of_reactors']);
+  assert.deepEqual(surfaceLookup(more, 60, 2).differences.map((d) => d.name), ['number_of_reactors']);
+  assert.equal(surfaceLookup(more, 60, 2).blended, null, 'the fermentor count differs: never blended');
+  assert.deepEqual(discreteDifferences(more, [2, 0], [3, 0]).map((d) => d.name).sort(), ['bypassed_units']);
+});
+
+test('feeding surface: every node of every shipped surface is returned exactly, off-node values carry no verdict', () => {
+  const surfaces = { ...(raw.feeding_surface ?? {}) };
+  for (const [id, s] of Object.entries(syntheticFeedingSurface(raw))) surfaces[`synthetic ${id}`] = s;
+  let nodes = 0, offNode = 0, blends = 0;
+  for (const [id, surface] of Object.entries(surfaces)) {
+    const T = surface.axes.target_conc, C = surface.axes.max_n_spikes;
+    const base = surface.baseline_point?.metrics;
+    // (a) at every node the panel has the node itself
+    T.forEach((t, i) => C.forEach((c, j) => {
+      if (!pointOk(surface, i, j)) return;
+      const at = surfaceLookup(surface, t, c);
+      assert.equal(at.kind, 'node', `${id} (${t}, ${c})`);
+      assert.equal(at.exact, true);
+      assert.deepEqual([at.nodes[0].i, at.nodes[0].j], [i, j]);
+      for (const [name, grid] of Object.entries(surface.metrics)) assert.deepEqual(at.nodes[0].values[name], grid[i][j], `${id} ${name} (${t}, ${c})`);
+      for (const row of responseRows(surface, at)) {
+        assert.equal(row.blend, null);
+        assert.equal(row.nodes.length, 1);
+        assert.equal(row.nodes[0].value, surface.metrics[row.metric.id][i][j]);
+        // (c) a verdict exists, and it is about a simulated value
+        const v = verdict(row.metric, row.nodes[0].value, base?.[row.metric.id]);
+        assert.deepEqual([row.nodes[0].delta, row.nodes[0].verdict], v ? [v.delta, v.verdict] : [null, null]);
+      }
+      nodes += 1;
+    }));
+    // (c) off the nodes: caps from 0 to above the grid, targets between the simulated ones
+    const caps = [...Array(C[C.length - 1] + 6).keys()];
+    for (let i = 0; i + 1 < T.length; i += 1) for (const f of [0.25, 0.5, 0.9]) for (const cap of caps) {
+      const target = T[i] + f * (T[i + 1] - T[i]);
+      const at = surfaceLookup(surface, target, cap);
+      if (!at.ok) continue;
+      offNode += 1;
+      assert.notEqual(at.kind, 'node', `${id} (${target}, ${cap}) is not a simulated target`);
+      assert.equal(at.exact, false);
+      for (const n of at.nodes) {
+        assert.ok(pointOk(surface, n.i, n.j));
+        assert.deepEqual(n.values, nodeValues(surface, n.i, n.j), 'node columns hold simulated values, untouched');
+        if (n.cap_mode === 'equivalent') assert.ok(n.fired < n.max_n_spikes && n.fired <= cap, 'equivalent cap: neither cap binds');
+        if (n.cap_mode === 'exact') assert.equal(n.max_n_spikes, cap);
+      }
+      const differ = at.nodes.length === 2 && discreteDifferences(surface, [at.nodes[0].i, at.nodes[0].j], [at.nodes[1].i, at.nodes[1].j]).length > 0;
+      if (at.kind === 'nearest' || differ) assert.equal(at.blended, null, `${id} (${target}, ${cap}) must not be blended`);
+      for (const row of responseRows(surface, at)) {
+        if (row.blend) {
+          blends += 1;
+          assert.deepEqual(Object.keys(row.blend).sort(), ['max', 'min', 'value'], 'no verdict, no delta on an interpolated value');
+          assert.ok(row.blend.min <= row.blend.value && row.blend.value <= row.blend.max);
+          assert.deepEqual([row.blend.min, row.blend.max], [Math.min(...row.nodes.map((n) => n.value)), Math.max(...row.nodes.map((n) => n.value))], 'the bracket is the two simulated plants');
+        }
+        assert.ok(!BATCH_METRICS.has(row.metric.id));
+      }
+    }
+  }
+  assert.ok(nodes > 50 && offNode > 100 && blends > 10, `${nodes} nodes, ${offNode} off-node points, ${blends} blends`);
+  for (const m of SURFACE_METRICS) assert.ok(!BATCH_METRICS.has(m.id), `${m.id}: batch-level numbers come from the lab's kinetics`);
+  // the verdict helper: only the printed precision counts
+  const m = SURFACE_METRICS.find((x) => x.id === 'MPSP_ethanol');
+  assert.deepEqual(verdict(m, 0.85, 0.86), { delta: 0.85 - 0.86, verdict: 'better' });
+  assert.equal(verdict(m, 0.8602, 0.86).verdict, null);
+  assert.equal(verdict(m, null, 0.86), null);
+});
+
+// Full flowsheet simulations at feeding strategies that were off the grid when the
+// simulation-fidelity review ran them (its scratch files exp_A.json, exp_TRY.json; values
+// rounded to 6 significant digits). `fired` is the spikes the flowsheet's batch fired.
+const LIVE_POINTS = {
+  A: [
+    { target: 235, cap: 16, fired: 3, MPSP_ethanol: 0.854496, IRR: 0.132697, TCI: 136474000, AOC: 115305000, ethanol_production: 18645.6 },
+    { target: 226, cap: 16, fired: 5, MPSP_ethanol: 0.857174, IRR: 0.130319, TCI: 136875000, AOC: 115564000, ethanol_production: 18637.6 },
+    { target: 245, cap: 0, fired: 0, MPSP_ethanol: 0.895079, IRR: 0.0975124, TCI: 145820000, AOC: 119177000, ethanol_production: 18634.0 },
+    { target: 190, cap: 8, fired: 8, MPSP_ethanol: 0.878418, IRR: 0.111768, TCI: 140387000, AOC: 117047000, ethanol_production: 18487.3 },
+  ],
+  opt_PI_TRY_informed: [
+    { target: 200, cap: 1, fired: 1, MPSP_ethanol: 0.488957, MPSP_isobutanol: 1.13761, IRR: 0.269735, TCI: 132069000, AOC: 115131000, ethanol_production: 8065.88, isobutanol_production: 7316.35 },
+    { target: 187, cap: 3, fired: 2, MPSP_ethanol: 0.49896, MPSP_isobutanol: 1.13526, IRR: 0.269392, TCI: 133636000, AOC: 115520000, ethanol_production: 8378.30, isobutanol_production: 7332.56 },
+    { target: 175, cap: 8, fired: 4, MPSP_ethanol: 0.553948, MPSP_isobutanol: 1.17763, IRR: 0.251752, TCI: 134284000, AOC: 115412000, ethanol_production: 8465.62, isobutanol_production: 7010.46 },
+    { target: 210, cap: 0, fired: 0, MPSP_ethanol: 0.502522, MPSP_isobutanol: 1.1512, IRR: 0.26502, TCI: 129430000, AOC: 114575000, ethanol_production: 7875.87, isobutanol_production: 7131.17 },
+  ],
+};
+
+test('feeding surface against live flowsheet runs: a node, a refusal to blend, or a bracket that holds the truth', (t) => {
+  const seen = { node: 0, refused: 0, bracket: 0 };
+  for (const [id, points] of Object.entries(LIVE_POINTS)) {
+    const surface = surfaceOf(raw, id);
+    if (!surface) { t.diagnostic(`${id}: no feeding surface in this build of the data`); continue; }
+    for (const p of points) {
+      // the lab's own batch at this strategy fires what the flowsheet's batch fired
+      const edits = applyPatch(sc(id), {}, { 'feeding.target_conc': p.target, 'feeding.max_n_spikes': p.cap });
+      const resolved = resolveInputs(sc(id), edits);
+      const run = simulateBatch(resolved.inputs);
+      assert.equal(run.results.n_spikes, p.fired, `${id} (${p.target}, ${p.cap}): spikes fired by the lab's batch`);
+      const res = plantResponse({ plantData: raw, scenarioId: id, edits, values: resolved.values, fired: run.results.n_spikes });
+      assert.equal(res.available, true, res.message);
+      const at = res.lookup;
+      const names = Object.keys(p).filter((k) => !['target', 'cap', 'fired'].includes(k));
+      if (at.kind === 'node') {
+        // the grid has been refined to this strategy: the node is the live run (TEA re-solves agree to 0.1 %)
+        seen.node += 1;
+        assert.equal(at.nodes[0].values.n_spikes, p.fired);
+        for (const k of names) close(at.nodes[0].values[k], p[k], 2e-3, `${id} (${p.target}, ${p.cap}) ${k}`);
+      } else if (at.blended) {
+        seen.bracket += 1;
+        for (const k of names) {
+          const slack = 1e-3 * Math.abs(p[k]);
+          assert.ok(p[k] >= at.blended[k].min - slack && p[k] <= at.blended[k].max + slack,
+            `${id} (${p.target}, ${p.cap}) ${k}: live ${p[k]} outside the shown bracket ${at.blended[k].min} to ${at.blended[k].max}`);
+        }
+      } else {
+        seen.refused += 1;
+        assert.ok(at.kind === 'nearest' || !at.smooth, 'not blended because of a step or an unsimulated cap');
+        for (const row of responseRows(surface, at)) assert.equal(row.blend, null);
+      }
+    }
+  }
+  t.diagnostic(`live points: ${seen.node} are nodes, ${seen.bracket} inside the shown bracket, ${seen.refused} not blended`);
 });
 
 test('plant response: explains itself when unavailable, activates on feeding-only edits', () => {
@@ -325,8 +639,13 @@ test('plant response: explains itself when unavailable, activates on feeding-onl
   else for (const id of Object.keys(raw.feeding_surface)) {
     const s = surfaceOf(raw, id);
     assert.ok(s, `real surface of ${id} is usable`);
-    const b = plantResponse({ plantData: raw, scenarioId: id, edits: {}, values: values(id, {}) });
+    const b = plantResponse({ plantData: raw, scenarioId: id, edits: {}, values: values(id, {}), fired: baseRun(id).results.n_spikes });
     assert.equal(b.available, true, `${id}: ${b.message}`);
+    assert.equal(b.lookup.kind, 'node', `${id}: the plant's own strategy is a simulated node`);
+    // the baseline node is the scenario itself: no difference to the plant at the printed precision
+    for (const row of responseRows(s, b.lookup)) assert.equal(row.nodes[0].verdict, null, `${id} ${row.metric.id}`);
+    // the lab's own batch is the flowsheet's batch at that node
+    assert.equal(b.lookup.nodes[0].values.n_spikes, baseRun(id).results.n_spikes);
   }
   const fake = { ...raw, feeding_surface: syntheticFeedingSurface(raw) };
   const covered = Object.keys(fake.feeding_surface);
@@ -334,14 +653,15 @@ test('plant response: explains itself when unavailable, activates on feeding-onl
   const id = covered[0];
   const base = plantResponse({ plantData: fake, scenarioId: id, edits: {}, values: values(id, {}) });
   assert.equal(base.code, 'ok');
-  assert.equal(base.interpolation.exact, true, 'the baseline is a grid point');
-  for (const m of SURFACE_METRICS) assert.ok(m.id in base.interpolation.values, m.id);
+  assert.equal(base.lookup.exact, true, 'the baseline is a grid point');
+  for (const m of SURFACE_METRICS) assert.ok(m.id in base.lookup.nodes[0].values, m.id);
   const T = fake.feeding_surface[id].axes.target_conc;
   const mid = (T[1] + T[2]) / 2;
   const e1 = { 'feeding.target_conc': mid };
   const moved = plantResponse({ plantData: fake, scenarioId: id, edits: e1, values: values(id, e1) });
   assert.equal(moved.code, 'ok');
-  assert.ok(moved.interpolation.corners.length >= 2);
+  assert.equal(moved.lookup.nodes.length, 2);
+  assert.equal(moved.lookup.exact, false);
   const e2 = { ...e1, 'parameters.k_3': 1 };
   assert.equal(plantResponse({ plantData: fake, scenarioId: id, edits: e2, values: values(id, e2) }).code, 'strain_changed');
   const e3 = { 'initial.x': 2 };
@@ -443,6 +763,7 @@ test('CSV and JSON exports', () => {
   const comments = lines.filter((l) => l.startsWith('# '));
   assert.ok(comments.length >= 3);
   assert.ok(comments.some((l) => l.includes('feeding.max_n_spikes = 3')));
+  assert.ok(comments.some((l) => /JavaScript port/.test(l) && /not an export of the BioSTEAM flowsheet/.test(l)), 'the file says where its numbers come from');
   const header = lines[comments.length].split(',');
   assert.equal(header[0], 'time (h)');
   assert.ok(header.includes('Glucose (g/L)') && header.includes('Ethanol (g/L)'));

@@ -36,13 +36,18 @@ import { steelMembers, memberBounds, tierY, MAX_TIERS } from './steel.js';
 
 const EPS = 1e-4;
 const CLEARANCE = 0.03;          // free space between two pipe surfaces, m
+const ROOM = 0.14;                // free space between two risers side by side at one unit, m
 const SHIFT = 0.3;               // step by which a drop is moved sideways to find free space
 // Ways out of a unit, tidiest first: [steps sideways, index of LIFTS]
-const LIFTS = [0, 0.5, -0.5, 1.0, 1.5];
+const LIFTS = [0, 0.5, -0.5, 1.0, 1.5, 'drop'];      // 'drop': straight up at the nozzle to the level of the drops
 const WAYS = [];
 for (let a = 0; a < 12; a++) for (let b = 0; b < LIFTS.length; b++) WAYS.push([a, b]);
-WAYS.sort((p, q) => (p[0] + 2.5 * p[1]) - (q[0] + 2.5 * q[1]));
+WAYS.sort((p, q) => (p[0] + 2.5 * p[1]) - (q[0] + 2.5 * q[1]) || p[0] - q[0]);
 const SHIFTS = WAYS.length;
+// steps sideways (in SHIFT) between a riser and its drop onto a lane, where straight across is blocked
+const EDGES = [0.22, 0.5, 0.8];   // distance of a riser to an upper tier from the outermost lane
+const LEVELS = [Y_NS, Y_NS - 0.6, Y_NS - 1.2];   // levels a pipe may cross on between its riser and its lane
+const JOGS = [0, 2, -2, 4, -4, 6, -6, 8, -8, 10, -10, 12, -12, 14, -14];
 const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
 
 /** Remove repeated points and merge collinear segments. */
@@ -98,7 +103,7 @@ export function segmentDistance(p1, q1, p2, q2) {
 // ------------------------------------------------------------------- space
 /** What is already there: pipe segments and boxes, on a plan grid. */
 class Space {
-  constructor(cell = 4) { this.cell = cell; this.cells = new Map(); this.stamp = 0; }
+  constructor(cell = 4) { this.cell = cell; this.cells = new Map(); this.stamp = 0; this.paths = new Map(); }
 
   register(item, x0, x1, z0, z1) {
     const c = this.cell;
@@ -113,14 +118,24 @@ class Space {
   }
 
   addSegment(id, a, b, r, stub = null) {
-    this.register({ seg: true, id, a, b, r, stub, mark: 0 }, Math.min(a[0], b[0]) - r, Math.max(a[0], b[0]) + r, Math.min(a[2], b[2]) - r, Math.max(a[2], b[2]) + r);
+    const item = { seg: true, id, a, b, r, stub, mark: 0, dead: false };
+    this.register(item, Math.min(a[0], b[0]) - r, Math.max(a[0], b[0]) + r, Math.min(a[2], b[2]) - r, Math.max(a[2], b[2]) + r);
+    return item;
   }
 
   addPath(id, pts, r, stubs = null) {
+    const items = [];
     for (let i = 0; i + 1 < pts.length; i++) {
       const stub = stubs && i === 0 ? stubs[0] : stubs && i === pts.length - 2 ? stubs[1] : null;
-      this.addSegment(id, pts[i], pts[i + 1], r, stub);
+      items.push(this.addSegment(id, pts[i], pts[i + 1], r, stub));
     }
+    this.paths.set(id, items);
+  }
+
+  /** Take the pipe of a stream out again (its nozzle stubs stay reserved). */
+  removePath(id) {
+    for (const item of this.paths.get(id) ?? []) item.dead = true;
+    this.paths.delete(id);
   }
 
   /** @param {object} b {x0, x1, y0, y1, z0, z1}  @param {string|null} unit  equipment the box belongs to */
@@ -131,7 +146,7 @@ class Space {
    * found, or null. `own`: unit ids whose outline this segment may enter
    * (the way out of the unit the pipe starts at).
    */
-  hit(id, a, b, r, own = null, stub = null) {
+  hit(id, a, b, r, own = null, stub = null, all = null) {
     const c = this.cell, stamp = ++this.stamp;
     const x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]), y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1]);
     const z0 = Math.min(a[2], b[2]), z1 = Math.max(a[2], b[2]);
@@ -141,7 +156,7 @@ class Space {
         const list = this.cells.get(ix * 100003 + iz);
         if (!list) continue;
         for (const it of list) {
-          if (it.mark === stamp) continue;
+          if (it.mark === stamp || it.dead) continue;
           it.mark = stamp;
           if (it.seg) {
             if (it.id === id || (stub && it.stub === stub)) continue;
@@ -149,15 +164,15 @@ class Space {
             if (Math.min(it.a[0], it.b[0]) - need > x1 || Math.max(it.a[0], it.b[0]) + need < x0
               || Math.min(it.a[1], it.b[1]) - need > y1 || Math.max(it.a[1], it.b[1]) + need < y0
               || Math.min(it.a[2], it.b[2]) - need > z1 || Math.max(it.a[2], it.b[2]) + need < z0) continue;
-            if (segmentDistance(a, b, it.a, it.b) < need) return it;
+            if (segmentDistance(a, b, it.a, it.b) < need) { if (all) all.push(it); else return it; }
           } else {
             if (it.unit && own?.has(it.unit)) continue;
-            if (x1 + r > it.x0 && x0 - r < it.x1 && y1 + r > it.y0 && y0 - r < it.y1 && z1 + r > it.z0 && z0 - r < it.z1) return it;
+            if (x1 + r > it.x0 && x0 - r < it.x1 && y1 + r > it.y0 && y0 - r < it.y1 && z1 + r > it.z0 && z0 - r < it.z1) { if (all) all.push(it); else return it; }
           }
         }
       }
     }
-    return null;
+    return all && all.length ? all[0] : null;
   }
 }
 
@@ -181,7 +196,7 @@ function exitSide(port, R, f) {
  * @returns {Map<string, object>} keyed "in:<i>" / "out:<i>"; turn an entry
  *   into a path with `escapePath`.
  */
-function unitEscapes(unit, g, lu) {
+function unitEscapes(unit, g, lu, radiusOf) {
   const R = rectOf(g);
   const f = lu.front;
   const frontEdge = f > 0 ? R.z1 : R.z0, backEdge = f > 0 ? R.z0 : R.z1;
@@ -195,7 +210,7 @@ function unitEscapes(unit, g, lu) {
         ? [port.p[0], port.d[1] > 0 ? port.p[1] + STUB : Math.max(Y_MIN, port.p[1] - STUB), port.p[2]]
         : add(port.p, [port.d[0], 0, port.d[2]], STUB);
       pS[1] = Math.max(Y_MIN, pS[1]);
-      list.push({ key: `${type}:${i}`, unit: unit.id, port, pS, side: exitSide(port, R, f), R, f, frontEdge, backEdge, gx: g.x });
+      list.push({ key: `${type}:${i}`, unit: unit.id, port, pS, side: exitSide(port, R, f), R, f, frontEdge, backEdge, gx: g.x, r: radiusOf(sid) });
     });
   }
   // a nozzle on the back goes round the nearer end of the unit
@@ -204,14 +219,15 @@ function unitEscapes(unit, g, lu) {
   for (const lane of ['left', 'right']) {
     const group = list.filter((e) => e.lane === lane)
       .sort((a, b) => Math.abs(frontEdge - a.pS[2]) - Math.abs(frontEdge - b.pS[2]) || a.pS[1] - b.pS[1]);
-    group.forEach((e, k) => { e.off = PORT_CLEAR + k * PORT_PITCH; });
+    group.forEach((e, k) => { e.off = k === 0 ? PORT_CLEAR : group[k - 1].off + Math.max(PORT_PITCH, group[k - 1].r + e.r + ROOM); });
   }
   const backs = list.filter((e) => e.side === 'back').sort((a, b) => Math.abs(a.pS[0] - g.x) - Math.abs(b.pS[0] - g.x));
-  backs.forEach((e, k) => { e.backOff = PORT_CLEAR + k * PORT_PITCH; });
+  backs.forEach((e, k) => { e.backOff = k === 0 ? PORT_CLEAR : backs[k - 1].backOff + Math.max(PORT_PITCH, backs[k - 1].r + e.r + ROOM); });
   const fronts = list.filter((e) => e.side === 'front').sort((a, b) => a.pS[0] - b.pS[0]);
   fronts.forEach((e, k) => {
     e.cx = e.pS[0];
-    if (k > 0 && e.cx < fronts[k - 1].cx + PORT_PITCH) e.cx = fronts[k - 1].cx + PORT_PITCH;
+    const pitch = k > 0 ? Math.max(PORT_PITCH, fronts[k - 1].r + e.r + ROOM) : 0;
+    if (k > 0 && e.cx < fronts[k - 1].cx + pitch) e.cx = fronts[k - 1].cx + pitch;
   });
   return new Map(list.map((e) => [e.key, e]));
 }
@@ -226,7 +242,7 @@ function unitEscapes(unit, g, lu) {
  */
 function escapePath(e, way = 0) {
   const [k, lift] = WAYS[way] ?? WAYS[0];
-  const y0 = e.pS[1], y = Math.max(Y_MIN, y0 + LIFTS[lift]);
+  const y0 = e.pS[1], y = LIFTS[lift] === 'drop' ? Math.max(y0, Y_NS) : Math.max(Y_MIN, y0 + LIFTS[lift]);
   const start = Math.abs(y - y0) > 1e-6 ? [e.port.p, e.pS, [e.pS[0], y, e.pS[2]]] : [e.port.p, e.pS];
   if (e.side === 'front') {
     const zE = e.frontEdge + e.f * PORT_CLEAR;
@@ -241,7 +257,28 @@ function escapePath(e, way = 0) {
     return { pts: [...start, [e.pS[0], y, zB], E], E, cx: xE };
   }
   const E = [xE, y, e.pS[2]];
+  if (e.turn) {
+    // round the corner of the unit: the riser stands on the line of the front (or back) exits
+    const T = [xE, y, e.turn > 0 ? e.frontEdge + e.f * PORT_CLEAR : e.backEdge - e.f * PORT_CLEAR];
+    return { pts: [...start, E, T], E: T, cx: xE };
+  }
   return { pts: [...start, E], E, cx: xE };
+}
+
+/**
+ * Other ways out for a nozzle whose own side is blocked: a vertical nozzle
+ * may leave over any free side, a side nozzle may turn the corner of its
+ * unit, a back nozzle may go round the other end.
+ */
+function variantsOf(e) {
+  const out = [e];
+  if (Math.abs(e.port.d[1]) > 0.7) {
+    for (const side of ['front', 'left', 'right']) {
+      if (side !== e.side) out.push({ ...e, side, lane: side, off: PORT_CLEAR, cx: e.pS[0] });
+    }
+  } else if (e.side === 'left' || e.side === 'right') out.push({ ...e, turn: 1 }, { ...e, turn: -1 });
+  else if (e.side === 'back') out.push({ ...e, lane: e.lane === 'left' ? 'right' : 'left', off: PORT_CLEAR });
+  return out;
 }
 
 // ------------------------------------------------------------------ lanes
@@ -290,7 +327,7 @@ function laneOrder(ch, affinity) {
  * @returns {Map<string, {id, points, mode, terminal}>}
  */
 export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08, gas = new Set(), intakes = new Set(), small = new Set(),
-  solids = new Set(), channelUse = null }) {
+  solids = new Set(), channelUse = null, trace = null }) {
   const unitById = new Map(units.map((u) => [u.id, u]));
   const chById = new Map(layout.channels.map((c) => [c.id, c]));
   const blockById = new Map(layout.blocks.map((b) => [b.id, b]));
@@ -307,20 +344,20 @@ export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08,
   const escapes = new Map();
   for (const u of units) {
     const g = geo.get(u.id), lu = layout.units.get(u.id);
-    if (g && lu) escapes.set(u.id, unitEscapes(u, g, lu));
+    if (g && lu) escapes.set(u.id, unitEscapes(u, g, lu, radiusOf));
+  }
+
+  // every nozzle keeps its stub free: no other pipe may pass right in front of it
+  for (const [uid, map] of escapes) {
+    const u = unitById.get(uid);
+    for (const [key, e] of map) {
+      const [type, i] = key.split(':');
+      space.addSegment((type === 'in' ? u.ins : u.outs)[Number(i)], e.port.p, e.pS, radiusOf((type === 'in' ? u.ins : u.outs)[Number(i)]), uid);
+    }
   }
 
   const routes = new Map();
-  routes.unresolved = [];
-  routes.use = channelUse;          // pipes for which no free run was found: {stream, kind, hits, against}
   const describe = (it) => (it ? (it.seg ? `pipe ${it.id}` : it.unit ? `unit ${it.unit}` : 'steel') : '');
-  const use = (id, a, b, tier) => {
-    if (!channelUse) return;
-    if (!channelUse.has(id)) channelUse.set(id, { spans: [], tiers: 0 });
-    const u = channelUse.get(id);
-    u.spans.push([Math.min(a, b), Math.max(a, b)]);
-    u.tiers = Math.max(u.tiers, tier + 1);
-  };
 
   /**
    * Test a path given as [{p, own}] (own: Set of unit ids whose outline the
@@ -346,10 +383,11 @@ export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08,
     }
     return n;
   };
-  const commit = (s, mode, terminal, path, stubs, reversed = false) => {
+  // `uses`: stretches of pipe ways the pipe runs on [{id, lo, hi, tier}]; `problem`: set when no free run was found
+  const commit = (s, mode, terminal, path, stubs, reversed = false, uses = null, problem = null) => {
     const pts = cleanPolyline(path.map((q) => q.p));
     space.addPath(s.id, pts, radiusOf(s.id), stubs);
-    routes.set(s.id, { id: s.id, mode, terminal, points: reversed ? pts.reverse() : pts });
+    routes.set(s.id, { id: s.id, mode, terminal, points: reversed ? pts.reverse() : pts, uses, problem });
   };
   const tagAll = (pts, tag, own) => pts.map((p) => ({ p, tag, own }));
 
@@ -457,9 +495,8 @@ export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08,
       }
     }
     if (!best) continue;
-    if (best.n) routes.unresolved.push({ stream: s.id, kind: job.kind, hits: best.n });
     best.terminal.end = out ? 'source' : 'sink';
-    commit(s, 'terminal', best.terminal, best.path, [unit.id, null], !out);
+    commit(s, 'terminal', best.terminal, best.path, [unit.id, null], !out, null, best.n ? { stream: s.id, kind: job.kind, hits: best.n } : null);
   }
 
   // ---- neighbours of one block: straight across at grade, where that runs free
@@ -541,86 +578,202 @@ export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08,
   // long runs first: they take the preferred lanes and stay straight
   pending.sort((a, b) => b.length - a.length);
 
-  for (const job of pending) {
-    const { s, legs } = job;
-    if (!legs) continue;
+  const jobOf = new Map([...direct, ...pending].map((job) => [job.s.id, job]));
+  /** Find the run of one stream through the pipe ways and lay it. Returns the streams in its way when there is none. */
+  const place = (job, final) => {
+    const { s } = job;
+    if (job.legs === undefined) job.legs = legsBetween(job.chA, escapePath(job.eS).cx, job.chB, escapePath(job.eD).cx);
+    const legs = job.legs;
+    if (!legs) return null;
     const r = radiusOf(s.id);
     const eS = job.eS, eD = job.bay || job.xEnd != null ? null : job.eD;
     const ownS = new Set([eS.unit]), ownD = eD ? new Set([eD.unit]) : null;
     const laneLists = legs.map((leg) => laneOrder(leg.ch, job.affinity));
-    const st = { kS: 0, kD: 0, li: legs.map(() => 0) };
-    const assemble = () => {
-      const out = [];
-      const push = (p, tag, own = null) => out.push({ p, tag, own });
-      // Between a drop at x and a lane: the first tier is entered from below.
-      // An upper tier is entered from the side of the pipe way: up outside
-      // the outermost lane, across half way between two tiers (clear of
-      // both), then onto the lane, so a drop never passes through the pipes below.
-      const entry = (x, zUnit, g, ch) => {
-        if (g.tier === 0) return [[x, Y_NS, g.c]];
-        const zEdge = ch.c + (zUnit >= ch.c ? 1 : -1) * (ch.half + 0.22), yIn = g.y - 0.6;
-        return [[x, Y_NS, zEdge], [x, yIn, zEdge], [x, yIn, g.c]];
-      };
-      const A = escapePath(eS, st.kS);
-      for (const p of A.pts) push(p, 'S', ownS);
-      let x = A.cx;
-      push([x, Y_NS, A.E[2]], 'C');
-      const geoms = legs.map((leg, i) => laneGeometry(leg.ch, laneLists[i][st.li[i]]));
-      const B = eD ? escapePath(eD, st.kD) : null;
-      legs.forEach((leg, i) => {
-        const g = geoms[i], last = i === legs.length - 1;
-        if (leg.ch.axis === 'x') {
-          const xEnd = last ? (B ? B.cx : job.bay ? job.bay.x : job.xEnd) : geoms[i + 1].c;
-          if (i === 0) { for (const p of entry(x, A.E[2], g, leg.ch)) push(p, 'C'); push([x, g.y, g.c], 'C'); } else push([x, g.y, g.c], `L${i}`);
-          push([xEnd, g.y, g.c], `L${i}`);
-          x = xEnd;
-          if (last && (B || job.bay)) for (const p of entry(x, B ? B.E[2] : job.bay.z, g, leg.ch).reverse()) push(p, 'E');
-        } else {
-          push([g.c, g.y, geoms[i - 1].c], `L${i}`);
-          push([g.c, g.y, geoms[i + 1].c], `L${i}`);
+    const last = legs.length - 1;
+    const free = (path, stubs) => firstHit(s.id, r, path, stubs) < 0;
+    const headOf = (w) => [...tagAll(w.esc, 'S', ownS), { p: w.top, tag: 'C', own: null }];
+    const tailOf = (w) => {
+      const back = [...w.esc].reverse();
+      return [{ p: w.top, tag: 'E', own: null }, { p: back[0], tag: 'E', own: null }, ...tagAll(back.slice(1), 'D', ownD)];
+    };
+    // Between a drop at x and a lane: the first tier is entered from below.
+    // An upper tier is entered from the side of the pipe way: up outside
+    // the outermost lane, across half way between two tiers (clear of
+    // both), then onto the lane, so a drop never passes through the pipes below.
+    // `v` picks how far outside the outermost lane the pipe goes up (a thick pipe on that lane needs more room).
+    // `yT`: the level the pipe comes across on (the level of the drops, or one below it where that is full).
+    const entry = (x, zUnit, g, ch, v = 0, yT = Y_NS) => {
+      if (g.tier === 0) return [[x, yT, g.c]];
+      const zEdge = ch.c + (zUnit >= ch.c ? 1 : -1) * (ch.half + EDGES[v]), yIn = g.y - 0.6;
+      return [[x, yT, zEdge], [x, yIn, zEdge], [x, yIn, g.c]];
+    };
+    // The ways out of a unit that run free up to the level of the drops: one
+    // for every place of the riser, tidiest first. `rank`: 0 the nozzle's own
+    // place, 1 a little to the side, 2 anything else (far to the side, or
+    // over another side of the unit).
+    const waysOf = (e, own, all = false) => {
+      const out = [], seen = new Set();
+      variantsOf(e).forEach((ev, vi) => {
+        for (let k = 0; k < SHIFTS; k++) {
+          const esc = escapePath(ev, k);
+          const key = `${vi}|${esc.cx.toFixed(3)}|${esc.E[2].toFixed(3)}`;
+          if (seen.has(key)) continue;
+          const w = { esc: esc.pts, top: [esc.cx, Y_NS, esc.E[2]], cx: esc.cx, z: esc.E[2], rank: vi ? 2 : WAYS[k][0] === 0 ? 0 : WAYS[k][0] <= 3 ? 1 : 2 };
+          const path = [...tagAll(w.esc, 'S', own), { p: w.top, tag: 'C', own: null }];
+          if (!all && !free(path, [e.unit, null])) {
+            if (trace?.has(`${s.id}:ways`)) {
+              const i = firstHit(s.id, r, path, [e.unit, null]);
+              console.log(`  way ${vi}/${k} of ${e.unit}: ${path[i - 1].p.map((q) => q.toFixed(2))} -> ${path[i].p.map((q) => q.toFixed(2))} hits ${describe(space.hit(s.id, path[i - 1].p, path[i].p, r, path[i].own, i === 1 ? e.unit : null))}`);
+            }
+            continue;
+          }
+          seen.add(key);
+          out.push(w);
         }
       });
-      if (B) {
-        push([B.cx, Y_NS, B.E[2]], 'E');
-        const back = [...B.pts].reverse();
-        push(back[0], 'E');
-        for (const p of back.slice(1)) push(p, 'D', ownD);
-      } else if (job.bay) {
-        push([job.bay.x, Y_NS, job.bay.z], 'E');
-        push([job.bay.x, 4.05, job.bay.z], 'E');
-      }
-      return { path: out, geoms };
+      return out;
     };
-    const stubs = [eS.unit, eD ? eD.unit : null];
-    let best = null;
-    let triesC = 0, triesE = 0;
-    for (let iter = 0; iter < 420; iter++) {
-      const built = assemble();
-      const i = firstHit(s.id, r, built.path, stubs);
-      if (i < 0) { best = { n: 0, ...built }; break; }
-      const tag = built.path[i].tag;
-      if (iter < 60 || !best) {
-        const n = countHits(s.id, r, built.path, stubs);
-        if (!best || n < best.n) {
-          const a = built.path[i - 1].p, b = built.path[i].p;
-          best = { n, ...built, tag, against: describe(space.hit(s.id, a, b, r, built.path[i].own, i === 1 ? stubs[0] : i === built.path.length - 1 ? stubs[1] : null)), at: b };
+    // From the top of a riser onto a lane: straight across, or with a step
+    // sideways first where that is blocked. `pass` 0: only the nozzle's own
+    // riser, straight across; 1: small steps; 2: everything.
+    let work = 0;
+    const connect = (ways, cache, lane, ch, pass, force = false) => {
+      const key = lane * 4 + pass;
+      if (!force && cache.has(key)) return cache.get(key);
+      const g = laneGeometry(ch, lane);
+      let found = null;
+      const jogs = pass === 0 ? JOGS.slice(0, 1) : pass === 1 ? JOGS.slice(0, 5) : JOGS;
+      // a lane that is taken right where the pipe would step onto it needs no further look
+      const x0 = ways[0]?.cx ?? 0;
+      const taken = !force && pass < 2 && space.hit(s.id, [x0 - 0.3, g.y, g.c], [x0 + 0.3, g.y, g.c], r, null)?.seg;
+      if (!taken) {
+        search: for (const w of ways) {
+          if (w.rank > pass) continue;
+          for (const yT of LEVELS.slice(0, pass + 1)) {
+            for (const j of jogs) {
+              const x = w.cx + j * SHIFT;
+              for (let v = 0; v < (g.tier ? EDGES.length : 1); v++) {
+                const pts = [w.top];
+                if (yT !== Y_NS) pts.push([w.cx, yT, w.z]);
+                if (j) pts.push([x, yT, w.z]);
+                pts.push(...entry(x, w.z, g, ch, v, yT), [x, g.y, g.c]);
+                work += 1;
+                if (force || free(tagAll(pts, 'C', null))) { found = { w, x, pts: pts.slice(1) }; break search; }
+                if (trace?.has(`${s.id}:${lane}`)) {
+                  const path = tagAll(pts, 'C', null), i = firstHit(s.id, r, path);
+                  console.log(`  j ${j} cx ${w.cx.toFixed(2)}: ${path[i - 1].p.map((q) => q.toFixed(2))} -> ${path[i].p.map((q) => q.toFixed(2))} hits ${describe(space.hit(s.id, path[i - 1].p, path[i].p, r, null))}`);
+                }
+              }
+            }
+          }
         }
       }
-      const bump = (k) => { st.li[k] = (st.li[k] + 1) % laneLists[k].length; };
-      const lastLeg = legs.length - 1;
-      // S / D: the way out of the unit is blocked: move it sideways.
-      // C / E: the drop between the unit and its lane is blocked: a few steps sideways, then another lane.
-      if (tag === 'S') { st.kS += 1; if (st.kS >= SHIFTS) { st.kS = 0; bump(0); } }
-      else if (tag === 'C') { triesC += 1; st.kS = (st.kS + 1) % SHIFTS; if (triesC % 4 === 0) bump(0); }
-      else if (tag === 'D') { st.kD += 1; if (st.kD >= SHIFTS) { st.kD = 0; bump(lastLeg); } }
-      else if (tag === 'E') { triesE += 1; if (eD) st.kD = (st.kD + 1) % SHIFTS; if (!eD || triesE % 4 === 0) bump(lastLeg); }
-      else bump(Number(tag.slice(1)));
+      if (!force) cache.set(key, found);
+      return found;
+    };
+    /** The whole pipe for a choice of lanes, a way out (head) and a way in (tail). */
+    const assemble = (geoms, head, tail) => {
+      const out = [...headOf(head.w), ...tagAll(head.pts, 'C', null)];
+      for (let i = 1; i <= last; i++) {
+        const [P, Q] = corner(i, geoms[i - 1], geoms[i]);
+        out.push({ p: P, tag: `L${i - 1}`, own: null }, { p: Q, tag: `L${i}`, own: null });
+      }
+      const g = geoms[last];
+      if (tail) {
+        out.push({ p: [tail.x, g.y, g.c], tag: `L${last}`, own: null });
+        out.push(...tagAll([...tail.pts].reverse().slice(1), 'E', null));
+        // down to the unit, or to the loading arm of the bay
+        out.push(...(tail.w.esc ? tailOf(tail.w) : tagAll([tail.w.top, [job.bay.x, 4.05, job.bay.z]], 'E', null)));
+      } else out.push({ p: [job.xEnd, g.y, g.c], tag: `L${last}`, own: null });
+      return out;
+    };
+    // where leg i - 1 hands over to leg i: the end of the run on the one lane and the step up or down to the other
+    const corner = (i, gA, gB) => (legs[i - 1].ch.axis === 'x'
+      ? [[gB.c, gA.y, gA.c], [gB.c, gB.y, gA.c]] : [[gA.c, gA.y, gB.c], [gA.c, gB.y, gB.c]]);
+
+    // Search: lanes leg by leg, tidiest first; a lane is taken when the way
+    // from the unit onto it (first leg), the run from the previous lane and
+    // the step between the two, and the way down to the unit (last leg) all
+    // run free. Dead ends are backed out of.
+    const waysS = waysOf(eS, ownS);
+    const waysD = eD ? waysOf(eD, ownD) : job.bay ? [{ esc: null, top: [job.bay.x, Y_NS, job.bay.z], cx: job.bay.x, z: job.bay.z, rank: 0 }] : null;
+    const headCache = new Map(), tailCache = new Map();
+    const geoms = [];
+    let budget = 0, found = null, pass = 0;
+    const rec = (i, start, head) => {
+      for (const lane of laneLists[i]) {
+        if (budget-- <= 0 || work > 40000) return false;
+        const g = laneGeometry(legs[i].ch, lane);
+        let from = start, h = head;
+        if (i === 0) {
+          h = connect(waysS, headCache, lane, legs[0].ch, pass);
+          if (!h) { if (trace?.has(s.id)) console.log(`${s.id} lane ${lane} (y ${g.y}, c ${g.c.toFixed(2)}): no way onto it`); continue; }
+          from = [h.x, g.y, g.c];
+        } else {
+          const [P, Q] = corner(i, geoms[i - 1], g);
+          if (!free([{ p: start }, { p: P, own: null }, { p: Q, own: null }])) continue;
+          from = Q;
+        }
+        geoms[i] = g;
+        if (i < last) { if (rec(i + 1, from, h)) return true; continue; }
+        let t = null, end;
+        if (waysD) {
+          t = connect(waysD, tailCache, lane, legs[i].ch, pass);
+          if (!t) continue;
+          end = [t.x, g.y, g.c];
+        } else end = [job.xEnd, g.y, g.c];
+        if (!free([{ p: from }, { p: end, own: null }])) {
+          if (trace?.has(s.id)) console.log(`${s.id} lane ${lane} (y ${g.y}, c ${g.c.toFixed(2)}): run ${from.map((v) => v.toFixed(1))} -> ${end.map((v) => v.toFixed(1))} hits ${describe(space.hit(s.id, from, end, r, null))}`);
+          continue;
+        }
+        const path = assemble(geoms.slice(0, last + 1), h, t);
+        if (firstHit(s.id, r, path, stubs) >= 0) continue;
+        found = { n: 0, path, geoms: geoms.slice(0, last + 1) };
+        return true;
+      }
+      return false;
+    };
+    const stubs = [eS.unit, eD ? eD.unit : null];
+    if (waysS.length && (!waysD || waysD.length)) {
+      for (pass = 0; pass < 3 && !found; pass++) {
+        budget = pass < 2 ? 800 : 2500;
+        // a pipe that cannot get down to its unit from any lane needs no search
+        if (waysD && legs.length > 1 && !laneLists[last].some((lane) => connect(waysD, tailCache, lane, legs[last].ch, pass))) continue;
+        rec(0, null, null);
+      }
     }
-    if (best.n) routes.unresolved.push({ stream: s.id, kind: 'rack', hits: best.n, tag: best.tag, against: best.against, at: best.at });
+    let best = found;
+    if (!best) {
+      // no free run: the tidiest one, reported
+      const gs = legs.map((leg, i) => laneGeometry(leg.ch, laneLists[i][0]));
+      const h = connect(waysS.length ? waysS : waysOf(eS, ownS, true), null, laneLists[0][0], legs[0].ch, 2, true);
+      const t = waysD ? connect(waysD.length ? waysD : waysOf(eD, ownD, true), null, laneLists[last][0], legs[last].ch, 2, true) : null;
+      const path = assemble(gs, h, t);
+      const i = firstHit(s.id, r, path, stubs);
+      const it = i < 0 ? null : space.hit(s.id, path[i - 1].p, path[i].p, r, path[i].own, i === 1 ? stubs[0] : i === path.length - 1 ? stubs[1] : null);
+      best = { n: countHits(s.id, r, path, stubs), path, geoms: gs, tag: i < 0 ? '' : path[i].tag, against: describe(it), at: i < 0 ? null : path[i].p };
+      if (trace?.has(s.id)) console.log(`${s.id}: no free run. ways out ${waysS.length}, ways in ${waysD?.length ?? '-'}, budget left ${budget}, legs ${legs.map((l) => l.ch.id)}`);
+      if (!final) {
+        // Pipes laid earlier that stand in the nozzle's own way out (or in): they are taken up and laid again after this one.
+        const inWay = new Set();
+        const look = (pts, unit) => {
+          for (let k = 1; k < pts.length; k++) {
+            const all = [];
+            space.hit(s.id, pts[k - 1].p, pts[k].p, r, pts[k].own, k === 1 ? unit : null, all);
+            for (const item of all) if (item.seg && space.paths.has(item.id) && jobOf.has(item.id)) inWay.add(item.id);
+          }
+        };
+        look(headOf(waysOf(eS, ownS, true)[0]), eS.unit);
+        if (eD) look(headOf(waysOf(eD, ownD, true)[0]).map((q) => ({ ...q, own: q.own ? ownD : null })), eD.unit);
+        if (inWay.size) return [...inWay];
+      }
+    }
+    const uses = [];
+    const use = (id, lo, hi, tier) => uses.push({ id, lo, hi, tier });
     legs.forEach((leg, i) => {
-      const g = best.geoms[i], last = i === legs.length - 1, pts = best.path;
+      const g = best.geoms[i], pts = best.path;
       // the stretch of the pipe way this leg really uses
-      const along = pts.filter((q) => q.tag === `L${i}` || (i === 0 && q.tag === 'C') || (last && q.tag === 'E'))
+      const along = pts.filter((q) => q.tag === `L${i}` || (i === 0 && q.tag === 'C') || (i === last && q.tag === 'E'))
         .filter((q) => Math.abs(q.p[leg.ch.axis === 'x' ? 2 : 0] - g.c) < 1e-6 && Math.abs(q.p[1] - g.y) < 1e-6).map((q) => q.p[leg.ch.axis === 'x' ? 0 : 2]);
       if (along.length) use(leg.ch.id, Math.min(...along), Math.max(...along), g.tier);
     });
@@ -633,8 +786,40 @@ export function routePipes({ units, streams, layout, geo, radiusOf = () => 0.08,
       const sx = job.xEnd < (rack.lo + rack.hi) / 2 ? -1 : 1;
       terminal = { type: 'flag', at, dir: [sx * (job.out ? 1 : -1), 0, 0], end: job.out ? 'source' : 'sink', limit: true };
     }
-    commit(s, terminal ? 'terminal' : 'rack', terminal, best.path, stubs, !!job.inward);
+    commit(s, terminal ? 'terminal' : 'rack', terminal, best.path, stubs, !!job.inward, uses,
+      best.n ? { stream: s.id, kind: 'rack', hits: best.n, tag: best.tag, against: best.against, at: best.at } : null);
+    return null;
+  };
+
+  const queue = [...pending];
+  const taken = new Map();
+  let rips = 0;
+  while (queue.length) {
+    const job = queue.shift();
+    const n = taken.get(job.s.id) ?? 0;
+    const inWay = place(job, n >= 2 || rips >= 60);
+    if (!inWay) continue;
+    // take up what blocks this nozzle, lay this pipe, then the others again
+    taken.set(job.s.id, n + 1);
+    rips += 1;
+    if (trace?.has(job.s.id)) console.log(`${job.s.id}: taking up ${inWay}`);
+    for (const id of inWay) { space.removePath(id); routes.delete(id); }
+    queue.unshift(job, ...inWay.map((id) => jobOf.get(id)));
   }
+
+  // pipes for which no free run was found: {stream, kind, hits, tag, against, at}
+  routes.unresolved = [...routes.values()].filter((q) => q.problem).map((q) => q.problem);
+  if (channelUse) {
+    for (const q of routes.values()) {
+      for (const u of q.uses ?? []) {
+        if (!channelUse.has(u.id)) channelUse.set(u.id, { spans: [], tiers: 0 });
+        const c = channelUse.get(u.id);
+        c.spans.push([u.lo, u.hi]);
+        c.tiers = Math.max(c.tiers, u.tier + 1);
+      }
+    }
+  }
+  routes.use = channelUse;
   return routes;
 }
 

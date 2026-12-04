@@ -29,7 +29,16 @@
 //     conditions the first feed to it); it is never an input of its own,
 //     because the yield of V406 counts the sugar of the charge from the
 //     target (nskinetics/units/fermentation.py, y_*_glu_added), and a charge
-//     richer than the target trips the mass-balance validator.
+//     richer than the target trips the mass-balance validator;
+//   - the inoculum follows the target too, unless it is edited itself: the
+//     plant doses yeast per kilogram of mash (system.py,
+//     correct_saccharification_feed_flows: yeast.F_mass = yeast_loading *
+//     mash.F_mass) and the model's cell density is that yeast per litre of
+//     WATER in the charge, so a more dilute charge (less sugar and solids per
+//     litre of water) starts with fewer cells per litre. With this coupling
+//     the lab's batch is the flowsheet's batch at every feeding strategy of
+//     the plant's feeding surface (same titers and yields to 0.02 %, batch
+//     time to one output row); without it they drift apart by up to 4 %.
 //
 // LEVERS are the strain design variables of the package's own kinetic
 // optimisation (nskinetics/biorefineries/isobutanol/kinetic_optimization.py,
@@ -38,7 +47,7 @@
 // (the Python source calls them "Ehrlich downstream") and the three
 // product-inhibition families. A lever only writes ordinary parameter edits.
 import {
-  inputsFromScenario, PARAMETERS, PARAMETER_BY_ID, OPERATING_VARIABLES, MODULES, REACTIONS,
+  inputsFromScenario, PARAMETERS, PARAMETER_BY_ID, OPERATING_VARIABLES, MODULES, REACTIONS, MIN_SPIKE_THRESHOLD,
 } from '../kinetics/index.js';
 import { decimalsFor } from './fmt.js';
 
@@ -99,9 +108,12 @@ function niceStep(span) {
 function describe(kind, block, meta, base, extra = {}) {
   let { min, max } = meta;
   let scale = meta.scale === 'log' ? 'log' : 'lin';
-  if (isNum(base)) {            // a scenario may sit outside the textbook range
-    if (base < min) min = scale === 'log' ? base : Math.min(base, 0);
-    if (base > max) max = base * (scale === 'log' ? 1 : 1.5);
+  // A scenario may sit outside the textbook range: the range then ends at the scenario's own value
+  // (a batch that is checked against RoadRunner), never beyond it. Every end of every range is a
+  // batch with a RoadRunner reference (data/kinetics_range_audit.json, tests/kinetics.test.mjs).
+  if (isNum(base)) {
+    if (base < min) min = base;
+    if (base > max) max = base;
   }
   if (scale === 'log' && !(min > 0)) scale = 'lin';
   const step = meta.integer ? 1 : scale === 'log' ? null : niceStep(max - min);
@@ -141,7 +153,8 @@ export function buildControls(scenario) {
   op('feeding', 'feeding', 'spike_conc', { featured: true });
   op('feeding', 'feeding', 'tau_max', { featured: true });
   op('initial', 'initial', 's_glu', { featured: true, readOnly: true, follows: 'feeding.target_conc' });
-  op('initial', 'initial', 'x', { featured: true });
+  op('initial', 'initial', 'x', { featured: true, follows: 'feeding.target_conc',
+    followsNote: 'Follows the glucose target until you set it: the plant doses yeast per kilogram of mash, so a more dilute charge starts with fewer cells per litre.' });
   op('initial', 'initial', 'X_a', {});
   op('initial', 'initial', 'X_AcDH', {});
   // The SBML event that ends aeration at the time limit fires when its trigger
@@ -176,7 +189,16 @@ export function rangeFor(control, value) {
 
 /** Number of decimals to print a value of this control with. */
 export function decimalsOf(control, value) {
-  if (control.decimals !== null) return control.decimals;
+  if (control.decimals !== null) {
+    // a value off the slider's grid (a plant value such as 217.125, the 0.01 g/L floor of the
+    // spike threshold) is printed as it is, with up to three more decimals, not rounded to the step
+    let d = control.decimals;
+    if (isNum(value) && !control.integer) {
+      const cap = Math.min(8, control.decimals + 3);
+      while (d < cap && Math.abs(value - Number(value.toFixed(d))) > 1e-9 * Math.max(1, Math.abs(value))) d += 1;
+    }
+    return d;
+  }
   const a = Math.abs(isNum(value) && value !== 0 ? value : control.base || control.min || 1);   // log scale: 3 significant figures
   return Math.max(0, Math.min(8, 2 - Math.floor(Math.log10(a))));
 }
@@ -218,10 +240,15 @@ export function applyPatch(scenario, edits, patch) {
 
 /** Edits that still differ from the baseline of (another) scenario, known controls only. */
 export function carryEdits(edits, scenario) {
-  const known = new Set(buildControls(scenario).map((c) => c.key));
+  const known = new Map(buildControls(scenario).map((c) => [c.key, c]));
   const next = {};
-  for (const [key, value] of Object.entries(edits)) {
-    if (known.has(key) && !sameValue(value, baseValue(scenario, key))) next[key] = value;
+  for (const [key, value0] of Object.entries(edits)) {
+    const c = known.get(key);
+    if (!c) continue;
+    // ranges differ between scenarios (a strain value beyond the textbook range extends its own
+    // scenario's slider): a carried value is held inside the range of the scenario it arrives in
+    const value = isNum(value0) && isNum(c.min) && isNum(c.max) ? Math.min(c.max, Math.max(c.min, value0)) : value0;
+    if (!sameValue(value, baseValue(scenario, key))) next[key] = value;
   }
   return next;
 }
@@ -231,8 +258,11 @@ export const isModified = (edits, key) => has(edits, key);
 /**
  * Inputs of `simulateBatch` for a scenario with the student's edits applied.
  *
- * @returns {{inputs: object, values: Object<string, number|null>, notes: string[]}}
+ * @returns {{inputs: object, values: Object<string, number|null>, notes: string[], inoculum: 'follows'|'set'|'held'}}
  *   `values[key]` is the effective value of every control (edited, coupled or baseline).
+ *   `inoculum`: 'follows' = the plant's yeast dosing rule is applied (the batch is the flowsheet's
+ *   batch at this feeding strategy), 'set' = the student set the cell density, 'held' = the data
+ *   has no mash stream, so the scenario's density is kept.
  */
 export function resolveInputs(scenario, edits = {}) {
   const base = baselineInputs(scenario);
@@ -249,20 +279,52 @@ export function resolveInputs(scenario, edits = {}) {
     inputs[block][id] = value;
   }
   const f = inputs.feeding, bf = base.feeding;
-  // the threshold keeps its distance to the target unless edited itself
+  // the threshold keeps its distance to the target unless edited itself; it never goes below the
+  // smallest threshold the kinetics accepts (a spike "at zero glucose" is ill-conditioned)
   if (!has(edits, 'feeding.threshold_conc')) {
-    f.threshold_conc = Math.max(0, f.target_conc - (bf.target_conc - bf.threshold_conc));
+    f.threshold_conc = Math.max(MIN_SPIKE_THRESHOLD, f.target_conc - (bf.target_conc - bf.threshold_conc));
   } else if (f.threshold_conc >= f.target_conc) {
-    f.threshold_conc = Math.max(0, f.target_conc - 0.1);
+    f.threshold_conc = Math.max(MIN_SPIKE_THRESHOLD, f.target_conc - 0.1);
     notes.push('The spike threshold must stay below the target; it is held just under it.');
+  } else if (f.threshold_conc < MIN_SPIKE_THRESHOLD) {
+    f.threshold_conc = MIN_SPIKE_THRESHOLD;
+    notes.push(`The spike threshold is held at ${MIN_SPIKE_THRESHOLD} g/L: at zero the spike would fire at a moment set by numerical noise.`);
   }
   // the charge is conditioned to the target (the seed dilutes it a little)
   const charge = bf.target_conc > 0 && isNum(base.initial.s_glu) ? base.initial.s_glu / bf.target_conc : 1;
   inputs.initial.s_glu = f.target_conc * charge;
+  // the inoculum follows the plant's yeast dosing unless edited itself
+  let inoculum = 'held';
+  if (has(edits, 'initial.x')) inoculum = 'set';
+  else {
+    const k = inoculumDilution(scenario, f.target_conc);
+    if (k !== null) { inputs.initial.x = base.initial.x * k; inoculum = 'follows'; }
+  }
 
   const values = {};
   for (const c of buildControls(scenario)) values[c.key] = readValue(inputs, c.key);
-  return { inputs, values, notes };
+  return { inputs, values, notes, inoculum };
+}
+
+/** The mash charged to V406 (V406.ins[0] of the flowsheet, system.py). */
+export const MASH_STREAM_ID = 'glucose_initial_feed';
+
+/**
+ * Factor on the scenario's inoculum density when the glucose target moves, as
+ * the flowsheet has it: yeast is dosed per kilogram of mash, and the density
+ * is counted per litre of water, so x0 is proportional to (1 + s), with s the
+ * kilograms of sugar and solids per kilogram of water in the mash. The solids
+ * come with the sugar (same corn), so s scales with the target.
+ *
+ * @returns {number|null} null when the scenario's mash stream is not in the data
+ */
+export function inoculumDilution(scenario, target) {
+  const mash = scenario?.streams?.[MASH_STREAM_ID];
+  const water = mash?.comp?.Water, baseTarget = baselineInputs(scenario).feeding.target_conc;
+  if (!isNum(mash?.F_mass) || !(water > 0) || !(baseTarget > 0) || !isNum(target)) return null;
+  const s = (mash.F_mass - water) / water;
+  if (!(s >= 0)) return null;
+  return (1 + s * target / baseTarget) / (1 + s);
 }
 
 /** What the student changed, for display and export: [{key, label, units, from, to, kind}]. */
@@ -334,7 +396,7 @@ export function leverControl(lever, scenario) {
     return { ...c, label: lever.label, meaning: lever.meaning, lever: lever.id };
   }
   const base = lever.type === 'multiplier' ? 1 : baseValue(scenario, keyOf('parameters', lever.members[0]));
-  const max = Math.max(lever.max, (base ?? 0) * 1.5);
+  const max = Math.max(lever.max, base ?? 0);      // never beyond the scenario's own value (see describe)
   const step = lever.scale === 'log' ? null : niceStep(max - lever.min);
   return {
     key: `lever.${lever.id}`, lever: lever.id, kind: 'strain', section: 'strain', id: lever.id,

@@ -232,3 +232,8 @@ export function cleanZero(x, scale, rel = 1e-9) {
   if (typeof x !== 'number' || !Number.isFinite(x)) return x;
   return Math.abs(x) < rel * Math.max(Math.abs(scale ?? 0), 1) ? 0 : x;
 }
+
+/** Lower-case a name for use inside a sentence, keeping acronyms: "DDGS", "Corn oil" -> "DDGS", "corn oil". */
+export function lowerName(name) {
+  return String(name ?? '').split(/(\s+)/).map((w) => (/^[A-Z0-9]{2,}[a-z]?$/.test(w.replace(/[^A-Za-z0-9]/g, '')) ? w : w.toLowerCase())).join('');
+}
