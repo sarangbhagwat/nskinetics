@@ -67,9 +67,12 @@ a new count and ``spike_counts`` how many spikes each of them shows (two can
 fall into one output row); ``error`` is the validator exception of the
 package, if any (the run is complete either way).
 
-Numbers: trajectories are rounded to 7 significant digits (9 in the cases
-that also store reaction rates, which the rate-law test feeds back into the
-port), the span of a range to 4, expected values to 10. A trajectory value below 1e-14 in
+Numbers: every value of a trajectory column is rounded to the same decimal
+place, 2e-6 of the column's span over the run (never coarser than 2e-10 of
+its largest magnitude): the comparison is relative to that span. The cases
+that also store reaction rates keep 9 significant digits per value (the
+rate-law test feeds their states back into the port). The span of a range
+has 4 digits, expected values 10. A trajectory value below 1e-14 in
 magnitude (integration noise around an empty pool) is stored as 0.
 
 The range audit (``--audit``) stores the same information more compactly;
@@ -411,6 +414,24 @@ def _traj(x, digits):
     return float(f'{x:.{digits}g}')
 
 
+def _column(values, lo, hi, digits=None):
+    """A stored column. With ``digits``: that many significant digits per value
+    (the cases whose states are fed back into the port's rate laws). Otherwise
+    every value is rounded to the same decimal place, fine enough for the
+    comparison, which is relative to the column's span over the run: 2e-6 of
+    that span, and never coarser than 2e-10 of the column's largest magnitude
+    (a large value that hardly moves keeps the digits that show it moving)."""
+    if digits or lo is None or hi is None:
+        return [_traj(v, digits or 9) for v in values]
+    resolution = max(2e-6*(hi - lo), 2e-10*max(abs(lo), abs(hi)), 1e-15)
+    decimals = -int(math.floor(math.log10(resolution)))
+    out = []
+    for v in values:
+        v = float(v)
+        out.append(None if not math.isfinite(v) else 0.0 if abs(v) < NOISE else round(v, decimals))
+    return out
+
+
 def _ints(values):
     """Whole-valued floats as ints (shorter in JSON), anything else unchanged."""
     return [int(v) if isinstance(v, float) and v.is_integer() and abs(v) < 1e15 else v
@@ -551,8 +572,17 @@ def run_case(V406, te_r, case, defaults):
         wanted = STATE_COLUMNS + BOOKKEEPING_COLUMNS + DERIVED_COLUMNS
         if case.get('diagnostics'):
             wanted = wanted + DIAGNOSTIC_COLUMNS
-    digits = 9 if case.get('diagnostics') else 6 if compact else 7
-    columns = {c: _ints([_traj(v, digits) for v in d[c][rows]]) for c in wanted}
+    # the scale of the comparison: each stored column over the whole run
+    # (a productivity is undefined at t = 0: over the defined rows)
+    finite = {c: np.asarray(d[c], dtype=float)[np.isfinite(np.asarray(d[c], dtype=float))]
+              for c in wanted}
+    lo = {c: float(np.min(v)) if len(v) else None for c, v in finite.items()}
+    hi = {c: float(np.max(v)) if len(v) else None for c, v in finite.items()}
+    # stored as [min, max - min]: the span keeps its digits when a large value hardly moves
+    column_range = {c: _ints([_traj(lo[c], 7), _traj(hi[c] - lo[c], 4)]) if lo[c] is not None
+                    else None for c in wanted}
+    digits = 9 if case.get('diagnostics') else None
+    columns = {c: _ints(_column(d[c][rows], lo[c], hi[c], digits)) for c in wanted}
 
     row0 = {c: float(d[c][0]) for c in STATE_COLUMNS}
     initial_out = {c.strip('[]'): row0[c] for c in STATE_COLUMNS}
@@ -560,13 +590,6 @@ def run_case(V406, te_r, case, defaults):
 
     at_tau = {c: _num(v) for c, v in V406.nsk_results_specific_tau_dict.items()
               if c in AT_TAU_KEYS}
-    # the scale of the comparison: each stored column over the whole run
-    # (a productivity is undefined at t = 0: over the defined rows)
-    finite = {c: np.asarray(d[c], dtype=float)[np.isfinite(np.asarray(d[c], dtype=float))]
-              for c in wanted}
-    # stored as [min, max - min]: the span keeps its digits when a large value hardly moves
-    column_range = {c: _ints([_traj(np.min(v), 7), _traj(np.max(v) - np.min(v), 4)])
-                    if len(v) else None for c, v in finite.items()}
     expected = dict(
         tau=float(V406.tau),
         tau_index=int(V406.tau_index),
@@ -664,9 +687,11 @@ def main(argv=None):
                    'aeration and next to the tau row, and the last row.',
                    'expected.column_range is [min, max - min] of each column over ALL rows of '
                    'the run: the scale of the comparison.',
-                   'Trajectories are rounded to 7 significant digits (9 where reaction rates '
-                   'are stored), expected values to 10; a trajectory value below 1e-14 in '
-                   'magnitude is stored as 0.'],
+                   'Every value of a trajectory column is rounded to the same decimal place, '
+                   '2e-6 of the column\'s span over the run (never coarser than 2e-10 of its '
+                   'largest magnitude); cases that store reaction rates keep 9 significant '
+                   'digits. Expected values have 10 digits; a trajectory value below 1e-14 '
+                   'in magnitude is stored as 0.'],
         ),
         defaults=defaults,
         categories=parameter_categories(),
@@ -829,8 +854,9 @@ def run_audit(cases_path, out_path, reuse=True):
                    'true. The time of a row is row * tau_max / (n_points - 1).',
                    'Rows: t = 0, a quarter, half and three quarters of the way to tau, the tau '
                    'row, two rows after the first and the last spike and after the end of '
-                   'aeration, the last row. Trajectories have 6 significant digits; a value '
-                   'below 1e-14 in magnitude is stored as 0.',
+                   'aeration, the last row. Every value of a column is rounded to the same '
+                   'decimal place, 2e-6 of the column\'s span over the run (never coarser than '
+                   '2e-10 of its largest magnitude); below 1e-14 in magnitude it is stored as 0.',
                    'group "range": one end of one input range of the fermentation lab, '
                    'everything else as the scenario ran it; "threshold": the spike threshold '
                    'at the smallest accepted value; "hard": hard combinations; "experiment": '

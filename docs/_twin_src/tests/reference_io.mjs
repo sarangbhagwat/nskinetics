@@ -16,6 +16,8 @@
 // batch of its scenario, meta.scenarios), and case.t and expected.spike_times are there (the
 // audit stores rows; a row's time is row * tau_max / (n_points - 1)).
 import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 /** A case of the compact audit file in the schema of the reference file. */
 export function expandCase(c, meta) {
@@ -43,7 +45,9 @@ export function expandCase(c, meta) {
 
 /** {meta, cases, ...} of a reference file in data/, or null when the file is absent. */
 export function loadReference(name) {
-  const url = new URL(`../data/${name}`, import.meta.url);
+  // NSK_REFERENCE_DIR: check freshly generated files before they replace the stored ones
+  const dir = process.env.NSK_REFERENCE_DIR;
+  const url = dir ? pathToFileURL(path.join(path.resolve(dir), name)) : new URL(`../data/${name}`, import.meta.url);
   if (!fs.existsSync(url)) return null;
   const doc = JSON.parse(fs.readFileSync(url, 'utf8'));
   return { ...doc, cases: doc.cases.map((c) => expandCase(c, doc.meta)) };

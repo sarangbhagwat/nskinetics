@@ -517,3 +517,12 @@ test('spike counts read naturally in all ten scenarios', () => {
   assert.equal(S(8, 8), 'fired all eight allowed glucose spikes');
   assert.equal(S(7, 16), 'fired 7 of the 16 allowed glucose spikes');
 });
+
+test('tiny values use the shared scientific-notation helper', async () => {
+  const { sci } = await import('../src/ui/format.js');
+  assert.equal(formatValue(4.75e-5, ['sig3']), sci(4.75e-5, 3));
+  assert.equal(formatValue(-1.2e-7, []), sci(-1.2e-7, 3));
+  assert.equal(formatValue(0.0123, ['sig3']), '0.0123');
+  // no hard-coded e-notation in any content text
+  for (const { where, text } of allContentStrings()) assert.ok(!/\d(?:\.\d+)?e[-+]?\d/.test(text), `${where}: e-notation in text`);
+});
