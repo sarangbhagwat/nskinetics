@@ -7,13 +7,17 @@
 <meta name="description" content="Interactive 3D digital twin of the NSKinetics corn-to-ethanol and isobutanol biorefinery, driven by its BioSTEAM simulation, for chemical engineering courses.">
 <style>
 html, body { height: 100%; margin: 0; }
-#twin-boot { position: fixed; inset: 0; display: grid; place-items: center; font: 16px/1.4 system-ui, sans-serif; background: #10161c; color: #dfe7ee; }
+#twin-boot { position: fixed; inset: 0; display: grid; place-items: center; font: 16px/1.4 system-ui, sans-serif; background: #e7ecef; color: #1c2730; }
+@media (prefers-color-scheme: dark) { #twin-boot { background: #0e141a; color: #dfe7ee; } }
+#twin-boot[data-theme="light"] { background: #e7ecef; color: #1c2730; }
+#twin-boot[data-theme="dark"] { background: #0e141a; color: #dfe7ee; }
 </style>
 <style>__TWIN_CSS__</style>
 </head>
 <body>
 <div id="app"></div>
 <div id="twin-boot" role="status">Loading the plant…</div>
+<script>try { var t = String(localStorage.getItem('tw.theme')).replace(/"/g, ''); if (t === 'light' || t === 'dark') document.getElementById('twin-boot').setAttribute('data-theme', t); } catch (e) {}</script>
 <noscript>This interactive 3D digital twin needs JavaScript and WebGL.</noscript>
 <script>__TWIN_JS__</script>
 </body>

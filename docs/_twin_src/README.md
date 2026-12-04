@@ -366,6 +366,12 @@ export function registerDistillationLab(ctx)
   color}], unitValue(id), streamValue(id), colorOf(value), format(value)}` or
   `null` for `none`. The scene colours equipment and pipes with it and the UI
   draws the legend from it; neither defines its own colour mapping.
+  `transform` is `linear`, `log`, `sqrt` (ethanol, isobutanol and glucose
+  fractions) or `signed-sqrt` (heat duty); ticks are spaced on that scale.
+  `heat_duty` covers process units only: utility facilities (`units[].facility`)
+  return `null`, and a duty flagged `extra.heat_utilities_counted_twice` is
+  counted once. A `null` value means "not applicable" and is drawn in the
+  scene's neutral colour.
 - **Tokens.** `src/ui/tokens.css` defines every design token of section 5 for
   both themes (light in bare `:root`, dark under
   `@media (prefers-color-scheme: dark) :root:not([data-theme="light"])` and

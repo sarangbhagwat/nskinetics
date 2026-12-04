@@ -19,7 +19,10 @@ const VIRIDIS = R('#440154', '#3b528b', '#21918c', '#5ec962', '#fde725');
 const PLASMA = R('#0d0887', '#7e03a8', '#cc4778', '#f89540', '#f0f921');
 const CIVIDIS = R('#00224e', '#434e6c', '#7c7b78', '#bcae6b', '#fee838');
 const DIVERGING = R('#2166ac', '#67a9cf', '#b8bfc4', '#ef8a62', '#b2182b'); // cooling … heating
-const tint = (h) => R('#c9d1d6', h);
+// Composition ramps start at a pale neutral that is clearly lighter than the
+// scene's mid-grey for "no value", so "flows but has none of it" and "no flow"
+// are told apart.
+const tint = (h) => R('#e3e8eb', h);
 
 export const PHASES = [
   { key: 'l', label: 'Liquid', color: '#2f8fc4' },
@@ -50,19 +53,27 @@ export const OVERLAYS = [
     stream: (s) => (s && s.F_mass > 0 ? s.phase : null), format: (v) => PHASES.find((p) => p.key === v)?.label ?? '—',
     description: 'Phase of each stream.' },
   { id: 'ethanol', label: 'Ethanol fraction', units: 'wt %', target: 'streams', type: 'sequential', ramp: tint('#0067a8'),
-    stream: frac('Ethanol'), fixed: [0, 1], format: pct, description: 'Ethanol mass fraction: watch it climb through the columns.' },
+    stream: frac('Ethanol'), fixed: [0, 1], sqrt: true, format: pct,
+    description: 'Ethanol mass fraction (square-root scale, so a few percent in the beer is visible): watch it climb through the columns.' },
   { id: 'isobutanol', label: 'Isobutanol fraction', units: 'wt %', target: 'streams', type: 'sequential', ramp: tint('#c2410c'),
-    stream: frac('Isobutanol'), fixed: [0, 1], format: pct, description: 'Isobutanol mass fraction (zero unless the strain makes it).' },
+    stream: frac('Isobutanol'), fixed: [0, 1], sqrt: true, format: pct,
+    description: 'Isobutanol mass fraction (square-root scale; zero unless the strain makes it).' },
   { id: 'water', label: 'Water fraction', units: 'wt %', target: 'streams', type: 'sequential', ramp: tint('#2f8fc4'),
     stream: frac('Water'), fixed: [0, 1], format: pct, description: 'Water mass fraction: most of the plant moves water.' },
   { id: 'glucose', label: 'Glucose fraction', units: 'wt %', target: 'streams', type: 'sequential', ramp: tint('#b97700'),
-    stream: frac('Glucose'), format: pct, description: 'Glucose mass fraction, from saccharification to the fermentor.' },
+    stream: frac('Glucose'), sqrt: true, format: pct, description: 'Glucose mass fraction (square-root scale), from saccharification to the fermentor.' },
   { id: 'installed_cost', label: 'Installed cost', units: 'M$', target: 'units', type: 'sequential', log: true, ramp: VIRIDIS,
     unit: (u) => (u && u.installed_cost > 0 ? u.installed_cost / 1e6 : null), format: fmt(3, ' M$'),
     description: 'Installed equipment cost (log scale). Where is the capital?' },
   { id: 'heat_duty', label: 'Heat duty', units: 'MW', target: 'units', type: 'diverging', ramp: DIVERGING,
-    unit: (u) => (u && u.duty ? u.duty / 3.6e6 : null), format: fmt(3, ' MW'),
-    description: 'Net utility duty: red is heated, blue is cooled.' },
+    // Process units only. The utility facilities (boiler, cooling tower,
+    // chilled water, heat-exchanger network) supply or reject the heat the
+    // process units ask for: colouring them by their own ledger would paint the
+    // cooling tower as the most "heated" unit and set the range. A duty that
+    // BioSTEAM books twice is counted once.
+    unit: (u, topo) => (!u || !u.duty || topo?.facility ? null
+      : (u.extra?.heat_utilities_counted_twice ? 0.5 : 1) * u.duty / 3.6e6), format: fmt(3, ' MW'),
+    description: 'Net heat duty of each process unit: red is heated, blue is cooled. The utility facilities that supply or reject this heat (boiler, cooling tower, chilled water, heat-exchanger network) are left uncoloured.' },
   { id: 'power', label: 'Electric power', units: 'kW', target: 'units', type: 'sequential', log: true, ramp: PLASMA,
     unit: (u) => (u && u.power > 0 ? u.power : null), format: fmt(3, ' kW'),
     description: 'Electricity consumed (log scale).' },
@@ -85,7 +96,7 @@ export function overlayScale(mode = state.overlay, scenarioId = state.scenario) 
 
   const streamValue = (id) => (def.stream ? def.stream(sc.streams[id]) : null);
   const unitValue = (id) => {
-    if (def.unit) return def.unit(sc.units[id]);
+    if (def.unit) return def.unit(sc.units[id], data.unit(id));
     const unit = data.unit(id);
     if (!unit || sc.units[id]?.active === false) return null;
     const outs = unit.outs.filter(Boolean).map((sid) => sc.streams[sid]).filter((s) => s && s.F_mass > 0);
@@ -118,11 +129,12 @@ export function overlayScale(mode = state.overlay, scenarioId = state.scenario) 
     // Diverging scales use a signed square root so small duties stay visible
     // next to the boiler; log scales are for quantities spanning decades.
     const pos = (v) => (def.type === 'diverging' ? 0.5 + 0.5 * Math.sign(v) * Math.sqrt(Math.min(1, Math.abs(v) / max))
-      : def.log ? Math.log(Math.max(v, min) / min) / Math.log(max / min) : (v - min) / (max - min));
+      : def.log ? Math.log(Math.max(v, min) / min) / Math.log(max / min)
+        : def.sqrt ? Math.sqrt(Math.min(1, Math.max(0, (v - min) / (max - min)))) : (v - min) / (max - min));
     const inv = (u) => (def.type === 'diverging' ? Math.sign(u - 0.5) * max * (2 * Math.abs(u - 0.5)) ** 2
-      : def.log ? min * (max / min) ** u : min + (max - min) * u);
+      : def.log ? min * (max / min) ** u : def.sqrt ? min + (max - min) * u * u : min + (max - min) * u);
     const colorOf = (v) => (v == null || Number.isNaN(v) ? null : def.ramp(pos(v)));
-    scale = { min, max, log: !!def.log, transform: def.type === 'diverging' ? 'signed-sqrt' : def.log ? 'log' : 'linear', colorOf,
+    scale = { min, max, log: !!def.log, transform: def.type === 'diverging' ? 'signed-sqrt' : def.log ? 'log' : def.sqrt ? 'sqrt' : 'linear', colorOf,
       ticks: [0, 0.25, 0.5, 0.75, 1].map((u) => ({ value: inv(u), label: def.format(inv(u)), color: def.ramp(u) })) };
   }
   const out = { id: def.id, label: def.label, units: def.units ?? '', type: def.type, target: def.target,
