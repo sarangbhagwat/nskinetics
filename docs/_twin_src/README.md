@@ -432,3 +432,12 @@ export function registerDistillationLab(ctx)
   a downsampled view (`downsampling.rows` index the 1000-row output kept in
   `data/fermentation_reference.json`); `t` is increasing but not equally
   spaced.
+- **Scene.** Beyond section 4 the API has `setInsets({left, right, top,
+  bottom})`, `pipeLegend()`, `pick(x, y)` → `{type, id} | null`,
+  `unitScreenPosition(id)` / `streamScreenPosition(id)` → `{x, y, visible}`
+  (a client point where a real click selects it), `listUnits()`,
+  `listStreams()` and `debug` (layout, overlaps, clashes, issues). The plot
+  plan lives in `src/scene/plotplan.js`; slot sizes are the footprint
+  envelope over all scenarios, so the layout is identical in every scenario.
+  `tests/e2e/scene_check.mjs <built.html>` checks overlaps, pipe-to-nozzle
+  connections, picking, overlays and GPU memory in headless Chromium.
