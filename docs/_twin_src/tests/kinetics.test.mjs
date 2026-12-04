@@ -9,12 +9,23 @@
 //
 //   cd docs/_twin_src && node --test tests/kinetics.test.mjs
 //
-// No dependencies and no Python: the RoadRunner trajectories were written to
-// data/kinetics_reference.json by tests/make_kinetics_reference.py, which
-// drives the real V406 code path (see that file). Three more data files are
-// used when present and skipped when not: data/plant_data.json and
-// data/fermentation_reference.json, written by export_plant_data.py from the
-// full flowsheet.
+// No dependencies and no Python: the RoadRunner output was written by
+// tests/make_kinetics_reference.py, which drives the real V406 code path (see
+// that file), to
+//   data/kinetics_reference.json    21 reference batches: the rows a comparison
+//                                   needs (every 25th, the rows around every
+//                                   event and every sharp turn) and the range
+//                                   of each column over the whole run;
+//   data/kinetics_range_audit.json  229 batches at the ends of every input range
+//                                   of the lab, in a compact form;
+// both read through tests/reference_io.mjs (NSK_REFERENCE_DIR=<dir> reads
+// freshly generated files from <dir> instead, before they replace the stored
+// ones). data/plant_data.json and data/fermentation_reference.json, written
+// by export_plant_data.py from the full flowsheet, are used when present.
+//
+// A negative control moves every rate constant by 0.1 % and requires the
+// comparison to fail. No test asserts a wall-clock time (see "Cost" below):
+// `npm run bench` does.
 //
 // Acceptance limits (the contract of the port):
 //   - every series within 0.5 % of its range of the RoadRunner value at every
@@ -32,7 +43,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as K from '../src/kinetics/index.js';
-import { loadReference, legacyRanges } from './reference_io.mjs';
+import { loadReference } from './reference_io.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.join(HERE, '..', 'data');
@@ -46,7 +57,7 @@ const REF = loadReference('kinetics_reference.json');
 // One RoadRunner run for every end of every input range of the fermentation lab, plus the
 // spike-threshold minimum and hard combinations (tests/make_range_audit_cases.mjs lists them,
 // tests/make_kinetics_reference.py --audit runs them).
-const AUDIT = legacyRanges(loadReference('kinetics_range_audit.json'));
+const AUDIT = loadReference('kinetics_range_audit.json');
 const PLANT = readJSON('plant_data.json');
 const FERM_REF = readJSON('fermentation_reference.json');
 
@@ -54,14 +65,25 @@ const LIMIT = 0.005;          // 0.5 % of the series' range (the contract)
 const TIGHT = 0.00025;        // regression guard, about 10x the measured error
 const RESULT_LIMIT = 0.005;   // 0.5 % on results
 const EMPTY = 1e-9;            // g/L: below this a pool is numerically empty
-// Wall-clock limits. `npm test` must pass on a loaded machine (other test files, builds and
-// browsers run next to it), so by default every limit is LOAD_FACTOR times the strict budget and
-// each timing is the best of several repeats: that still catches a real regression (an
-// integrator that needs ten times the steps) without failing on a busy core. The strict budgets
-// are checked by `node tests/kinetics_bench.mjs` (NSK_BENCH=1) on a quiet machine.
+// Cost. `npm test` asserts no wall-clock time at all: it runs next to other test files, builds
+// and browsers, and a time limit that holds on a quiet machine fails on a loaded one. What it
+// asserts instead is the work done, counted by the integrator itself (evaluations of the right-hand
+// side, all spike retries included): the same number on every machine under any load, and the
+// quantity a regression would change (an integrator that needs ten times the steps). The times are
+// still measured and reported; `npm run bench` (tests/kinetics_bench.mjs, NSK_BENCH=1) asserts
+// them against the wall-clock budgets on a quiet machine.
 const STRICT_TIMING = process.env.NSK_BENCH === '1';
-const LOAD_FACTOR = STRICT_TIMING ? 1 : 10;
-const BUDGET_MS = 100 * LOAD_FACTOR;        // one V406 call, spike retries included (typically 5 ms; 50 ms with 46 retries)
+const BUDGET_MS = 100;         // one V406 call, spike retries included (typically 5 ms; 50 ms with 46 retries)
+// Work limits, in right-hand-side evaluations per call: about three times what the code needs
+// today (the tests print the measured numbers), twice for the odd inputs, which run into max_steps.
+const REFERENCE_WORK = 400_000;      // measured 121 922 (opt_IBO_titer_retry, 46 kinetic runs)
+const SINGLE_RUN_WORK = 35_000;      // measured 10 974 (opt_EtOH_yield)
+const INTERACTIVE_WORK = 30_000;     // measured 9 126 (500 points, 120 h, 7 spikes)
+const ODD_INPUT_WORK = 5_000_000;    // measured 2 400 001 (a hairline spike threshold, 1e9 spikes allowed)
+const RANDOM_INPUT_WORK = 1_200_000; // measured 381 480 over 400 random batches
+const wallClock = (ms, limit, label) => {
+  if (STRICT_TIMING) assert.ok(ms < limit, `${label}: ${ms.toFixed(1)} ms (budget ${limit} ms)`);
+};
 
 const STATUSES = Object.keys(K.STATUS);
 const VAR_TO_KEY = Object.fromEntries(K.SERIES.filter((s) => s.var).map((s) => [s.var, s.key]));
@@ -305,7 +327,7 @@ function checkReferenceCase(c, t, repeats = 5, tight = TIGHT) {
     t.diagnostic(`worst ${(100 * worst).toExponential(2)} % of range (${where}); tau ${out.results.tau.toFixed(4)} h `
       + `(RoadRunner ${e.tau.toFixed(4)}${exact ? ', same row' : ''}); ${out.results.n_spikes} spikes; `
       + `${out.stats.kinetic_runs} kinetic run(s), ${out.stats.steps} steps, ${ms.toFixed(1)} ms`);
-    return { id: c.id, ms, worst, guardWorst, steps: out.stats.steps, runs: out.stats.kinetic_runs, exact, status: out.status, cut };
+    return { id: c.id, ms, worst, guardWorst, steps: out.stats.steps, rhs: out.stats.rhs_evaluations, runs: out.stats.kinetic_runs, exact, status: out.status, cut };
 }
 
 const summary = [];
@@ -313,43 +335,71 @@ for (const c of REF?.cases ?? []) {
   test(`reference case ${c.id}`, (t) => { summary.push(checkReferenceCase(c, t)); });
 }
 
-test(`timing budget: every reference call (retries included) stays under ${BUDGET_MS} ms${STRICT_TIMING ? '' : ' (loose bound; strict: tests/kinetics_bench.mjs)'}`, { skip: !REF }, (t) => {
-  assert.equal(summary.length, REF.cases.length);
+test('cost of the reference calls: bounded work in every case (wall-clock budgets: npm run bench)', { skip: !REF }, (t) => {
+  // cases whose comparison failed are reported by their own test; this one looks at the rest
+  assert.ok(summary.length > 0, 'no reference case completed');
   const slowest = summary.reduce((a, b) => (b.ms > a.ms ? b : a));
   const single = summary.filter((s) => s.runs === 1);
   const slowestSingle = single.reduce((a, b) => (b.ms > a.ms ? b : a));
-  t.diagnostic(`slowest call ${slowest.ms.toFixed(1)} ms (${slowest.id}, ${slowest.runs} kinetic runs); `
-    + `slowest single run ${slowestSingle.ms.toFixed(1)} ms (${slowestSingle.id}); `
+  const busiest = summary.reduce((a, b) => (b.rhs > a.rhs ? b : a));
+  const busiestSingle = single.reduce((a, b) => (b.rhs > a.rhs ? b : a));
+  t.diagnostic(`most work ${busiest.rhs} right-hand-side evaluations (${busiest.id}, ${busiest.runs} kinetic runs); `
+    + `single run ${busiestSingle.rhs} (${busiestSingle.id}); `
+    + `slowest call here ${slowest.ms.toFixed(1)} ms (${slowest.id}); slowest single run ${slowestSingle.ms.toFixed(1)} ms; `
     + `median ${summary.map((s) => s.ms).sort((a, b) => a - b)[summary.length >> 1].toFixed(1)} ms`);
-  for (const s of summary) assert.ok(s.ms < BUDGET_MS, `${s.id}: ${s.ms.toFixed(1)} ms`);
-  for (const s of single) assert.ok(s.ms < BUDGET_MS / 2, `${s.id}: single run took ${s.ms.toFixed(1)} ms`);
-  assert.ok(summary.filter((s) => s.exact).length === summary.length, 'tau lands on RoadRunner\'s row in every case');
+  for (const s of summary) assert.ok(s.rhs < REFERENCE_WORK, `${s.id}: ${s.rhs} right-hand-side evaluations`);
+  for (const s of single) assert.ok(s.rhs < SINGLE_RUN_WORK, `${s.id}: ${s.rhs} right-hand-side evaluations in one run`);
+  for (const s of summary) wallClock(s.ms, BUDGET_MS, s.id);
+  for (const s of single) wallClock(s.ms, BUDGET_MS / 2, `${s.id} (single run)`);
+});
+
+test('tau lands on RoadRunner\'s row in every reference case', { skip: !REF }, () => {
+  assert.equal(summary.length, REF.cases.length, 'a reference case did not complete (see its own test)');
+  assert.deepEqual(summary.filter((s) => !s.exact).map((s) => s.id), []);
 });
 
 // ------------------------------------------------------------ negative control
-// The comparison above must be able to fail: a rate constant that is 0.1 % off has to be caught.
+// The comparison above must be able to fail. Every adjustable constant of the model is moved by
+// 0.1 % in turn and the port, run with that constant, is compared with the stored RoadRunner rows
+// exactly as above: at least one reference case has to reject it. This is what the sparse rows of
+// the reference file must preserve (the rows where a trajectory turns sharply are stored for
+// this: a pool running out half a row later is where most constants show).
+//
+// Eight constants are too weakly identified for that: over all rows of all 21 runs their 0.1 %
+// effect stays below the 0.025 % regression guard (measured 0.004 to 0.03 % of a series' range, on
+// the full 1000-row trajectories as well as on the stored rows), so no comparison at this guard
+// can see it. They are named here, not skipped silently, and must be caught when 10 % off.
+const WEAKLY_IDENTIFIED = ['K_1h', 'K_4', 'K_7', 'k_9', 'K_9', 'k_10ia', 'P_10a', 'k_17ia'];
 const quietContext = { diagnostic() {} };
-function caughtBy(cases, id, factor, tight) {
-  const hits = [];
+function firstCaseThatRejects(cases, id, factor, tight) {
   for (const c of cases) {
     const base = c.inputs.parameters[id] ?? K.DEFAULT_PARAMETERS[id];
     if (!(base > 0)) continue;
     const off = { ...c, inputs: { ...c.inputs, parameters: { ...c.inputs.parameters, [id]: base * factor } } };
-    try { checkReferenceCase(off, quietContext, 1, tight); } catch (e) { hits.push(c.id); if (process.env.NSK_WHY) console.log(`WHY ${id} ${c.id}: ${e.message.split('\n')[0]}`); }
+    try { checkReferenceCase(off, quietContext, 1, tight); } catch { return c.id; }
   }
-  return hits;
+  return null;
 }
 
 test('negative control: a rate constant 0.1 % off is caught by the reference comparison', { skip: !REF }, (t) => {
   const ids = K.PARAMETERS.filter((p) => p.adjustable).map((p) => p.id);
-  const missed = [], lines = [];
+  for (const id of WEAKLY_IDENTIFIED) assert.ok(ids.includes(id), `${id} is a constant of the model`);
+  // the unperturbed port passes every case (otherwise "rejected" below would prove nothing)
+  for (const c of REF.cases) checkReferenceCase(c, quietContext, 1, TIGHT);
+  const caught = [], missed = [], weak = [];
   for (const id of ids) {
-    const hits = caughtBy(REF.cases, id, 1.001, TIGHT);
-    lines.push(`${id}:${hits.length}`);
-    if (!hits.length) missed.push(id);
+    if (WEAKLY_IDENTIFIED.includes(id)) {
+      const by = firstCaseThatRejects(REF.cases, id, 1.1, TIGHT);
+      if (by) weak.push(`${id} (${by})`); else missed.push(`${id} x 1.1`);
+      continue;
+    }
+    const by = firstCaseThatRejects(REF.cases, id, 1.001, TIGHT);
+    if (by) caught.push(id); else missed.push(`${id} x 1.001`);
   }
-  t.diagnostic(`cases that fail with the constant x 1.001: ${lines.join(' ')}`);
-  t.diagnostic(`not caught at 0.1 %: ${missed.join(', ') || 'none'}`);
+  t.diagnostic(`${caught.length} of ${ids.length} constants rejected when 0.1 % off; `
+    + `${weak.length} weakly identified ones rejected when 10 % off: ${weak.join(', ')}`);
+  assert.deepEqual(missed, [], 'constants whose perturbation no reference case rejects');
+  assert.ok(caught.length >= 60, `${caught.length} constants caught at 0.1 %`);
 });
 
 // ------------------------------------------------- range audit (every slider end)
@@ -424,13 +474,15 @@ test('spike threshold: zero (or anything under the minimum) is refused when spik
   assert.equal(plain.results.n_spikes, 0);
 });
 
-test('a 500-point, 120 h batch (the interactive case) runs in a few ms', () => {
+test('a 500-point, 120 h batch (the interactive case) is cheap: bounded work (a few ms)', (t) => {
   const inputs = { options: { n_points: 500, diagnostics: false }, feeding: { spike_retry: false, max_n_spikes: 7 } };
   K.simulateBatch(inputs);
   const [ms, out] = minTime(() => K.simulateBatch(inputs), 9);
   assert.equal(out.status, 'ok');
   assert.equal(out.t.length, 500);
-  assert.ok(ms < 30 * LOAD_FACTOR, `${ms.toFixed(1)} ms`);
+  t.diagnostic(`${out.stats.rhs_evaluations} right-hand-side evaluations, ${out.stats.steps} steps, ${ms.toFixed(1)} ms here`);
+  assert.ok(out.stats.rhs_evaluations < INTERACTIVE_WORK, `${out.stats.rhs_evaluations} right-hand-side evaluations`);
+  wallClock(ms, 30, 'interactive batch');
 });
 
 test('tolerance: results converge as rtol is tightened', { skip: !REF }, (t) => {
@@ -791,7 +843,7 @@ test('inputs are not modified; frozen inputs are accepted', () => {
 });
 
 // ---------------------------------------------------------------- robustness
-test('robustness: odd inputs return a status and a message, never throw', () => {
+test('robustness: odd inputs return a status and a message, never throw', (t) => {
   const cases = [
     [undefined, 'ok'],
     [null, 'ok'],
@@ -841,6 +893,7 @@ test('robustness: odd inputs return a status and a message, never throw', () => 
     ['not an object', null],
     [{ parameters: 5, initial: 'x', feeding: [], aeration: 0, options: false }, null],
   ];
+  let mostWork = 0;
   for (const [input, expected] of cases) {
     const label = JSON.stringify(input);
     let out;
@@ -851,13 +904,16 @@ test('robustness: odd inputs return a status and a message, never throw', () => 
     if (expected) assert.equal(out.status, expected, `${label}: ${out.message}`);
     assert.equal(out.ok, out.status === 'ok');
     if (!out.ok) assert.ok(out.message.length > 10, `${label}: no message`);
-    // every run is bounded by max_steps. The slowest case here (a hairline spike threshold with 1e9
-    // spikes allowed) needs about 1.2 s on a quiet machine.
-    assert.ok(ms < 2000 * LOAD_FACTOR, `${label}: took ${ms.toFixed(0)} ms`);
+    // every run is bounded by max_steps. The costliest case here (a hairline spike threshold with
+    // 1e9 spikes allowed) needs about 1.2 s on a quiet machine.
+    mostWork = Math.max(mostWork, out.stats?.rhs_evaluations ?? 0);
+    assert.ok((out.stats?.rhs_evaluations ?? 0) < ODD_INPUT_WORK, `${label}: ${out.stats?.rhs_evaluations} right-hand-side evaluations`);
+    wallClock(ms, 2000, label);
     assert.ok(Array.isArray(out.t) && typeof out.series === 'object' && typeof out.results === 'object');
     for (const values of Object.values(out.series)) for (const v of values) assert.ok(v === null || Number.isFinite(v), label);
     assert.doesNotThrow(() => JSON.stringify(out), label);
   }
+  t.diagnostic(`most work ${mostWork} right-hand-side evaluations in one call`);
   const warned = K.simulateBatch({ parameters: { nonsense: 3 } });
   assert.ok(warned.warnings.some((w) => /nonsense/.test(w)));
   // model variables that are not constants are accepted silently (the data exporter lists them)
@@ -887,7 +943,7 @@ test('robustness: 400 random slider combinations', (t) => {
   const B = { k_13: 5.81, k_14: 4.8, k_15: 4.8, k_16: 2.82, k_17: 44 };
   const adjustable = K.PARAMETERS.filter((p) => p.adjustable);
   const counts = {};
-  let slowest = 0;
+  let slowest = 0, mostWork = 0;
   for (let n = 0; n < 400; n++) {
     const parameters = rnd() < 0.5 ? { ...B } : {};
     for (let j = 1 + Math.floor(rnd() * 8); j > 0; j--) {
@@ -908,6 +964,7 @@ test('robustness: 400 random slider combinations', (t) => {
     let out;
     assert.doesNotThrow(() => { out = K.simulateBatch(input); }, JSON.stringify(input));
     slowest = Math.max(slowest, performance.now() - t0);
+    mostWork = Math.max(mostWork, out.stats.rhs_evaluations);
     counts[out.status] = (counts[out.status] ?? 0) + 1;
     assert.ok(STATUSES.includes(out.status));
     // within the suggested slider ranges the integrator itself never gives up
@@ -918,8 +975,9 @@ test('robustness: 400 random slider combinations', (t) => {
     for (const key of CONCENTRATIONS) for (const v of out.series[key]) assert.ok(v >= -1e-7, `${key} = ${v}: ${JSON.stringify(input)}`);
     if (!(parameters.D > 0)) for (const v of out.series.carbon_recovery) assert.ok(Math.abs(v - 1) < 0.01, `carbon recovery ${v}`);
   }
-  t.diagnostic(`statuses ${JSON.stringify(counts)}; slowest call ${slowest.toFixed(0)} ms`);
-  assert.ok(slowest < 1000 * LOAD_FACTOR, `slowest call ${slowest.toFixed(0)} ms`);   // typically 130 ms
+  t.diagnostic(`statuses ${JSON.stringify(counts)}; most work ${mostWork} right-hand-side evaluations; slowest call ${slowest.toFixed(0)} ms here`);
+  assert.ok(mostWork < RANDOM_INPUT_WORK, `${mostWork} right-hand-side evaluations in one call`);
+  wallClock(slowest, 1000, 'slowest call');   // typically 130 ms
 });
 
 // ------------------------------------------------------------------ metadata
@@ -1063,33 +1121,74 @@ test('plant_data.json: every scenario trajectory is reproduced from its kinetics
   }
 });
 
-test('fermentation_reference.json: full RoadRunner state of each scenario is reproduced', { skip: !FERM_REF && 'data/fermentation_reference.json not present' }, (t) => {
+// data/fermentation_reference.json holds the RoadRunner output of V406 inside the flowsheet for all
+// ten plant scenarios: every row for three of them (`scenarios`), sampled rows with the range of
+// each column over the whole run for the other seven (`sparse_scenarios`, inputs in
+// plant_data.json). Both kinds go through the same comparison.
+function checkPlantScenario(id, r, inputs, t) {
   const COLS = { env: 'volume', n_glu_spikes: 'n_spikes', tot_vol_glu_feed_added: 'feed_volume_added', is_aerobic: 'aerobic' };
-  for (const [id, r] of Object.entries(FERM_REF.scenarios)) {
-    const out = K.simulateBatch(K.inputsFromScenario({ kinetics: r.kinetics, feeding: r.feeding }));
-    const n = r.rows.length, timeCol = r.columns.indexOf('time');
-    assert.equal(out.t.length, n, id);
-    const dt = r.events.tau_max / (n - 1);
-    const count = r.columns.indexOf('n_glu_spikes'), aer = r.columns.indexOf('is_aerobic');
-    const eventRows = [];
-    for (let i = 1; i < n; i++) if (r.rows[i][count] !== r.rows[i - 1][count] || r.rows[i][aer] !== r.rows[i - 1][aer]) eventRows.push(i);
-    const skip = (row) => eventRows.some((e) => Math.abs(row - e) <= 1);
-    const rows = Array.from({ length: n }, (_, i) => i);
-    let worst = 0, where = '', compared = 0;
-    r.columns.forEach((name, j) => {
-      if (j === timeCol) return;
-      const key = COLS[name] ?? VAR_TO_KEY[name];
-      assert.ok(key && out.series[key], `${id}: no series for column ${name}`);
-      const ref = r.rows.map((row) => row[j]);
-      const { worst: w, at } = worstDeviation((row) => out.series[key][row], ref, rows, skip, 2e-5);
-      compared++;
-      if (w > worst) { worst = w; where = `${name} at t = ${r.rows[at][timeCol]} h`; }
-      assert.ok(w <= LIMIT, `${id} ${name}: ${(100 * w).toFixed(3)} % of range at t = ${r.rows[at][timeCol]} h`);
-    });
-    assert.ok(compared >= 20);
-    assert.ok(Math.abs(out.results.tau_index - r.tau_index) <= 1, `${id}: tau row ${out.results.tau_index} vs ${r.tau_index}`);
-    assert.ok(Math.abs(out.results.aeration_end - r.rows[r.tau_index_stop_aeration][timeCol]) <= dt * 1.01, `${id}: aeration stop row`);
-    assert.equal(out.series.n_spikes[n - 1], r.rows[n - 1][count], `${id}: spikes`);
-    t.diagnostic(`${id}: ${compared} columns, worst ${(100 * worst).toExponential(2)} % of range (${where}); tau row ${out.results.tau_index} (RoadRunner ${r.tau_index})`);
+  const out = K.simulateBatch(K.inputsFromScenario(inputs));
+  const sparse = Array.isArray(r.row_indices);
+  const n = sparse ? r.n_rows : r.rows.length, timeCol = r.columns.indexOf('time');
+  const rows = sparse ? r.row_indices : Array.from({ length: n }, (_, i) => i);
+  assert.equal(out.t.length, n, id);
+  assert.equal(rows.length, r.rows.length, `${id}: one stored row per row index`);
+  const dt = r.events.tau_max / (n - 1);
+  rows.forEach((row, k) => assert.ok(Math.abs(r.rows[k][timeCol] - row * dt) <= 1e-4 * r.events.tau_max, `${id}: stored row ${k} is output row ${row}`));
+  const count = r.columns.indexOf('n_glu_spikes'), aer = r.columns.indexOf('is_aerobic');
+  // rows next to a step of the spike count or of the aeration flag (the step may fall one row apart)
+  const eventRows = [];
+  for (let k = 1; k < rows.length; k++) {
+    if (r.rows[k][count] !== r.rows[k - 1][count] || r.rows[k][aer] !== r.rows[k - 1][aer]) eventRows.push(rows[k]);
   }
+  const skip = (row) => eventRows.some((e) => Math.abs(row - e) <= 1);
+  let worst = 0, where = '', compared = 0;
+  r.columns.forEach((name, j) => {
+    if (j === timeCol) return;
+    const key = COLS[name] ?? VAR_TO_KEY[name];
+    assert.ok(key && out.series[key], `${id}: no series for column ${name}`);
+    const ref = r.rows.map((row) => row[j]);
+    // the scale is the column's range over the whole run: stored as [min, max] for sampled rows
+    const stored = sparse ? r.column_range[name] : null;
+    if (sparse) assert.ok(Array.isArray(stored) && stored[1] >= stored[0], `${id}: column_range of ${name}`);
+    const fullRange = stored ? [stored[0], stored[1] - stored[0]] : undefined;
+    const { worst: w, at } = worstDeviation((row) => out.series[key][row], ref, rows, skip, 2e-5, fullRange);
+    compared++;
+    if (w > worst) { worst = w; where = `${name} at t = ${r.rows[at][timeCol]} h`; }
+    assert.ok(w <= LIMIT, `${id} ${name}: ${(100 * w).toFixed(3)} % of range at t = ${r.rows[at][timeCol]} h`);
+  });
+  assert.ok(compared >= 20, `${id}: ${compared} columns compared`);
+  const notSkipped = rows.filter((row) => !skip(row)).length;
+  assert.ok(notSkipped >= 25, `${id}: ${notSkipped} rows compared`);
+  // tau row, end of aeration, spikes
+  assert.ok(Math.abs(out.results.tau_index - r.tau_index) <= 1, `${id}: tau row ${out.results.tau_index} vs ${r.tau_index}`);
+  assert.ok(Math.abs(out.events.tau - r.events.tau) <= dt * 1.01, `${id}: tau ${out.events.tau} vs ${r.events.tau}`);
+  assert.ok(Math.abs(out.results.aeration_end - r.tau_index_stop_aeration * dt) <= dt * 1.01, `${id}: aeration stop row`);
+  assert.ok(Math.abs(out.events.aeration_end - r.events.aeration_end) <= dt * 1.01, `${id}: end of aeration`);
+  assert.equal(out.series.n_spikes[n - 1], r.rows[r.rows.length - 1][count], `${id}: spikes at the last row`);
+  assert.equal(rows[rows.length - 1], n - 1, `${id}: the last row is stored`);
+  assert.equal(out.events.spikes.length, r.events.spikes.length, `${id}: spike count`);
+  out.events.spikes.forEach((ts, i) => assert.ok(Math.abs(ts - r.events.spikes[i]) <= dt * 1.01, `${id}: spike ${i + 1} at ${ts} vs ${r.events.spikes[i]}`));
+  assert.equal(out.results.n_spikes, r.results.n_spikes, `${id}: spikes at tau`);
+  t.diagnostic(`${id}: ${compared} columns on ${notSkipped} of ${n} rows${sparse ? ' (sampled)' : ''}, worst ${(100 * worst).toExponential(2)} % of range (${where}); `
+    + `tau row ${out.results.tau_index} (RoadRunner ${r.tau_index}); ${out.events.spikes.length} spikes`);
+  return worst;
+}
+
+test('fermentation_reference.json: the RoadRunner state of all ten plant scenarios is reproduced', { skip: !FERM_REF && 'data/fermentation_reference.json not present' }, (t) => {
+  const full = Object.keys(FERM_REF.scenarios), sparse = Object.keys(FERM_REF.sparse_scenarios ?? {});
+  for (const id of full) {
+    const r = FERM_REF.scenarios[id];
+    checkPlantScenario(id, r, { kinetics: r.kinetics, feeding: r.feeding }, t);
+    // the inputs repeated in the reference are the ones the application ships
+    if (PLANT?.scenarios?.[id]) assert.deepEqual(r.feeding, PLANT.scenarios[id].feeding, `${id}: feeding inputs`);
+  }
+  for (const id of sparse) {
+    const sc = PLANT?.scenarios?.[id];
+    assert.ok(sc, `${id}: inputs of a sampled scenario come from plant_data.json`);
+    checkPlantScenario(id, FERM_REF.sparse_scenarios[id], { kinetics: sc.kinetics, feeding: sc.feeding }, t);
+  }
+  // every scenario of the plant is covered, each once
+  if (PLANT) assert.deepEqual([...full, ...sparse].sort(), Object.keys(PLANT.scenarios).sort());
+  assert.equal(full.length + sparse.length, 10);
 });

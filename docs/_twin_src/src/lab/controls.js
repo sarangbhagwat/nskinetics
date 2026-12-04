@@ -10,7 +10,7 @@
 // Reset. The descriptors come from inputs.js (ranges and meanings from the
 // model metadata); nothing here knows a parameter by name.
 import { h, clear, icon, uid, add } from './dom.js';
-import { fix } from './fmt.js';
+import { fix, parseNumber } from './fmt.js';
 import {
   SECTIONS, buildControls, rangeFor, decimalsOf, toSlider, fromSlider, isModified,
   LEVERS, leverControl, leverState, leverPatch, leverReset, strainGroups,
@@ -27,7 +27,10 @@ const shown = (control, v) => (isNum(v) ? fix(v, decimalsOf(control, v)) : '—'
  */
 function createRow(c, io) {
   const id = uid('lab-in');
-  const number = h('input', { type: 'number', class: 'lab-ctl__num', id, step: 'any', inputmode: 'decimal', autocomplete: 'off' });
+  // a text box, not type="number": that one hands back '' for "0,5" and for "abc" alike, so the lab
+  // could neither accept the decimal comma nor say what is wrong
+  const msg = h('span', { class: 'lab-ctl__msg', id: `${id}-msg`, role: 'status', 'aria-live': 'polite' });
+  const number = h('input', { type: 'text', class: 'lab-ctl__num', id, inputmode: 'decimal', autocomplete: 'off', spellcheck: 'false', 'aria-describedby': `${id}-msg` });
   const slider = h('input', { type: 'range', class: 'lab-ctl__range', min: 0, max: 1000, 'aria-label': c.label, tabindex: 0 });
   const reset = h('button', { type: 'button', class: 'lab-ctl__reset', 'aria-label': `Reset ${c.label} to the plant value`, title: 'Reset to the plant value' }, icon('reset'));
   const changed = h('span', { class: 'lab-ctl__changed', text: 'changed' });
@@ -38,6 +41,7 @@ function createRow(c, io) {
     c.readOnly
       ? h('div', { class: 'lab-ctl__row' }, h('output', { class: 'lab-ctl__fixed', id }), h('span', { class: 'lab-ctl__units', text: c.units }))
       : h('div', { class: 'lab-ctl__row' }, slider, number, h('span', { class: 'lab-ctl__units', text: c.units })),
+    c.readOnly ? null : msg,
     h('p', { class: 'lab-ctl__meaning' }, c.meaning, ' ', note, baseNote));
   let range = { min: c.min, max: c.max };
   let last = null;
@@ -64,27 +68,84 @@ function createRow(c, io) {
       slider.value = toSlider(c, st.value, range);
     }
     slider.setAttribute('aria-valuetext', `${shown(c, st.value)} ${c.units}`.trim());
-    if (active !== number) number.value = numText(c, st.value);
-    number.min = range.min; number.max = range.max;
+    if (active !== number) {
+      number.value = numText(c, st.value);
+      // a message about what was typed stays until the value changes by another route
+      if (said !== null && st.value !== said) say('');
+    }
+  }
+  // ---- the number field ----
+  // While the text is not a number, or is a number outside the range, the row says so (and what
+  // will happen); Enter or leaving the field commits. Text that is not a number never reaches the
+  // model: the last valid value stays, and comes back into the field on leaving it.
+  let said = null;                      // the value shown when the message was written
+  const withUnits = (v) => `${numText(c, v)}${c.units ? ` ${c.units}` : ''}`;
+  const rangeText = () => `${numText(c, c.min)} to ${withUnits(c.max)}`;
+  const quoted = () => `“${number.value.trim().slice(0, 24)}”`;
+  function say(text, bad = false) {
+    msg.textContent = text;
+    said = text ? last?.value ?? null : null;
+    el.classList.toggle('has-msg', !!text);
+    number.classList.toggle('is-bad', bad);
+    if (bad) number.setAttribute('aria-invalid', 'true'); else number.removeAttribute('aria-invalid');
+  }
+  const held = (v) => {
+    let out = Math.min(c.max, Math.max(c.min, v));
+    if (c.integer) out = Math.round(out);
+    return out;
+  };
+  function check() {
+    const text = number.value.trim();
+    if (text === '') { say(`Empty: the value stays at ${withUnits(last?.value)}.`, true); return; }
+    const typed = parseNumber(text);
+    if (typed === null) { say(`${quoted()} is not a number: the value stays at ${withUnits(last?.value)}.`, true); return; }
+    const v = held(typed);
+    if (v !== typed && (typed < c.min || typed > c.max)) say(`Outside the range ${rangeText()}: ${numText(c, v)} will be used.`, true);
+    else if (v !== typed) say(`Whole numbers only: ${numText(c, v)} will be used.`, true);
+    else say('');
   }
   slider.addEventListener('input', () => {
     const v = fromSlider(c, Number(slider.value), range);
     number.value = numText(c, v);
+    say('');
     io.write(c.integer ? Math.round(v) : v);
   });
   const commit = () => {
-    let v = Number(number.value);
-    if (number.value.trim() === '' || !Number.isFinite(v)) { number.value = numText(c, last?.value); return; }
+    const typed = parseNumber(number.value);
+    if (typed === null) { check(); return; }
     // A typed value is held to the slider's range: both ends of every range are batches checked
     // against RoadRunner (data/kinetics_range_audit.json); beyond them nothing is.
-    const typed = v;
-    v = Math.min(c.max, Math.max(c.min, v));
-    if (c.integer) v = Math.round(v);
-    if (v !== typed) number.value = numText(c, v);        // show what will run, also while the box has the focus
+    const v = held(typed);
+    number.value = numText(c, v);        // show what will run, also while the box has the focus
     io.write(v);
+    // after the write, so that the message belongs to the value now shown
+    if (v !== typed && (typed < c.min || typed > c.max)) say(`${numText(c, typed)} is outside the range ${rangeText()}: held at ${numText(c, v)}.`);
+    else if (v !== typed) say(`Whole numbers only: ${numText(c, v)}.`);
+    else say('');
   };
+  number.addEventListener('input', check);
   number.addEventListener('change', commit);
-  number.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); number.select(); } });
+  number.addEventListener('blur', () => {
+    if (parseNumber(number.value) !== null) return;
+    // not a number: the last valid value comes back, and the row says what happened
+    const was = quoted();
+    const empty = number.value.trim() === '';
+    number.value = numText(c, last?.value);
+    say(empty ? '' : `${was} was not a number: the value is still ${withUnits(last?.value)}.`);
+  });
+  number.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); commit(); number.select(); return; }
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    // as in a number box: the arrow keys step the value (one slider step)
+    const from = parseNumber(number.value) ?? last?.value;
+    if (!isNum(from)) return;
+    e.preventDefault();
+    const pos = Math.min(1000, Math.max(0, toSlider(c, held(from), range) + (e.key === 'ArrowUp' ? 1 : -1) * stepAttr()));
+    const v = held(fromSlider(c, pos, range));
+    number.value = numText(c, v);
+    io.write(v);
+    say('');
+  });
   reset.addEventListener('click', () => { io.reset(); (c.readOnly ? reset : slider).focus(); });
   return { el, sync, key: c.key, text: `${c.label} ${c.id ?? ''} ${c.meaning} ${(c.reactions ?? []).join(' ')}`.toLowerCase() };
 }

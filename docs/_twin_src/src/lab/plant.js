@@ -429,24 +429,48 @@ export const SURFACE_METRICS = [
 ];
 
 /**
- * Better or worse than the plant's own strategy, for a value that IS a
- * simulated node; null when the difference does not show at the printed
- * precision. Never call this with a blended value.
+ * The simulation noise of a metric on a surface, as a fraction of the value:
+ * `repeatability.relative_spread[metric]` of the data (how far apart repeated
+ * simulations of one strategy lie). 0 when the data does not state it.
  */
-export function verdict(metric, value, baseValue) {
+export function relativeSpread(surface, metricId) {
+  const v = surface?.repeatability?.relative_spread?.[metricId];
+  return isNum(v) && v > 0 ? v : 0;
+}
+
+/** What the panel says where a difference is inside the simulation noise. */
+export const WITHIN_REPEATABILITY = 'no measurable difference (within the simulation’s repeatability)';
+
+/**
+ * Better or worse than the plant's own strategy, for a value that IS a
+ * simulated node. Never call this with a blended value.
+ *
+ * `verdict` is 'better' or 'worse' only when the difference is larger than
+ * BOTH floors; otherwise it is null and `within` says which floor it is under:
+ * - 'repeatability': not larger than `spread` (a fraction, see relativeSpread)
+ *   of the larger of the two values. Repeated simulations of one strategy
+ *   differ by that much, so the difference is not a response of the plant;
+ * - 'precision': it does not show at the printed precision;
+ * - 'same': the two values are identical.
+ */
+export function verdict(metric, value, baseValue, spread = 0) {
   if (!isNum(value) || !isNum(baseValue)) return null;
   const d = (value - baseValue) * (metric.scale ?? 1);
-  if (Math.abs(d) <= 0.5 * 10 ** -metric.decimals) return { delta: d, verdict: null };
-  return { delta: d, verdict: (d < 0) === !!metric.lowerIsBetter ? 'better' : 'worse' };
+  if (value === baseValue) return { delta: d, verdict: null, within: 'same' };
+  const noise = spread * Math.max(Math.abs(value), Math.abs(baseValue));
+  if (Math.abs(value - baseValue) <= noise) return { delta: d, verdict: null, within: 'repeatability' };
+  if (Math.abs(d) <= 0.5 * 10 ** -metric.decimals) return { delta: d, verdict: null, within: 'precision' };
+  return { delta: d, verdict: (d < 0) === !!metric.lowerIsBetter ? 'better' : 'worse', within: null };
 }
 
 /**
  * What the plant-response panel prints for a lookup: one row per plant-level
  * metric. A verdict (better/worse than the plant's own strategy) exists only
- * on node values, which are flowsheet simulations; a blend is a value with
+ * on node values, which are flowsheet simulations, and only where the
+ * difference exceeds the simulation's repeatability; a blend is a value with
  * its bracket and nothing else.
  *
- * @returns {Array<{metric: object, nodes: Array<{value, delta, verdict}>, blend: {value, min, max}|null}>}
+ * @returns {Array<{metric: object, spread: number, nodes: Array<{value, delta, verdict, within}>, blend: {value, min, max}|null}>}
  */
 export function responseRows(surface, lookup) {
   const base = surface.baseline_point?.metrics;
@@ -457,11 +481,15 @@ export function responseRows(surface, lookup) {
     if (!surface.metrics[m.id] || !isNum(v)) return false;
     // a product this scenario does not make
     return !(Math.abs(v) < 1e-12 && /isobutanol|ethanol_production/.test(m.id) && !(base?.[m.id] > 0));
-  }).map((metric) => ({
-    metric,
-    nodes: lookup.nodes.map((n) => ({ value: n.values[metric.id], ...(verdict(metric, n.values[metric.id], base?.[metric.id]) ?? { delta: null, verdict: null }) })),
-    blend: lookup.blended?.[metric.id] ?? null,
-  }));
+  }).map((metric) => {
+    const spread = relativeSpread(surface, metric.id);
+    return {
+      metric,
+      spread,
+      nodes: lookup.nodes.map((n) => ({ value: n.values[metric.id], ...(verdict(metric, n.values[metric.id], base?.[metric.id], spread) ?? { delta: null, verdict: null, within: null }) })),
+      blend: lookup.blended?.[metric.id] ?? null,
+    };
+  });
 }
 
 /** Finite range of a metric over the converged grid points: {min, max, n} or null. */

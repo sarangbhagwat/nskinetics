@@ -78,6 +78,9 @@ export function syntheticFeedingSurface(plantData, scenarios = ['A', 'opt_PI_TRY
       baseline_point: { target_conc: baseT, max_n_spikes: baseC, threshold_conc: baseT - offset, index: [bi, bj],
         metrics: Object.fromEntries(Object.entries(metrics).map(([k, g]) => [k, g[bi][bj]])) },
       counts: { ok: T.length * C.length - 2, failed: 1, not_run: 1 },
+      // the noise of repeated simulations of one strategy, as the real surfaces state it: the
+      // panel gives no better/worse verdict for a difference from the plant below it
+      repeatability: { n_groups: 1, n_simulations: 2, relative_spread: { MPSP_ethanol: 1e-3, MPSP_isobutanol: 4e-4, IRR: 1e-3, TCI: 3e-5, AOC: 1e-5, ethanol_production: 2e-5, isobutanol_production: 4e-4 } },
       simulation_seconds: 0,
       notes: ['SYNTHETIC surface for UI development: invented smooth functions, not flowsheet results.'],
       synthetic: true,

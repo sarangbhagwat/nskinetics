@@ -81,7 +81,7 @@ const FACTORS = [
   { f: 1e9, hint: 'three steps of 1000' },
   { f: 100, hint: 'a fraction vs a percentage' },
   { f: 3600, hint: 'kJ/h vs kW (1 kW = 3600 kJ/h), per hour vs per second' },
-  { f: 3.6e6, hint: 'kJ/h vs MW (1 MW = 3.6×10⁶ kJ/h)' },
+  { f: 3.6e6, hint: `kJ/h vs MW (1 MW = ${sci(3.6e6, 2)} kJ/h)` },
   { f: 3.6, hint: 'MJ/h vs kW, m/s vs km/h' },
   { f: 60, hint: 'minutes vs hours' },
   { f: 24, hint: 'per hour vs per day' },

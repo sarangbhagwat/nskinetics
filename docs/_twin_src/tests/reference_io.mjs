@@ -52,13 +52,3 @@ export function loadReference(name) {
   const doc = JSON.parse(fs.readFileSync(url, 'utf8'));
   return { ...doc, cases: doc.cases.map((c) => expandCase(c, doc.meta)) };
 }
-
-/** TEMPORARY (while the compact audit is being regenerated): the first audit format stored
- *  column_range as [min, max]. */
-export function legacyRanges(doc) {
-  if (!doc || doc.defaults || doc.meta.format === 2) return doc;
-  for (const c of doc.cases) {
-    for (const [k, r] of Object.entries(c.expected.column_range ?? {})) if (r && r[0] !== null) c.expected.column_range[k] = [r[0], r[1] - r[0]];
-  }
-  return doc;
-}

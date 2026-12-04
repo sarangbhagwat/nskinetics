@@ -76,12 +76,7 @@ export function initTours(rt) {
     if (bar.isConnected) return;
     // The tour bar mounts itself on <body> and floats over the 3D viewport; it
     // asks the shell for nothing but `ui:layout` (see placeBar).
-    // OPTIONAL HOOK, not part of the shell contract (README) today: a shell
-    // that wants the bar inside its own layout may set `ctx.ui.tourBarSlot`
-    // to an element; the bar is then put there and no longer places itself.
-    const slot = rt.ctx.ui?.tourBarSlot;
-    if (slot && slot.nodeType === 1) { bar.classList.add('lrn-tourbar--slotted'); slot.append(bar); } else document.body.append(bar);
-    document.body.append(live);
+    document.body.append(bar, live);
   }
   /** Insets of the shell's panels over the 3D view (`ui:layout`), in px. */
   let insets = { left: 0, right: 0, top: 0 };
@@ -92,7 +87,7 @@ export function initTours(rt) {
     // bottom. The shell's panels overlay the viewport and report how much
     // they cover with `ui:layout`. Without a viewport it stays at the bottom
     // of the window (style sheet default).
-    if (bar.classList.contains('lrn-tourbar--slotted') || bar.hidden) return;
+    if (bar.hidden) return;
     const vp = rt.ctx.ui?.viewport;
     const vw = document.documentElement.clientWidth;
     let left = 0; let right = vw; let top = null;
@@ -152,6 +147,11 @@ export function initTours(rt) {
     observer?.disconnect();
     observer = null;
     if (el && typeof IntersectionObserver === 'function') {
+      // the observer reports a frame or more later: measure once now, so the
+      // floating bar does not flash while the player is already on screen
+      const r = el.getBoundingClientRect();
+      playerVisible = r.width > 0 && r.height > 24 && r.bottom > 0 && r.top < window.innerHeight;
+      updateBar();
       observer = new IntersectionObserver((entries) => {
         const e = entries[entries.length - 1];
         playerVisible = e.isIntersecting && e.intersectionRect.height > 24;

@@ -24,6 +24,7 @@
 import './lab.css';
 import { simulateBatch } from '../kinetics/index.js';
 import { h, clear, button, icon, uid, add } from './dom.js';
+import { copyText } from '../ui/dom.js';
 import { fix, delta, pct, DASH } from './fmt.js';
 import { baselineInputs, resolveInputs, applyPatch, carryEdits, describeEdits, editKinds } from './inputs.js';
 import { THEORY, statusReport, productRows } from './analysis.js';
@@ -182,13 +183,21 @@ export function createLab(el, ctx) {
   const timeText = h('output', { class: 'lab-play__time' });
   const speed = h('select', { class: 'lab-select lab-select--small', 'aria-label': 'Playback speed', onchange: (e) => clock.setSpeed(Number(e.target.value), performance.now()) },
     [0.5, 1, 2, 4].map((v) => h('option', { value: v, selected: v === 1, text: `${v}×` })));
-  const watchBtn = button('Watch in 3D', { icon: 'cube', cls: 'lab-btn--small', title: 'Select fermentor V406 in the plant, cut it open and play this batch in it', onclick: () => watch3D() });
+  const WATCH_TITLE = 'Select fermentor V406 in the plant, cut it open and play this batch in it';
+  const watchBtn = button('Watch in 3D', { icon: 'cube', cls: 'lab-btn--small', title: WATCH_TITLE, onclick: () => watch3D() });
+  // Without WebGL the application runs with no 3D scene (`ctx.scene` is null; `ctx.ui.has3D` is
+  // false). The lab never touches the scene itself: it only emits `fermentor:frame` and
+  // `camera:focus`, which then have no listener. Its own playback, charts and readout are complete
+  // without it; only "Watch in 3D" has nothing to show, and says so.
+  const has3D = () => ctx.ui?.has3D !== false;
+  const no3dNote = h('span', { class: 'lab-play__no3d', id: uid('lab-no3d'), hidden: true,
+    text: 'Needs the 3D view, which is unavailable in this browser. Play and the time slider work without it.' });
   // the same words the 3D view shows above V406 (fermentor:frame label)
   const playReadout = h('p', { class: 'lab-play__readout' });
   const playEl = h('section', { class: 'lab-playback', 'aria-label': 'Playback of the batch' },
     h('div', { class: 'lab-playback__row' }, playBtn, stopBtn, scrub, timeText),
     playReadout,
-    h('div', { class: 'lab-playback__row lab-playback__row--sub' }, h('label', { class: 'lab-check' }, h('span', { text: 'Speed' }), speed), watchBtn));
+    h('div', { class: 'lab-playback__row lab-playback__row--sub' }, h('label', { class: 'lab-check' }, h('span', { text: 'Speed' }), speed), watchBtn, no3dNote));
 
   // tabs
   const tabButtons = {}, tabPanels = {};
@@ -492,7 +501,12 @@ export function createLab(el, ctx) {
   const playheadShown = () => frameLive || clock.playing || clock.t < clock.duration - 1e-9;
   function renderPlayback() {
     const ok = hasTrajectory();
-    playBtn.disabled = stopBtn.disabled = scrub.disabled = watchBtn.disabled = !ok;
+    playBtn.disabled = stopBtn.disabled = scrub.disabled = !ok;
+    const no3D = !has3D();
+    watchBtn.disabled = !ok || no3D;
+    no3dNote.hidden = !no3D;
+    if (no3D) watchBtn.setAttribute('aria-describedby', no3dNote.id); else watchBtn.removeAttribute('aria-describedby');
+    watchBtn.title = no3D ? 'Needs the 3D view' : WATCH_TITLE;
     const t = clock.t, tau = clock.duration;
     if (document.activeElement !== scrub || clock.playing) scrub.value = tau > 0 ? Math.round(1000 * t / tau) : 1000;
     scrub.setAttribute('aria-valuetext', `${fix(t, 1)} of ${fix(tau, 1)} hours`);
@@ -550,6 +564,8 @@ export function createLab(el, ctx) {
     renderPathway();
   }
   function watch3D() {
+    // no 3D view: nothing to select or cut open (the shell says why)
+    if (!has3D()) { if (!ctx.ui?.refuse3D?.()) toast('The 3D view is unavailable in this browser.', 'warn'); return; }
     if (dialog) toggleExpand(false);
     ctx.setState({ selection: { type: 'unit', id: FERMENTOR }, cutaway: true });
     bus.emit('camera:focus', { type: 'unit', id: FERMENTOR });
@@ -701,21 +717,12 @@ export function createLab(el, ctx) {
   }
 
   // ----------------------------------------------------------------- export
+  // one way to the clipboard for the whole application: the shell's copyText (Clipboard API where
+  // the page may use it, then execCommand, then its copy-by-hand dialog)
   function copy(what, text) {
-    const done = () => toast(`Copied the ${what} to the clipboard (${text.length.toLocaleString('en-US')} characters).`, 'good');
-    const manual = () => {
-      // clipboard blocked (for example a page opened from a file): offer the text to copy by hand
-      const area = h('textarea', { class: 'lab-copyarea', readonly: true, rows: 12, 'aria-label': `The ${what}, to copy by hand` });
-      area.value = text;
-      if (ctx.ui?.openDialog) {
-        ctx.ui.openDialog({ title: `Copy the ${what}`, body: h('div', { class: 'lab-copy' }, h('p', { text: 'The browser did not allow writing to the clipboard. Select the text (Ctrl or ⌘ + A) and copy it.' }), area) });
-        requestAnimationFrame(() => { area.focus(); area.select(); });
-      } else toast('The browser did not allow writing to the clipboard.', 'warn');
-    };
-    try {
-      if (!navigator.clipboard?.writeText) { manual(); return; }
-      navigator.clipboard.writeText(text).then(done, manual);
-    } catch { manual(); }
+    copyText(text, { title: `Copy the ${what}` }).then((ok) => {
+      if (ok) toast(`Copied the ${what} to the clipboard (${text.length.toLocaleString('en-US')} characters).`, 'good');
+    });
   }
 
   // -------------------------------------------------------------- lifecycle

@@ -72,7 +72,7 @@ function createRuntime(ctx) {
   let where = null;
   let shortNames = null;   // scenario id → short label, built on first use
   // read at every call: main.js sets ctx.scene (a scene, or null) after the shell exists
-  const scene = sceneAccess(() => rt.ctx.scene);
+  const scene = sceneAccess(() => rt.ctx.scene, () => rt.ctx.ui);
 
   const rt = {
     ctx,
@@ -186,14 +186,17 @@ function createRuntime(ctx) {
       return true;
     },
 
-    /** False when the application runs without its 3D view (ctx.scene === null). */
+    /** False when the application runs without its 3D view (ctx.scene === null, or the shell's ui.has3D === false). */
     has3D: () => scene.available(),
+    /** A 3D-only control was used without a 3D view: the shell says why (ui.refuse3D), else a toast of our own. */
+    refuse3D() { if (!scene.refuse()) rt.toast(`${NEEDS_3D}.`, 'warn'); },
     /** Tooltip of "show X" controls: in the 3D view, or in the inspector when there is none. */
     showTitle: (what) => (scene.available() ? `Show ${what} in the 3D view` : `Show ${what} in the inspector (the 3D view is not available)`),
     /**
      * Mark a control that only does something in the 3D view. Without the 3D
      * view it is switched off (still focusable, so that its tooltip and
-     * accessible name say why) and its handler must return early on
+     * accessible name say why); using it anyway shows the shell's "3D view
+     * unavailable" message. Its own handler must return early on
      * `!rt.has3D()`.
      */
     needs3D(el) {
@@ -201,6 +204,7 @@ function createRuntime(ctx) {
       el.setAttribute('aria-disabled', 'true');
       el.classList.add('is-off');
       el.title = NEEDS_3D;
+      el.addEventListener('click', () => { if (!scene.available()) rt.refuse3D(); });
       return el;
     },
 
@@ -325,14 +329,19 @@ function initPopover(rt) {
     pop.classList.toggle('is-pinned', pin);
     a.setAttribute('aria-describedby', 'lrn-pop');
     place();
+    gone.observe(document.body, { childList: true, subtree: true });
   }
   function hide() {
     clearTimeout(timer);
+    gone.disconnect();
     if (anchor) anchor.removeAttribute('aria-describedby');
     anchor = null;
     pinned = false;
     pop.hidden = true;
   }
+  // A popover whose term has left the page (the tour moved on, a list was
+  // redrawn) goes with it; it would otherwise stay up and take the next Esc.
+  const gone = new MutationObserver(() => { if (anchor && !anchor.isConnected) hide(); });
   const later = () => { clearTimeout(timer); timer = setTimeout(() => { if (!pinned) hide(); }, 140); };
   const termOf = (ev) => (ev.target instanceof Element ? ev.target.closest('.lrn-term') : null);
 

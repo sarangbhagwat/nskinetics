@@ -16,11 +16,13 @@
 //   tab=controls|charts|pathway|plant|experiments   rm (reduced motion)
 //   surface  DEV ONLY: inject a SYNTHETIC feeding_surface (lab_fake_surface.js)
 //   nodialog  stub shell without openDialog (the Expand button must disappear)
+//   no3d      the application without WebGL: ctx.scene = null, ui.has3D false, ui.refuse3D()
 // Automation: window.__labDev = {ctx, ui, lab, log, frames, toasts}.
 import '../ui/tokens.css';
 import './lab_dev.css';
 import ctx from '../core/app.js';
 import { createLab } from '../lab/index.js';
+import { setManualCopy } from '../ui/dom.js';
 import { syntheticFeedingSurface } from './lab_fake_surface.js';
 
 const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
@@ -90,6 +92,22 @@ const ui = {
   },
 };
 if (hash.has('nodialog')) delete ui.openDialog;
+// the shell's copy-by-hand dialog (src/ui registers its own; this is the stub's)
+setManualCopy((text, title) => {
+  const area = el('textarea', { class: 'ld-copyarea', readonly: true, rows: '12', 'aria-label': `${title}: select and copy` });
+  area.value = text;
+  if (ui.openDialog) ui.openDialog({ title, body: el('div', {}, el('p', { text: 'The browser did not allow writing to the clipboard. Select the text (Ctrl or ⌘ + A) and copy it.' }), area) });
+  else ui.toast('The browser did not allow writing to the clipboard.', 'warn');
+});
+// no3d: the application without WebGL, as src/main.js leaves it (no scene; the shell refuses 3D-only actions)
+const no3d = hash.has('no3d');
+Object.defineProperty(ui, 'has3D', { get: () => !no3d, enumerable: true });
+ui.refuse3D = () => {
+  if (!no3d) return false;
+  ui.toast('The 3D view is unavailable in this browser (WebGL is disabled or not supported).', 'warn');
+  return true;
+};
+if (no3d) ctx.scene = null;
 ctx.ui = ui;
 
 const wsEl = el('div', { class: 'tw-ws', id: 'tw-ws-fermentation-lab' });
@@ -114,7 +132,8 @@ const top = el('div', { class: 'ld-top' },
   el('label', {}, el('input', { type: 'checkbox', checked: hash.has('rm') ? true : null, onchange: (e) => ctx.setState({ reducedMotion: e.target.checked }) }), 'reduced motion'),
   hash.has('surface') ? el('b', { text: 'SYNTHETIC feeding_surface injected (dev only)' }) : el('span', { text: `feeding_surface: ${data.raw.feeding_surface ? 'present' : 'null'}` }));
 const stage = el('section', { class: 'ld-stage' },
-  el('div', { class: 'ld-card' }, el('h2', { text: 'Stand-in for the 3D fermentor (last fermentor:frame)' }), el('div', { class: 'ld-tank' }, tank.vessel, tank.text)),
+  no3d ? el('div', { class: 'ld-card' }, el('h2', { text: '3D view unavailable (no3d: ctx.scene is null, ui.has3D is false)' }))
+    : el('div', { class: 'ld-card' }, el('h2', { text: 'Stand-in for the 3D fermentor (last fermentor:frame)' }), el('div', { class: 'ld-tank' }, tank.vessel, tank.text)),
   el('div', { class: 'ld-card' }, el('h2', { text: 'Bus events and state' }), logEl));
 document.getElementById('app').append(el('div', { class: 'ld-root' }, top, el('div', { class: 'ld-main' }, panel, stage)), toastRegion, dialogLayer);
 for (const key of ['selection', 'cutaway', 'scenario']) bus.on(`state:${key}`, () => {});

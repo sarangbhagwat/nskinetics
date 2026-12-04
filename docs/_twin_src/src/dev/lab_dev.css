@@ -1,4 +1,9 @@
-/* Dev harness of the fermentation lab (stub shell; not shipped). */
+/* NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+   Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+   This module is under the MIT open-source license. See
+   https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE for license details.
+
+   Dev harness of the fermentation lab (stub shell; not shipped). */
 html, body { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--text); font: 13px/1.4 var(--font-ui); }
 #twin-boot { display: none; }
@@ -36,3 +41,4 @@ body { background: var(--bg); color: var(--text); font: 13px/1.4 var(--font-ui);
   .ld-stage { flex: none; max-height: 0; padding: 0; overflow: hidden; }
   .ld-top .ld-wide-only { display: none; }
 }
+.ld-copyarea { width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-2); color: var(--text); font: 11.5px/1.4 var(--font-mono); resize: vertical; }

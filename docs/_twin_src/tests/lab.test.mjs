@@ -14,7 +14,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { data } from '../src/core/app.js';
-import fs from 'node:fs';
 import { simulateBatch, inputsFromScenario, PARAMETERS, SERIES, MIN_SPIKE_THRESHOLD, DEFAULT_PARAMETERS } from '../src/kinetics/index.js';
 import { loadReference } from './reference_io.mjs';
 import { rangeCases, auditCases, presetCases, outsideRanges } from './make_range_audit_cases.mjs';
@@ -25,7 +24,7 @@ import {
 } from '../src/lab/inputs.js';
 import {
   sizeBattery, exportedBattery, estimateBattery, sugarLoading, glucoseThroughput, surfaceLookup, capColumn,
-  surfaceFields, nodeValues, discreteDifferences, responseRows, verdict, BATCH_METRICS,
+  surfaceFields, nodeValues, discreteDifferences, responseRows, verdict, relativeSpread, WITHIN_REPEATABILITY, BATCH_METRICS,
   plantResponse, surfaceOf, pointOk, SURFACE_METRICS, metricRange,
 } from '../src/lab/plant.js';
 import { frameAt, frames, createClock, valueAt, sampleAt, harvestTime, locate } from '../src/lab/playback.js';
@@ -34,7 +33,8 @@ import {
 } from '../src/lab/analysis.js';
 import { trajectoryCSV, inputsJSON, runComments, csvColumns } from '../src/lab/exporters.js';
 import { EXPERIMENTS, EXPERIMENT_BY_ID, allowedStatuses, comparison } from '../src/lab/experiments.js';
-import { fix, sig, delta, pct, plain, DASH } from '../src/lab/fmt.js';
+import { fix, sig, delta, pct, plain, parseNumber, DASH } from '../src/lab/fmt.js';
+import { sci } from '../src/ui/format.js';
 import { PATHWAY, pathwayGeometry } from '../src/lab/pathway_data.js';
 import { syntheticFeedingSurface } from '../src/dev/lab_fake_surface.js';
 
@@ -62,6 +62,46 @@ test('fmt: fixed and significant figures, true minus, missing values', () => {
   assert.match(pct(0.256, 0), /^26\s%$/u);
   assert.equal(plain(1 / 3), '0.333333');
   assert.equal(plain(null), '');
+});
+
+test('fmt: scientific notation is the application\'s one style on screen, plain e-notation in exports', () => {
+  // on screen: the shared helper of src/ui/format.js, superscript exponent and a true minus
+  assert.equal(sig(0.0000408635, 3), '4.09×10⁻⁵');
+  assert.equal(sig(0.00001, 2), '1.0×10⁻⁵');
+  assert.equal(sig(0.0001, 2), '0.00010', 'from 1e-4 up, no exponent');
+  assert.equal(sig(-0.00001234, 2), '−1.2×10⁻⁵');
+  assert.equal(sig(2.5e7, 2), '2.5×10⁷');
+  assert.equal(sig(0, 3), '0');
+  assert.equal(sig(undefined), DASH);
+  for (const v of [9.99e-5, 1.2345e-7, -3.3e-12, 1e6, 7.77e9, 1e-300]) {
+    for (const d of [1, 2, 3, 4]) assert.equal(sig(v, d), sci(v, d), `sig(${v}, ${d}) is sci(${v}, ${d})`);
+    assert.doesNotMatch(sig(v), /e[-+]?\d|\^|x10/, 'no "e-5", no "^", no letter x');
+  }
+  // between 1e-4 and 1e6: no exponent
+  for (const v of [0.0001234, 0.5, 12.5, 999999]) assert.doesNotMatch(sig(v), /×/);
+  // files the lab writes: what a spreadsheet or a script reads
+  assert.equal(plain(0.0001), '0.0001');
+  assert.equal(plain(1.0e-7), '1e-7');
+  assert.equal(plain(4.08635e-5), '0.0000408635');
+  assert.doesNotMatch(plain(1.23e-9), /×|⁻/);
+});
+
+test('fmt: what a person types into a number field', () => {
+  assert.equal(parseNumber('0.5'), 0.5);
+  assert.equal(parseNumber('0,5'), 0.5, 'a decimal comma is a decimal point');
+  assert.equal(parseNumber(' 221,25 '), 221.25);
+  assert.equal(parseNumber('−2'), -2, 'typographic minus');
+  assert.equal(parseNumber('1e-4'), 1e-4);
+  assert.equal(parseNumber('1.0×10⁻⁴'), 1e-4, 'the notation the lab prints can be typed back');
+  assert.equal(parseNumber('2,5e3'), 2500);
+  assert.equal(parseNumber('.5'), 0.5);
+  assert.equal(parseNumber('5.'), 5);
+  assert.equal(parseNumber('+7'), 7);
+  for (const bad of ['', '   ', 'abc', '1,2,3', '1.2.3', '1,2.3', '12abc', 'e5', '--1', 'NaN', 'Infinity', '1e999', '0x10', null, undefined]) {
+    assert.equal(parseNumber(bad), null, `${JSON.stringify(bad)} is not a number`);
+  }
+  // sig and parseNumber round-trip
+  for (const v of [1.5e-7, -2.25e-5, 3.5e8]) assert.equal(parseNumber(sig(v, 3)), v);
 });
 
 // ----------------------------------------------------------------- inputs
@@ -533,10 +573,11 @@ test('feeding surface: nodes are returned exactly; nothing is blended across a s
   assert.deepEqual(surfaceFields(fake).discrete.sort(), ['changed_units', 'n_spikes', 'number_of_reactors']);
 });
 
-test('feeding surface: every node of every shipped surface is returned exactly, off-node values carry no verdict', () => {
+test('feeding surface: every node of every shipped surface is returned exactly; verdicts only beyond the repeatability, none off the nodes', (t) => {
   const surfaces = { ...(raw.feeding_surface ?? {}) };
   for (const [id, s] of Object.entries(syntheticFeedingSurface(raw))) surfaces[`synthetic ${id}`] = s;
-  let nodes = 0, offNode = 0, blends = 0;
+  let nodes = 0, offNode = 0, blends = 0, verdicts = 0, withinNoise = 0;
+  const rescued = [];
   for (const [id, surface] of Object.entries(surfaces)) {
     const T = surface.axes.target_conc, C = surface.axes.max_n_spikes;
     const base = surface.baseline_point?.metrics;
@@ -552,9 +593,25 @@ test('feeding surface: every node of every shipped surface is returned exactly, 
         assert.equal(row.blend, null);
         assert.equal(row.nodes.length, 1);
         assert.equal(row.nodes[0].value, surface.metrics[row.metric.id][i][j]);
-        // (c) a verdict exists, and it is about a simulated value
-        const v = verdict(row.metric, row.nodes[0].value, base?.[row.metric.id]);
-        assert.deepEqual([row.nodes[0].delta, row.nodes[0].verdict], v ? [v.delta, v.verdict] : [null, null]);
+        // (b) a verdict is about a simulated value, and only about a difference larger than the
+        // spread of repeated simulations of one strategy (repeatability.relative_spread)
+        const value = row.nodes[0].value, plant = base?.[row.metric.id];
+        const spread = relativeSpread(surface, row.metric.id);
+        assert.equal(row.spread, spread);
+        const v = verdict(row.metric, value, plant, spread);
+        assert.deepEqual([row.nodes[0].delta, row.nodes[0].verdict, row.nodes[0].within], v ? [v.delta, v.verdict, v.within] : [null, null, null]);
+        if (!v) continue;
+        const inNoise = Math.abs(value - plant) <= spread * Math.max(Math.abs(value), Math.abs(plant));
+        if (v.verdict) {
+          verdicts += 1;
+          assert.ok(!inNoise, `${id} ${row.metric.id} (${t}, ${c}): ${v.verdict} for a difference inside the repeatability`);
+          assert.equal(v.verdict, (value < plant) === !!row.metric.lowerIsBetter ? 'better' : 'worse');
+        } else if (inNoise && value !== plant) {
+          withinNoise += 1;
+          assert.equal(v.within, 'repeatability', `${id} ${row.metric.id} (${t}, ${c})`);
+          // ... which the plain printed-precision rule alone would have called better or worse
+          if (verdict(row.metric, value, plant, 0).verdict) rescued.push(`${id} ${row.metric.id} (${t}, ${c})`);
+        }
       }
       nodes += 1;
     }));
@@ -588,11 +645,34 @@ test('feeding surface: every node of every shipped surface is returned exactly, 
   }
   assert.ok(nodes > 50 && offNode > 100 && blends > 10, `${nodes} nodes, ${offNode} off-node points, ${blends} blends`);
   for (const m of SURFACE_METRICS) assert.ok(!BATCH_METRICS.has(m.id), `${m.id}: batch-level numbers come from the lab's kinetics`);
-  // the verdict helper: only the printed precision counts
+  assert.ok(verdicts > 100, `${verdicts} verdicts`);
+  t.diagnostic(`${nodes} nodes, ${verdicts} better/worse verdicts; ${withinNoise} differences inside the repeatability, `
+    + `${rescued.length} of which would have read better or worse at the printed precision${rescued.length ? ` (e.g. ${rescued.slice(0, 3).join('; ')})` : ''}`);
+  // every shipped surface states its repeatability for every metric the panel prints
+  for (const [id, surface] of Object.entries(raw.feeding_surface ?? {})) {
+    for (const m of SURFACE_METRICS) {
+      if (surface.metrics[m.id]) assert.ok(surface.repeatability?.relative_spread?.[m.id] >= 0, `${id}: repeatability of ${m.id}`);
+    }
+  }
+  // the verdict helper
   const m = SURFACE_METRICS.find((x) => x.id === 'MPSP_ethanol');
-  assert.deepEqual(verdict(m, 0.85, 0.86), { delta: 0.85 - 0.86, verdict: 'better' });
-  assert.equal(verdict(m, 0.8602, 0.86).verdict, null);
+  assert.deepEqual(verdict(m, 0.85, 0.86), { delta: 0.85 - 0.86, verdict: 'better', within: null });
+  assert.deepEqual(verdict(m, 0.87, 0.86, 1e-3), { delta: 0.87 - 0.86, verdict: 'worse', within: null });
+  // not visible at the printed precision
+  assert.deepEqual([verdict(m, 0.8602, 0.86).verdict, verdict(m, 0.8602, 0.86).within], [null, 'precision']);
+  // the same value
+  assert.deepEqual([verdict(m, 0.86, 0.86, 1e-3).verdict, verdict(m, 0.86, 0.86, 1e-3).within], [null, 'same']);
+  // visible at the printed precision, but inside the simulation noise: no verdict, and it says why
+  // (the flagship: ethanol MPSP repeats to about 0.1 %, i.e. 0.0005 $/kg at 0.49 $/kg)
+  assert.equal(verdict(m, 0.4900, 0.4895, 0).verdict, 'worse');
+  assert.deepEqual([verdict(m, 0.4900, 0.4895, 1.07e-3).verdict, verdict(m, 0.4900, 0.4895, 1.07e-3).within], [null, 'repeatability']);
+  assert.equal(verdict(m, 0.4895, 0.4900, 1.07e-3).within, 'repeatability', 'in either direction');
+  assert.equal(verdict(m, 0.4910, 0.4895, 1.07e-3).verdict, 'worse', 'just outside the noise');
+  // a spread the data does not state is no floor
+  assert.equal(relativeSpread({}, 'MPSP_ethanol'), 0);
+  assert.equal(relativeSpread({ repeatability: { relative_spread: { MPSP_ethanol: 'x' } } }, 'MPSP_ethanol'), 0);
   assert.equal(verdict(m, null, 0.86), null);
+  assert.match(WITHIN_REPEATABILITY, /^no measurable difference \(within the simulation.s repeatability\)$/);
 });
 
 // Full flowsheet simulations at feeding strategies that were off the grid when the
@@ -600,21 +680,24 @@ test('feeding surface: every node of every shipped surface is returned exactly, 
 // rounded to 6 significant digits). `fired` is the spikes the flowsheet's batch fired.
 const LIVE_POINTS = {
   A: [
-    { target: 235, cap: 16, fired: 3, MPSP_ethanol: 0.854496, IRR: 0.132697, TCI: 136474000, AOC: 115305000, ethanol_production: 18645.6 },
-    { target: 226, cap: 16, fired: 5, MPSP_ethanol: 0.857174, IRR: 0.130319, TCI: 136875000, AOC: 115564000, ethanol_production: 18637.6 },
-    { target: 245, cap: 0, fired: 0, MPSP_ethanol: 0.895079, IRR: 0.0975124, TCI: 145820000, AOC: 119177000, ethanol_production: 18634.0 },
-    { target: 190, cap: 8, fired: 8, MPSP_ethanol: 0.878418, IRR: 0.111768, TCI: 140387000, AOC: 117047000, ethanol_production: 18487.3 },
+    { shown: 'node', target: 235, cap: 16, fired: 3, MPSP_ethanol: 0.854496, IRR: 0.132697, TCI: 136474000, AOC: 115305000, ethanol_production: 18645.6 },
+    { shown: 'node', target: 226, cap: 16, fired: 5, MPSP_ethanol: 0.857174, IRR: 0.130319, TCI: 136875000, AOC: 115564000, ethanol_production: 18637.6 },
+    { shown: 'node', target: 245, cap: 0, fired: 0, MPSP_ethanol: 0.895079, IRR: 0.0975124, TCI: 145820000, AOC: 119177000, ethanol_production: 18634.0 },
+    { shown: 'node', target: 190, cap: 8, fired: 8, MPSP_ethanol: 0.878418, IRR: 0.111768, TCI: 140387000, AOC: 117047000, ethanol_production: 18487.3 },
   ],
   opt_PI_TRY_informed: [
-    { target: 200, cap: 1, fired: 1, MPSP_ethanol: 0.488957, MPSP_isobutanol: 1.13761, IRR: 0.269735, TCI: 132069000, AOC: 115131000, ethanol_production: 8065.88, isobutanol_production: 7316.35 },
-    { target: 187, cap: 3, fired: 2, MPSP_ethanol: 0.49896, MPSP_isobutanol: 1.13526, IRR: 0.269392, TCI: 133636000, AOC: 115520000, ethanol_production: 8378.30, isobutanol_production: 7332.56 },
-    { target: 175, cap: 8, fired: 4, MPSP_ethanol: 0.553948, MPSP_isobutanol: 1.17763, IRR: 0.251752, TCI: 134284000, AOC: 115412000, ethanol_production: 8465.62, isobutanol_production: 7010.46 },
-    { target: 210, cap: 0, fired: 0, MPSP_ethanol: 0.502522, MPSP_isobutanol: 1.1512, IRR: 0.26502, TCI: 129430000, AOC: 114575000, ethanol_production: 7875.87, isobutanol_production: 7131.17 },
+    { shown: 'node', target: 200, cap: 1, fired: 1, MPSP_ethanol: 0.488957, MPSP_isobutanol: 1.13761, IRR: 0.269735, TCI: 132069000, AOC: 115131000, ethanol_production: 8065.88, isobutanol_production: 7316.35 },
+    { shown: 'node', target: 187, cap: 3, fired: 2, MPSP_ethanol: 0.49896, MPSP_isobutanol: 1.13526, IRR: 0.269392, TCI: 133636000, AOC: 115520000, ethanol_production: 8378.30, isobutanol_production: 7332.56 },
+    { shown: 'node', target: 175, cap: 8, fired: 4, MPSP_ethanol: 0.553948, MPSP_isobutanol: 1.17763, IRR: 0.251752, TCI: 134284000, AOC: 115412000, ethanol_production: 8465.62, isobutanol_production: 7010.46 },
+    { shown: 'bracket', target: 210, cap: 0, fired: 0, MPSP_ethanol: 0.502522, MPSP_isobutanol: 1.1512, IRR: 0.26502, TCI: 129430000, AOC: 114575000, ethanol_production: 7875.87, isobutanol_production: 7131.17 },
   ],
 };
 
 test('feeding surface against live flowsheet runs: a node, a refusal to blend, or a bracket that holds the truth', (t) => {
   const seen = { node: 0, refused: 0, bracket: 0 };
+  const ROUNDING = 1e-6;      // the live values are rounded to 6 significant digits
+  const brackets = [];
+  let worstNode = 0, checked = 0;
   for (const [id, points] of Object.entries(LIVE_POINTS)) {
     const surface = surfaceOf(raw, id);
     if (!surface) { t.diagnostic(`${id}: no feeding surface in this build of the data`); continue; }
@@ -627,17 +710,27 @@ test('feeding surface against live flowsheet runs: a node, a refusal to blend, o
       const res = plantResponse({ plantData: raw, scenarioId: id, edits, values: resolved.values, fired: run.results.n_spikes });
       assert.equal(res.available, true, res.message);
       const at = res.lookup;
-      const names = Object.keys(p).filter((k) => !['target', 'cap', 'fired'].includes(k));
+      checked += 1;
+      const names = Object.keys(p).filter((k) => !['target', 'cap', 'fired', 'shown'].includes(k));
+      // how the shipped surface shows this strategy (a change of the grid changes this on purpose)
+      assert.equal(at.kind === 'node' ? 'node' : at.blended ? 'bracket' : 'refused', p.shown, `${id} (${p.target}, ${p.cap}) is shown as ${p.shown}`);
       if (at.kind === 'node') {
-        // the grid has been refined to this strategy: the node is the live run, within the
-        // scatter of two flowsheet convergences (the steps this test is about are 3 % and more)
+        // the grid has been refined to this strategy: the node is the live run, to within the
+        // spread of repeated simulations of one strategy (the live values have 6 digits)
         seen.node += 1;
         assert.equal(at.nodes[0].values.n_spikes, p.fired);
-        for (const k of names) close(at.nodes[0].values[k], p[k], 1e-2, `${id} (${p.target}, ${p.cap}) ${k}`);
+        for (const k of names) {
+          const off = Math.abs(at.nodes[0].values[k] - p[k]) / Math.abs(p[k]);
+          const floor = relativeSpread(surface, k) + ROUNDING;
+          worstNode = Math.max(worstNode, off / floor);
+          assert.ok(off <= floor, `${id} (${p.target}, ${p.cap}) ${k}: node ${at.nodes[0].values[k]} vs live ${p[k]}, `
+            + `${off.toExponential(2)} apart, repeatability ${relativeSpread(surface, k).toExponential(2)}`);
+        }
       } else if (at.blended) {
         seen.bracket += 1;
+        brackets.push(`${id} (${p.target}, ${p.cap}) between targets ${at.nodes.map((n) => n.target_conc).join(' and ')}`);
         for (const k of names) {
-          const slack = 1e-3 * Math.abs(p[k]);
+          const slack = (relativeSpread(surface, k) + ROUNDING) * Math.abs(p[k]);
           assert.ok(p[k] >= at.blended[k].min - slack && p[k] <= at.blended[k].max + slack,
             `${id} (${p.target}, ${p.cap}) ${k}: live ${p[k]} outside the shown bracket ${at.blended[k].min} to ${at.blended[k].max}`);
         }
@@ -648,7 +741,12 @@ test('feeding surface against live flowsheet runs: a node, a refusal to blend, o
       }
     }
   }
-  t.diagnostic(`live points: ${seen.node} are nodes, ${seen.bracket} inside the shown bracket, ${seen.refused} not blended`);
+  t.diagnostic(`live points: ${seen.node} are nodes (worst ${worstNode.toFixed(2)} of the repeatability), `
+    + `${seen.bracket} inside the shown bracket (${brackets.join('; ')}), ${seen.refused} not blended`);
+  if (checked === 8) {
+    assert.deepEqual(seen, { node: 7, refused: 0, bracket: 1 });
+    assert.deepEqual(brackets, ['opt_PI_TRY_informed (210, 0) between targets 205 and 212']);
+  }
 });
 
 test('plant response: explains itself when unavailable, activates on feeding-only edits', () => {

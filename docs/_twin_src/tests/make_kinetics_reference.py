@@ -54,12 +54,12 @@ Output schema (one entry of ``cases``)::
                   "error"}}
 
 Stored rows. A run has ``n_points`` output rows (1000 as a rule); the file keeps
-the rows a comparison needs, not all of them: the first rows, every 25th row
-(every 10th in the cases flagged ``every=10``, whose slow tails carry the
-sensitivity to the weakest constants),
+the rows a comparison needs, not all of them: the first rows, every 25th row,
 the rows around every event (a window around the first and the last glucose
-spikes and around the end of aeration, the rows next to the tau row) and the
-last row. The comparison is made on those rows; ``expected.column_range`` is
+spikes and around the end of aeration, the rows next to the tau row), the rows
+where a trajectory turns sharply between events (``turning_rows``: a pool
+running out, oxygen ceasing to limit; a constant 0.1 % off shows there and
+nowhere else) and the last row. The comparison is made on those rows; ``expected.column_range`` is
 [min, max - min] of each stored column over ALL rows of the run and is the
 scale of that comparison (the samples need not show a pool's peak).
 
@@ -163,7 +163,7 @@ def build_cases(defaults):
                      max_n_spikes=16, tau_max=120.0)
     v406_aeration = dict(stage_1_max_time=25.0, stage_1_max_x=5.0)
     cases = [
-        dict(id='A_fed_batch', every=10, diagnostics=True,
+        dict(id='A_fed_batch', diagnostics=True,
              description='Scenario A (wild-type ethanol): workbook kinetics, '
                          'baseline feeding strategy 217.125 -> 221.25 g/L, 16 spikes '
                          'allowed, aeration to 5 g/L cells or 25 h.',
@@ -270,7 +270,7 @@ def build_cases(defaults):
              feeding=dict(target_conc=100.0, threshold_conc=10.0, spike_conc=600.0,
                           max_n_spikes=5, tau_max=120.0),
              aeration=dict(stage_1_max_time=None, stage_1_max_x=None)),
-        dict(id='low_kLa_long_aeration', every=10,
+        dict(id='low_kLa_long_aeration',
              description='Poorly aerated vessel (kLa 40 /h) kept aerobic for 30 h, '
                          'respiro-fermentative growth at 30 -> 60 g/L, tau by maximum ethanol.',
              parameters=dict(kLa=40.0), initial=dict(s_glu=60.0, x=0.5),
@@ -467,6 +467,36 @@ def sample_rows(n_rows, tau_index, spike_rows, aeration_off_row, every=None,
     return sorted(r for r in rows if 0 <= r < n_rows)
 
 
+def turning_rows(series, top=2, threshold=0.02, offsets=(-2, -1, 0, 1, 2)):
+    """Rows where a trajectory turns sharply between events.
+
+    For each series: the (at most ``top``) rows with the largest second
+    difference, when it exceeds ``threshold`` of the series' span, at least
+    four rows apart, each with the neighbours ``offsets``. These are the
+    places where a pool runs out or oxygen stops limiting: a small change
+    in a rate constant moves them by a fraction of a row, which shows there
+    and nowhere else, so a sample without them would be blind to it."""
+    rows = set()
+    for x in series:
+        x = np.asarray(x, dtype=float)
+        ok = np.isfinite(x)
+        if not ok.all():
+            x = np.where(ok, x, x[ok][0] if ok.any() else 0.0)
+        span = float(np.max(x) - np.min(x))
+        if not span > 0:
+            continue
+        bend = np.abs(x[2:] - 2*x[1:-1] + x[:-2])/span
+        picked = []
+        for i in np.argsort(-bend, kind='stable'):
+            if bend[i] < threshold or len(picked) >= top:
+                break
+            if any(abs(int(i) - j) <= 3 for j in picked):
+                continue
+            picked.append(int(i))
+        rows.update(i + 1 + o for i in picked for o in offsets)
+    return rows
+
+
 def run_case(V406, te_r, case, defaults):
     import biosteam as bst
     from nskinetics.units.batch_reactor import select_tau_index
@@ -570,11 +600,13 @@ def run_case(V406, te_r, case, defaults):
                            tau_neighbours=False)
         wanted = AUDIT_COLUMNS
     else:
-        rows = sample_rows(n_rows, int(V406.tau_index), spike_rows, aeration_off_row,
-                           every=case.get('every', 25))
         wanted = STATE_COLUMNS + BOOKKEEPING_COLUMNS + DERIVED_COLUMNS
         if case.get('diagnostics'):
             wanted = wanted + DIAGNOSTIC_COLUMNS
+        rows = sample_rows(n_rows, int(V406.tau_index), spike_rows, aeration_off_row,
+                           every=case.get('every', 25))
+        turns = turning_rows(d[c] for c in wanted)
+        rows = sorted(set(rows) | {i for i in turns if 0 <= i < n_rows})
     # the scale of the comparison: each stored column over the whole run
     # (a productivity is undefined at t = 0: over the defined rows)
     finite = {c: np.asarray(d[c], dtype=float)[np.isfinite(np.asarray(d[c], dtype=float))]
@@ -685,10 +717,10 @@ def main(argv=None):
                        volume='relative to the initial charge (env = 1)'),
             notes=['null in inputs.aeration means "never" (the model default, infinity).',
                    'columns are RoadRunner selections at "rows" of the n_points-row output '
-                   'grid linspace(0, tau_max, n_points): the first rows, every 25th row (every 10th in '
-                   'A_fed_batch and low_kLa_long_aeration), the '
+                   'grid linspace(0, tau_max, n_points): the first rows, every 25th row, the '
                    'rows around the first four and the last two spikes, around the end of '
-                   'aeration and next to the tau row, and the last row.',
+                   'aeration and next to the tau row, the rows where a column turns sharply '
+                   '(largest second differences) and the last row.',
                    'expected.column_range is [min, max - min] of each column over ALL rows of '
                    'the run: the scale of the comparison.',
                    'Every value of a trajectory column is rounded to the same decimal place, '
@@ -713,11 +745,30 @@ def main(argv=None):
         out['cases'].append(entry)
 
     path = os.path.abspath(args.out)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _write(path, out)
+
+
+def _write(path, out):
+    """Write a reference file. A regeneration that produces what is stored
+    reproduces the stored file byte for byte: ``meta.generated`` is the day
+    its content was first produced, so an unchanged content keeps its date."""
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    state = 'wrote'
+    if os.path.exists(path):
+        try:
+            with open(path) as fh:
+                stored = json.load(fh)
+            fresh = json.loads(json.dumps(out, allow_nan=False))
+            if dict(stored, meta=dict(stored['meta'], generated=None)) == \
+                    dict(fresh, meta=dict(fresh['meta'], generated=None)):
+                out['meta']['generated'] = stored['meta']['generated']
+                state = 'unchanged, rewrote'
+        except (ValueError, KeyError, TypeError):
+            pass
     with open(path, 'w') as fh:
         json.dump(out, fh, separators=(',', ':'), allow_nan=False)
         fh.write('\n')
-    print(f'wrote {path} ({os.path.getsize(path)/1e6:.2f} MB, {len(out["cases"])} cases)',
+    print(f'{state} {path} ({os.path.getsize(path)/1e6:.2f} MB, {len(out["cases"])} cases)',
           file=sys.stderr)
 
 
@@ -897,12 +948,8 @@ def run_audit(cases_path, out_path, reuse=True):
               f"IBO={e['at_tau']['[s_IBO]']:7.3f} rows={len(entry['rows'])} "
               f"ok={e['tau_update_success']} err={(e['error'] or '')[:60]}", file=sys.stderr)
         out['cases'].append(_compact_entry(entry, item, base, defaults))
-    path = os.path.abspath(out_path)
-    with open(path, 'w') as fh:
-        json.dump(out, fh, separators=(',', ':'), allow_nan=False)
-        fh.write('\n')
-    print(f'wrote {path} ({os.path.getsize(path)/1e6:.2f} MB, {len(out["cases"])} cases, '
-          f'{len(failed)} failed: {failed})', file=sys.stderr)
+    _write(os.path.abspath(out_path), out)
+    print(f'{len(failed)} failed: {failed}', file=sys.stderr)
 
 
 if __name__ == '__main__':

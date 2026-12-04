@@ -22,7 +22,7 @@
 import { h, clear, add } from './dom.js';
 import { fix, sig, pct, delta } from './fmt.js';
 import {
-  exportedBattery, estimateBattery, glucoseThroughput, plantResponse, SURFACE_METRICS, pointOk, responseRows, surfaceFields,
+  exportedBattery, estimateBattery, glucoseThroughput, plantResponse, SURFACE_METRICS, pointOk, responseRows, surfaceFields, WITHIN_REPEATABILITY,
 } from './plant.js';
 import { createHeatmap } from './chart.js';
 
@@ -126,7 +126,13 @@ export function createPlantView(api) {
   // ---- whole-plant response -------------------------------------------------
   const print = (m, v) => fix(v * (m.scale ?? 1), m.decimals);
   // only ever called with a node of responseRows: a flowsheet value
-  const verdictText = (m, node) => (node.delta === null ? '' : node.verdict ? `${delta(node.delta, m.decimals)} vs plant (${node.verdict})` : 'as the plant');
+  // a difference inside the simulation's repeatability is not a response of the plant: no sign, no verdict
+  const verdictText = (m, node) => {
+    if (node.delta === null) return '';
+    if (node.verdict) return `${delta(node.delta, m.decimals)} vs plant (${node.verdict})`;
+    if (node.within === 'repeatability') return WITHIN_REPEATABILITY;
+    return node.within === 'precision' ? 'as the plant at this precision' : 'as the plant';
+  };
 
   function batchLine() {
     const r = api.run()?.results;
@@ -170,6 +176,14 @@ export function createPlantView(api) {
             h('span', { class: 'lab-delta', text: blend ? `between ${print(m, blend.min)} and ${print(m, blend.max)}` : '' })) : null)))));
   }
 
+  // one sentence where the panel withheld a verdict because of the simulation's repeatability
+  function repeatNote(surface, lookup) {
+    const hit = responseRows(surface, lookup).filter((r) => r.nodes.some((n) => n.within === 'repeatability'));
+    if (!hit.length) return null;
+    const most = hit.reduce((a, b) => (b.spread > a.spread ? b : a));
+    return h('p', { class: 'lab-note', text: `Repeated flowsheet simulations of one feeding strategy do not agree to the last digit (the recycle loops converge to a tolerance): ${most.metric.label} repeats to within about ${sig(100 * most.spread, 1)} % of its value. A difference from the plant smaller than that is not a response of the plant, so it is called neither better nor worse.` });
+  }
+
   function capNote(lookup, point) {
     const eq = lookup.nodes.filter((n) => n.cap_mode === 'equivalent');
     if (!eq.length) return null;
@@ -204,19 +218,22 @@ export function createPlantView(api) {
       add(response,
         h('p', { class: 'lab-plant__headline' }, 'This feeding strategy is a simulated plant: ', tagEl('flowsheet')),
         h('div', { class: 'lab-tiles lab-tiles--plant' }, nodeTiles(surface, lookup)),
+        repeatNote(surface, lookup),
         capNote(lookup, res.point));
     } else if (lookup.kind === 'nearest') {
       const n = lookup.nodes[0];
       add(response,
         h('p', { class: 'lab-plant__headline', text: `No plant was simulated with a cap of ${res.point.max_n_spikes} spikes, and here the cap decides how many spikes fire. Nearest simulated cap: ${n.max_n_spikes}.` }),
         h('p', { class: 'lab-note', text: `${lookup.nodes.length > 1 ? 'These are the simulated plants' : 'This is the simulated plant'} at that cap${lookup.nodes.length > 1 ? ', on either side of your glucose target' : ''}: a different feeding strategy from yours, shown for orientation. Nothing is interpolated, and no verdict is given for your batch.` }),
-        nodeTable(surface, { ...lookup, blended: null }, res.point));
+        nodeTable(surface, { ...lookup, blended: null }, res.point),
+        repeatNote(surface, lookup));
     } else {
       const diffs = lookup.differences.map((d) => `${discreteLabel(d.name)}: ${discreteText(d.a)} and ${discreteText(d.b)}`);
       const firedNow = run?.results?.n_spikes;
       add(response,
         h('p', { class: 'lab-plant__headline', text: `Your glucose target lies between two simulated plants (outlined on the map):` }),
         nodeTable(surface, lookup, res.point),
+        repeatNote(surface, lookup),
         lookup.smooth
           ? h('p', { class: 'lab-note' }, tagEl('interpolated'), ' The last column is a straight-line estimate between the two simulated plants, which fire the same number of spikes and differ in no other step. The true value was not simulated; expect it between the two plants (the range given). No better/worse verdict is given for an estimate.')
           : h('p', { class: 'lab-plant__why', text: `Nothing is interpolated here: the two simulated plants differ in a step (${diffs.length ? diffs.join('; ') : `your batch fires ${plural(firedNow, 'spike')}, the simulated plants ${lookup.nodes.map((n) => n.fired).join(' and ')}`}). Between them the plant jumps, and the true value need not even lie between the two. Move the target to one of the simulated values to read a simulated plant.` }),

@@ -325,7 +325,6 @@ details[open] > summary .lrn-sec__chev { transform: rotate(90deg); }
   border: 1px solid var(--border); border-radius: 999px; background: var(--surface); box-shadow: var(--shadow);
 }
 .lrn-tourbar[hidden] { display: none; }
-.lrn-tourbar--slotted { position: static; transform: none; margin: 0 auto; }
 .lrn-tourbar .lrn-btn { border-radius: 999px; min-width: 36px; min-height: 36px; }
 .lrn-tourbar__open {
   display: flex; align-items: baseline; gap: 8px; flex: 1 1 auto; min-width: 0; padding: 6px 8px; border: 0; background: none;

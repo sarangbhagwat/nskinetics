@@ -179,6 +179,30 @@ test('toleranceText: a percentage of the answer, or an absolute band when the an
   }
 });
 
+test('the learning UI keeps no copies of shared helpers and uses no undocumented shell API', () => {
+  const files = ['ui/learn.js', ...fs.readdirSync(path.join(SRC, 'ui/learn')).filter((f) => f.endsWith('.js')).map((f) => `ui/learn/${f}`)];
+  assert.ok(files.length >= 10);
+  const code = Object.fromEntries(files.map((f) => [f, fs.readFileSync(path.join(SRC, f), 'utf8')]));
+  for (const [f, source] of Object.entries(code)) {
+    const text = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');   // comments may name what is not used
+    // clipboard: the one helper is copyText of src/ui/dom.js
+    assert.ok(!/navigator\.clipboard|execCommand/.test(text), `${f} has clipboard code of its own`);
+    // scientific notation: sci() of src/ui/format.js
+    assert.ok(!/toExponential|\$\{[^}]*\}×10/.test(text), `${f} formats scientific notation itself`);
+    // the shell has no slot for the tour bar; the bar places itself from ui:layout
+    assert.ok(!/tourBarSlot/.test(text), `${f} uses ui.tourBarSlot, which is not part of the shell contract`);
+    // the scene API is reached through sceneAccess only (null-safe without WebGL)
+    if (f !== 'ui/learn/scene.js') assert.ok(!/ctx\.scene\s*\.|ctx\.scene\?\./.test(text), `${f} calls the scene directly`);
+    // never
+    assert.ok(!/window\.print|\balert\(|\bconfirm\(|\bprompt\(/.test(text), `${f} uses a blocking browser dialog`);
+  }
+  assert.match(code['ui/learn/dom.js'], /export \{ copyText \} from '\.\.\/dom\.js';/);
+  const shared = fs.readFileSync(path.join(SRC, 'ui/dom.js'), 'utf8');
+  assert.match(shared, /export async function copyText\(text, \{ manual = true, title = /, 'the shared clipboard helper the learning UI imports');
+  const shell = fs.readFileSync(path.join(SRC, 'ui/index.js'), 'utf8');
+  assert.match(shell, /get has3D\(\)/); assert.match(shell, /refuse3D:/);
+});
+
 test('numbers the learning UI writes itself use the shared scientific notation', () => {
   assert.equal(sci(1e-4, 2), '1.0×10⁻⁴', 'the helper of src/ui/format.js');
   assert.equal(answerText(1e-4), '1.000×10⁻⁴');
@@ -959,6 +983,20 @@ test('sceneAccess never assumes a scene: null, missing methods, throwing methods
   assert.deepEqual(calls, [null, 'U202']);
   // the scene is read at every call (main.js sets ctx.scene after the shell exists)
   const ctx = {};
+  // the shell's own flag (ui.has3D) switches the 3D view off too, and its refuse3D() is the message to show
+  const said = [];
+  const ui = { has3D: true, refuse3D() { said.push('refused'); return !this.has3D; } };
+  const withShell = sceneAccess(() => ({}), () => ui);
+  assert.equal(withShell.available(), true);
+  assert.equal(withShell.refuse(), false, 'the shell does not refuse while it has a 3D view');
+  ui.has3D = false;
+  assert.equal(withShell.available(), false);
+  assert.equal(withShell.refuse(), true);
+  assert.deepEqual(said, ['refused', 'refused']);
+  assert.equal(sceneAccess(() => null).refuse(), false, 'no shell: the caller shows its own message');
+  assert.equal(sceneAccess(() => null, () => ({})).refuse(), false);
+  assert.equal(sceneAccess(() => null, () => ({ refuse3D() { throw new Error('x'); } })).refuse(), false);
+  assert.equal(sceneAccess(() => ({}), () => { throw new Error('no ui'); }).available(), true);
   const late = sceneAccess(() => ctx.scene);
   assert.equal(late.available(), true);
   ctx.scene = null;

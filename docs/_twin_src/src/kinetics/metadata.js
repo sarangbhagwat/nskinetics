@@ -12,7 +12,7 @@
 //   - roles, modules, effectors: KINETIC_PARAMETERS / REACTION_MODULES /
 //     OPERATION_PARAMETERS of parameter_categories.py (same folder);
 //   - reaction names: flux_map_spec.py and the comments of the Antimony;
-//   - scenario-B values of the Ehrlich branch: scenarios.py (SCENARIO_B_EHRLICH).
+//   - scenario-B values of the isobutanol pathway: scenarios.py (SCENARIO_B_EHRLICH).
 // tests/kinetics.test.mjs checks that every model constant is described here
 // and that every default equals the model's.
 

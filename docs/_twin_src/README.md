@@ -502,6 +502,29 @@ export function registerDistillationLab(ctx)
   ranges for the others (`sparse_scenarios`). `src/scene/generated/envelopes.json`
   is keyed by a hash of the data: after any change to `plant_data.json` run
   `node tools/gen_envelopes.mjs` (the build does it too).
+- **Scene, round 1.** `focus(target, {duration, closeUp, isolate})`,
+  `closeUp(unitId, opts)` and `isolate(unitId | null)`; `setInsets({left,
+  right, top, bottom, legend})` and `setKeepClear(rects)` keep the plant clear
+  of panels and the legend; `drawingNotes(unitId)` and `globalDrawingNotes()`;
+  `unitScreenPosition` / `streamScreenPosition` return whole pixels that
+  really pick the object (`fine: true` when only that pixel does);
+  `listUnits()` entries add `bypassed, ghost, cx, cz`. The scene emits
+  `scene:theme-applied {theme}` once pipes and equipment show the new theme,
+  and `createScene` throws an Error with `code: 'NO_WEBGL'` before touching
+  the container when WebGL is missing. Pipe-class colours and cues live in
+  `src/scene/theme.js` and reach the UI through `pipeLegend()`. A bypassed or
+  inactive unit is always ghosted. Every plot-plan slot holds the unit's
+  largest envelope over all ten scenarios, so units keep their place when
+  the scenario changes. Envelopes come from
+  `src/scene/generated/envelopes.json`, written by `tools/gen_envelopes.mjs`
+  (run by the build; `--check` tells whether it is current). Pipe bores are
+  sized from mass flow at 1.8 m/s (liquid) or 18 m/s (gas) and drawn 1.5 times
+  larger. `debug` has `clashes()`, `issues()`, `unresolved()`, `routes()`;
+  `tests/e2e/scene_check.mjs <built.html>` asserts no overlap, no clash, the
+  plot-plan separation rules and a pickable point for every unit and stream
+  in all ten scenarios. Canvas keys: arrows orbit, + and - zoom, F frames the
+  selection, H or Home goes home, Esc ends isolation and then clears the
+  selection.
 - **Scene.** Beyond section 4 the API has `setInsets({left, right, top,
   bottom})`, `pipeLegend()`, `pick(x, y)` → `{type, id} | null`,
   `unitScreenPosition(id)` / `streamScreenPosition(id)` → `{x, y, visible}`
