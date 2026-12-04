@@ -335,7 +335,7 @@ function caughtBy(cases, id, factor, tight) {
     const base = c.inputs.parameters[id] ?? K.DEFAULT_PARAMETERS[id];
     if (!(base > 0)) continue;
     const off = { ...c, inputs: { ...c.inputs, parameters: { ...c.inputs.parameters, [id]: base * factor } } };
-    try { checkReferenceCase(off, quietContext, 1, tight); } catch { hits.push(c.id); }
+    try { checkReferenceCase(off, quietContext, 1, tight); } catch (e) { hits.push(c.id); if (process.env.NSK_WHY) console.log(`WHY ${id} ${c.id}: ${e.message.split('\n')[0]}`); }
   }
   return hits;
 }

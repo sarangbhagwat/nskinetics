@@ -487,10 +487,21 @@ export function registerDistillationLab(ctx)
   flowsheet re-simulations over target concentration × spike cap for
   scenarios `A` and `opt_PI_TRY_informed`) are documented field by field in
   the exporter's module docstring. Read y between grid points by
-  interpolating `relative_volatility`, not y. `scenarios[id].fermentation` is
-  a downsampled view (`downsampling.rows` index the 1000-row output kept in
-  `data/fermentation_reference.json`); `t` is increasing but not equally
-  spaced.
+  interpolating `relative_volatility`, not y. Each `feeding_surface` node also
+  carries `metrics.number_of_reactors`, `metrics.reactor_volume` and
+  `changed_units` (units whose active/bypassed flag differs from the baseline
+  strategy); `discrete` lists the node fields that step (`n_spikes`,
+  `number_of_reactors`, `changed_units`), and values may be interpolated only
+  between nodes where all of them are equal. `repeatability.relative_spread`
+  is the measured simulation noise per metric (about 0.1 % for the flagship's
+  ethanol MPSP); `passes` records how the grid was refined.
+  `scenarios[id].fermentation` is a downsampled view (`downsampling.rows` are
+  row numbers of the 1000-row kinetic output);
+  `data/fermentation_reference.json`, a test fixture, keeps every row for A,
+  B and opt_PI_TRY_informed (`scenarios`) and a sample of rows with column
+  ranges for the others (`sparse_scenarios`). `src/scene/generated/envelopes.json`
+  is keyed by a hash of the data: after any change to `plant_data.json` run
+  `node tools/gen_envelopes.mjs` (the build does it too).
 - **Scene.** Beyond section 4 the API has `setInsets({left, right, top,
   bottom})`, `pipeLegend()`, `pick(x, y)` → `{type, id} | null`,
   `unitScreenPosition(id)` / `streamScreenPosition(id)` → `{x, y, visible}`

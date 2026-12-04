@@ -54,7 +54,9 @@ Output schema (one entry of ``cases``)::
                   "error"}}
 
 Stored rows. A run has ``n_points`` output rows (1000 as a rule); the file keeps
-the rows a comparison needs, not all of them: the first rows, every 25th row,
+the rows a comparison needs, not all of them: the first rows, every 25th row
+(every 10th in the cases flagged ``every=10``, whose slow tails carry the
+sensitivity to the weakest constants),
 the rows around every event (a window around the first and the last glucose
 spikes and around the end of aeration, the rows next to the tau row) and the
 last row. The comparison is made on those rows; ``expected.column_range`` is
@@ -161,7 +163,7 @@ def build_cases(defaults):
                      max_n_spikes=16, tau_max=120.0)
     v406_aeration = dict(stage_1_max_time=25.0, stage_1_max_x=5.0)
     cases = [
-        dict(id='A_fed_batch', diagnostics=True,
+        dict(id='A_fed_batch', every=10, diagnostics=True,
              description='Scenario A (wild-type ethanol): workbook kinetics, '
                          'baseline feeding strategy 217.125 -> 221.25 g/L, 16 spikes '
                          'allowed, aeration to 5 g/L cells or 25 h.',
@@ -268,7 +270,7 @@ def build_cases(defaults):
              feeding=dict(target_conc=100.0, threshold_conc=10.0, spike_conc=600.0,
                           max_n_spikes=5, tau_max=120.0),
              aeration=dict(stage_1_max_time=None, stage_1_max_x=None)),
-        dict(id='low_kLa_long_aeration',
+        dict(id='low_kLa_long_aeration', every=10,
              description='Poorly aerated vessel (kLa 40 /h) kept aerobic for 30 h, '
                          'respiro-fermentative growth at 30 -> 60 g/L, tau by maximum ethanol.',
              parameters=dict(kLa=40.0), initial=dict(s_glu=60.0, x=0.5),
@@ -568,7 +570,8 @@ def run_case(V406, te_r, case, defaults):
                            tau_neighbours=False)
         wanted = AUDIT_COLUMNS
     else:
-        rows = sample_rows(n_rows, int(V406.tau_index), spike_rows, aeration_off_row, every=25)
+        rows = sample_rows(n_rows, int(V406.tau_index), spike_rows, aeration_off_row,
+                           every=case.get('every', 25))
         wanted = STATE_COLUMNS + BOOKKEEPING_COLUMNS + DERIVED_COLUMNS
         if case.get('diagnostics'):
             wanted = wanted + DIAGNOSTIC_COLUMNS
@@ -682,7 +685,8 @@ def main(argv=None):
                        volume='relative to the initial charge (env = 1)'),
             notes=['null in inputs.aeration means "never" (the model default, infinity).',
                    'columns are RoadRunner selections at "rows" of the n_points-row output '
-                   'grid linspace(0, tau_max, n_points): the first rows, every 25th row, the '
+                   'grid linspace(0, tau_max, n_points): the first rows, every 25th row (every 10th in '
+                   'A_fed_batch and low_kLa_long_aeration), the '
                    'rows around the first four and the last two spikes, around the end of '
                    'aeration and next to the tau row, and the last row.',
                    'expected.column_range is [min, max - min] of each column over ALL rows of '
