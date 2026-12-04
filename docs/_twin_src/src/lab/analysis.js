@@ -122,7 +122,7 @@ export function harvestExplanation(hv) {
  * @param {object} run       result of simulateBatch
  * @param {object} [values]  effective control values (resolveInputs), to make the advice specific
  * @returns {{tone: 'good'|'warn'|'bad', label: string, text: string, advice: string[], harvest: string}}
- *   `harvest`: the explanation of a batch time that is not well defined ('' when it is).
+ *   `harvest`: the explanation of a batch time that is not well defined ('' or absent when it is).
  */
 export function statusReport(run, values = {}) {
   const r = run?.results ?? {};

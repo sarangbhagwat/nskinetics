@@ -27,7 +27,7 @@ import { h, clear, button, icon, uid, add } from './dom.js';
 import { copyText } from '../ui/dom.js';
 import { fix, delta, pct, DASH } from './fmt.js';
 import { baselineInputs, resolveInputs, applyPatch, carryEdits, describeEdits, editKinds } from './inputs.js';
-import { THEORY, statusReport, productRows } from './analysis.js';
+import { THEORY, statusReport, productRows, harvestReport } from './analysis.js';
 import { frameAt, harvestTime, createClock } from './playback.js';
 import { trajectoryCSV, inputsJSON, runComments } from './exporters.js';
 import { createLineChart } from './chart.js';
@@ -43,6 +43,8 @@ const PRESENT_WIDE_AT = 900;  // px of lab width from which "Present" puts the r
 const PRESENT_KEY = 'tw.lab.present';
 const readPresent = () => { try { const v = localStorage.getItem(PRESENT_KEY); return v === '1' || v === 'true'; } catch { return false; } };
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+// a range of values: "63–118", or the one value when both ends print alike
+const rangeText = (a, b, decimals) => (fix(a, decimals) === fix(b, decimals) ? fix(a, decimals) : `${fix(Math.min(a, b), decimals)}–${fix(Math.max(a, b), decimals)}`);
 const MAX_PINS = 3;
 const FERMENTOR = 'V406';
 
@@ -304,6 +306,7 @@ export function createLab(el, ctx) {
       S.run = { status: 'integration_failed', ok: false, message: String(e?.message ?? e), t: [], series: {}, events: {}, results: {}, inputs: S.resolved.inputs };
     }
     S.simMs = performance.now() - t0;
+    S.harvest = harvestReport(S.run);         // is the batch time well defined? (analysis.js)
     const tau = hasTrajectory() ? harvestTime(S.run) : 0;
     clock.setDuration(tau);
     render();
@@ -358,8 +361,15 @@ export function createLab(el, ctx) {
         h('span', { class: 'lab-kpi__value' }, fix(v, decimals), h('span', { class: 'lab-kpi__unit', text: ` ${unit}` })),
         h('span', { class: `lab-kpi__delta${moved ? ' is-moved' : ''}`, text: moved ? delta(d, decimals) : kinds.total ? 'no change' : 'plant' }));
     };
+    // a batch time that is not well defined is shown as the range of its candidates, without a difference
+    const hv = S.harvest;
+    const tauCell = hv?.ill
+      ? h('div', { class: 'lab-kpi lab-kpi--range' }, h('span', { class: 'lab-kpi__label', text: 'Batch time τ' }),
+        h('span', { class: 'lab-kpi__value' }, rangeText(hv.low.tau, hv.high.tau, 0), h('span', { class: 'lab-kpi__unit', text: ' h' })),
+        h('span', { class: 'lab-kpi__delta is-moved', text: 'not well defined' }))
+      : cell('Batch time τ', r.tau, b.tau, 1, 'h');
     add(clear(kpis), cell('Ethanol', r.ethanol_titer, b.ethanol_titer, 1, 'g/L'), cell('Isobutanol', r.isobutanol_titer, b.isobutanol_titer, 1, 'g/L'),
-      cell('Batch time τ', r.tau, b.tau, 1, 'h'), cell('Yield, both', r.combined_yield, b.combined_yield, 3, 'g/g'));
+      tauCell, cell('Yield, both', r.combined_yield, b.combined_yield, 3, 'g/g'));
   }
 
   function renderResults() {
@@ -369,12 +379,19 @@ export function createLab(el, ctx) {
       const moved = isNum(d) && Math.abs(d) >= 0.5 * 10 ** -decimals;
       return [h('span', { class: 'lab-num', text: fix(v, decimals) }), h('span', { class: `lab-delta${moved ? ' is-moved' : ''}`, text: moved ? delta(d, decimals) : '' })];
     };
+    const hv = S.harvest?.ill ? S.harvest : null;
+    // productivity is titer ÷ batch time: a range when the batch time is one
+    const prodRange = (id) => {
+      const range = hv?.range(`${id}_productivity`);
+      if (!range || !(range[1] > 0)) return null;
+      return [h('span', { class: 'lab-num', text: rangeText(range[0], range[1], 2) }), h('span', { class: 'lab-delta is-moved', text: 'τ not well defined' })];
+    };
     const rows = productRows(r, b).map((p) => h('tr',
       h('th', { scope: 'row' }, h('span', { class: 'lab-swatch', style: { background: `var(--c-${p.id})` } }), p.label),
       h('td', val(p.titer, p.titerBase, 1)),
       h('td', h('span', { class: 'lab-num', text: fix(p.yield, 3) }),
         h('span', { class: 'lab-theory', text: isNum(p.ofTheory) ? `${pct(p.ofTheory, 0)} of ${fix(p.theory, 3)}` : '' }), val(p.yield, p.yieldBase, 3)[1]),
-      h('td', val(p.productivity, p.productivityBase, 2))));
+      h('td', prodRange(p.id) ?? val(p.productivity, p.productivityBase, 2))));
     const cap = S.resolved.values['feeding.max_n_spikes'];
     const tile = (label, v, base, decimals, unit, extra) => h('div', { class: 'lab-tile' },
       h('span', { class: 'lab-tile__label', text: label }),
@@ -391,7 +408,10 @@ export function createLab(el, ctx) {
       h('details', { class: 'lab-basis' }, h('summary', { text: 'Theoretical yields' }),
         h('p', { class: 'lab-note', text: `Ethanol ${fix(THEORY.ethanol.value, 3)} g/g: ${THEORY.ethanol.basis}. Isobutanol ${fix(THEORY.isobutanol.value, 3)} g/g: ${THEORY.isobutanol.basis}. The model’s own stoichiometry along the pathway gives ${fix(THEORY.ethanol.model, 3)} and ${fix(THEORY.isobutanol.model, 3)} g/g; cells, acetate and respiration take the rest. Yields count all glucose added (charge and spikes); productivity is titer ÷ batch time.` })),
       h('div', { class: 'lab-tiles' },
-        tile('Batch time τ', r.tau, b.tau, 1, 'h'),
+        hv ? h('div', { class: 'lab-tile lab-tile--range' }, h('span', { class: 'lab-tile__label', text: 'Batch time τ' }),
+          h('span', { class: 'lab-tile__value' }, rangeText(hv.low.tau, hv.high.tau, 0), h('span', { class: 'lab-tile__unit', text: ' h' })),
+          h('span', { class: 'lab-tile__delta', text: 'not well defined' }))
+          : tile('Batch time τ', r.tau, b.tau, 1, 'h'),
         tile('Spikes fired', r.n_spikes, b.n_spikes, 0, '', isNum(cap) ? `of ${fix(cap, 0)} allowed` : null),
         tile('Final volume', r.volume_ratio, b.volume_ratio, 2, '× initial'),
         tile('O₂ taken up', r.cumulative_O2, b.cumulative_O2, 0, 'mmol/L'),
@@ -403,6 +423,7 @@ export function createLab(el, ctx) {
     statusEl.className = `lab-status lab-status--${rep.tone}`;
     statusEl.hidden = rep.tone === 'good' && !rep.advice.length && !notes.length;
     add(statusEl, h('p', { class: 'lab-status__text' }, h('b', { text: `${rep.label}. ` }), rep.text),
+      rep.harvest ? h('p', { class: 'lab-status__text lab-status__harvest', text: rep.harvest }) : null,
       rep.advice.length ? h('ul', { class: 'lab-status__advice' }, rep.advice.map((a) => h('li', { text: a }))) : null,
       notes.map((n) => h('p', { class: 'lab-note', text: n })));
   }

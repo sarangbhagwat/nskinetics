@@ -29,7 +29,7 @@ import raw from '../data/plant_data.json' with { type: 'json' };
 import { makeEquilibrium, makeBinodal, interp, yFromAlpha } from '../src/lab/dl_eq.js';
 import {
   designColumn, rminIntersection, rminPinch, operatingLines, stepStages, feedStage, totalReflux,
-  actualStages, towerHeight, STATUS, stageTable, nudgeQ, validity, minimumStagesSummary, COUNTING,
+  actualStages, towerHeight, STATUS, stageTable, nudgeQ, validity, minimumStagesSummary, COUNTING, MAX_STEPS_PER_SECTION,
 } from '../src/lab/dl_mt.js';
 import {
   listColumns, plantColumn, estimatePerformance, redesign, decanterAnalysis, sieveAnalysis,
@@ -211,9 +211,16 @@ test('the reflux trade-off: fewer stages and more duty as R/Rmin grows; Nmin bel
   }
 });
 
-test('infeasible and odd inputs return a status quickly instead of hanging or throwing', () => {
-  const pc = plantColumn(raw, raw.defaultScenario, ethanolRectifier(raw, raw.defaultScenario).id);
-  const t0 = Date.now();
+// 115,596 top-level equilibrium evaluations for these cases today (deterministic); the budget leaves
+// room for refinements but catches a loop that runs away (a hang would never return at all).
+const EVAL_BUDGET = 300000;
+test('infeasible and odd inputs return a status within a bounded amount of work instead of hanging or throwing', () => {
+  const pc0 = plantColumn(raw, raw.defaultScenario, ethanolRectifier(raw, raw.defaultScenario).id);
+  // Bounded by work, not by wall-clock time: every equilibrium evaluation (y, x, T, alpha, ...)
+  // goes through a counter, and the whole set of cases must stay under a fixed budget.
+  let calls = 0;
+  const eq = new Proxy(pc0.eq, { get(t, k) { const v = t[k]; return typeof v === 'function' ? (...a) => { calls++; return v.apply(t, a); } : v; } });
+  const pc = { ...pc0, eq };
   const cases = [
     [{ y_top: 0.95 }, STATUS.AZEOTROPE],
     [{ y_top: pc.eq.crossing }, STATUS.AZEOTROPE],
@@ -247,7 +254,10 @@ test('infeasible and odd inputs return a status quickly instead of hanging or th
   assert.ok([STATUS.TOO_MANY, STATUS.BELOW_MIN_REFLUX].includes(near.status), near.status);
   const st = stepStages(pc.eq, operatingLines({ ...pc.spec, R: 0.2 }), pc.spec);
   assert.ok(st.error === 'stall' || st.error === 'too_many');
-  assert.ok(Date.now() - t0 < 3000, 'infeasible cases took too long');
+  // stepping is capped per section, and the whole set stays within a fixed number of evaluations
+  assert.ok(st.x.length <= 2 * MAX_STEPS_PER_SECTION + 2, `stall stepped ${st.x.length}`);
+  assert.ok(!near.stages || near.stages.x.length <= 2 * MAX_STEPS_PER_SECTION + 2, `near-azeotrope stepped ${near.stages?.x.length}`);
+  assert.ok(calls > 0 && calls < EVAL_BUDGET, `${calls} equilibrium evaluations (budget ${EVAL_BUDGET})`);
 });
 
 test('azeotrope study: minimum stages grow without bound toward the azeotrope', () => {
