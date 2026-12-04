@@ -67,7 +67,8 @@ export function resultsAtRow(run, row) {
   };
 }
 
-const hours = (c) => (c.to - c.from < 0.5 ? `${(c.own.tau ?? (c.from + c.to) / 2).toFixed(1)} h` : `${c.from.toFixed(0)}–${c.to.toFixed(0)} h`);
+// a candidate stretch in words: one time where it is sharp (this run's own harvest, else its earliest row), a span otherwise
+const hours = (c) => (c.to - c.from < 0.5 ? `${(c.own.tau ?? c.from).toFixed(1)} h` : `${c.from.toFixed(0)}–${c.to.toFixed(0)} h`);
 
 /**
  * Is the batch time of this run well defined, and if not, what could it be?

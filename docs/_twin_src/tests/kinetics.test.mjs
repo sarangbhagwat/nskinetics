@@ -21,7 +21,12 @@
 // both read through tests/reference_io.mjs (NSK_REFERENCE_DIR=<dir> reads
 // freshly generated files from <dir> instead, before they replace the stored
 // ones). data/plant_data.json and data/fermentation_reference.json, written
-// by export_plant_data.py from the full flowsheet, are used when present.
+// by export_plant_data.py from the full flowsheet, are used too. All four
+// files are committed: a test whose file is missing FAILS with the name of
+// the file and how to regenerate it; none is skipped.
+//
+// The constants of the port are compared one by one, exactly, with the values
+// RoadRunner reports for the Antimony model ("model defaults equal ...").
 //
 // A negative control moves every rate constant by 0.1 % and requires the
 // comparison to fail. No test asserts a wall-clock time (see "Cost" below):

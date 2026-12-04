@@ -7,8 +7,11 @@
 //
 // Tests of the fermentation lab's pure logic (no DOM): input deltas and
 // couplings, strain levers, battery sizing against every scenario's exported
-// V406 design, the feeding-surface interpolation, playback frames, exports,
-// and every guided experiment in every scenario it applies to.
+// V406 design, the feeding-surface interpolation, batch times that are not
+// well defined (against flowsheet runs of the simulation-fidelity review),
+// the lab's batch against every simulated plant of the shipped surfaces,
+// playback frames, exports, and every guided experiment in every scenario it
+// applies to.
 //
 //   cd docs/_twin_src && node --test tests/lab.test.mjs
 import test from 'node:test';

@@ -19,6 +19,12 @@
 //   estimate      derived with a stated simplification, or interpolated
 //                 between simulated plants.
 // Better/worse verdicts are given only for flowsheet values.
+//
+// The battery of a changed batch comes from one of three sources, in this
+// order: the simulated plant of the feeding strategy where there is one (its
+// own fermentors, vessel size and batch time: flowsheet); both ends of the
+// range where the batch time is not well defined (analysis.js, harvestReport),
+// with no more/less verdict; otherwise the lab's estimate.
 import { h, clear, add } from './dom.js';
 import { fix, sig, pct, delta } from './fmt.js';
 import {
@@ -42,7 +48,7 @@ const tagEl = (kind) => (TAGS[kind] ? h('span', { class: `lab-tag lab-tag--${TAG
 // What the lab does between simulated plants, in the words the page uses (the README and the
 // About notes say the same): node values at nodes; between two nodes of the same discrete plant
 // state a labelled straight-line estimate with the two nodes as its bracket; nothing across a step.
-export const INTERPOLATION_NOTE = 'The last column is a straight-line estimate between the two simulated plants, which fire the same number of spikes and differ in no other step (number of fermentors, units in use). The true value was not simulated. It usually lies between the two plants (their values are printed under the estimate), but not always: in checks against flowsheet runs between simulated plants, price, IRR and operating cost did every time, while capital cost fell just outside the range in a few cases, and the straight-line value itself was up to a few percent off. No better/worse verdict is given for an estimate.';
+export const INTERPOLATION_NOTE = 'The last column is a straight-line estimate between the two simulated plants, which fire the same number of spikes and differ in no other step (number of fermentors, units in use). The true value was not simulated. It usually lies between the values of the two plants (printed under the estimate), but not always: in checks against flowsheet runs between simulated plants, price, IRR and operating cost did every time, while capital cost fell just outside in a few cases, and the straight-line value itself was up to a few percent off. No better/worse verdict is given for an estimate.';
 export const INTRO_NOTE = (nNodes) => `The plant was re-simulated with the full flowsheet at ${nNodes} feeding strategies (the grid below). Its response is not smooth: the spikes a batch absorbs and the number of fermentors change in whole steps, and cost steps with them. So a simulated plant is shown as such; between two simulated plants that differ in no such step a straight-line estimate is given, labelled as one, with the two plants as its range; across a step nothing is estimated.`;
 
 // discrete outcomes of a simulated plant, in words
