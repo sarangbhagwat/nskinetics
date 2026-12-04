@@ -221,7 +221,8 @@ function checkReferenceCase(c, t, repeats = 5) {
       if (!key) continue;                    // OUR_gated etc.: checked in the rate-law test
       assert.ok(out.series[key], `series ${key} is missing`);
       const jsAt = isRate ? (row) => out.series[key][row] * out.series.volume[row] : (row) => out.series[key][row];
-      const full = e.column_range?.[name];
+      const stored = e.column_range?.[name];
+      const full = stored && stored[0] !== null && stored[1] !== null ? stored : undefined;
       const { worst: w, at } = worstDeviation(jsAt, ref, c.rows, skip, 2e-6, full);
       compared++;
       if (w > worst) { worst = w; where = `${name} at t = ${c.t[at]} h`; }

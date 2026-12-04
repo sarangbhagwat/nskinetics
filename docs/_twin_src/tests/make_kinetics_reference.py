@@ -511,7 +511,10 @@ def run_case(V406, te_r, case, defaults):
         # With few stored rows the samples do not show a pool's peak or two spikes that
         # fall in one output row, so the whole run's range of every stored column and the
         # number of spikes behind each spike row are stored with them.
-        expected['column_range'] = {c: [_num(np.min(d[c]), 9), _num(np.max(d[c]), 9)] for c in wanted}
+        # (a productivity is undefined at t = 0: the range is over the defined rows)
+        finite = {c: np.asarray(d[c], dtype=float)[np.isfinite(np.asarray(d[c], dtype=float))] for c in wanted}
+        expected['column_range'] = {c: [_num(np.min(v), 9), _num(np.max(v), 9)] if len(v) else None
+                                    for c, v in finite.items()}
         expected['spike_counts'] = [int(round(counts[i] - counts[i - 1])) for i in spike_rows]
     return dict(
         id=case['id'],
@@ -541,10 +544,14 @@ def main(argv=None):
                         help='range audit: run the cases listed by '
                              'make_range_audit_cases.mjs and write '
                              'data/kinetics_range_audit.json (or --out)')
+    parser.add_argument('--fresh', action='store_true',
+                        help='with --audit: run every case again instead of keeping the '
+                             'stored runs whose inputs have not changed')
     args = parser.parse_args(argv)
     warnings.simplefilter('ignore')
     if args.audit:
-        return run_audit(args.audit, args.out if args.out != DEFAULT_OUT else DEFAULT_AUDIT_OUT)
+        return run_audit(args.audit, args.out if args.out != DEFAULT_OUT else DEFAULT_AUDIT_OUT,
+                         reuse=not args.fresh)
 
     V406, te_r = build_fermentor()
     r = te_r._te

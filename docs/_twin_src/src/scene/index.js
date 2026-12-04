@@ -664,6 +664,20 @@ export async function createScene(container, ctx) {
     labels.setTheme(name);
     restyle();
     invalidateAll();
+    // Colours the library bakes for the theme at build time (liquids coloured from the composition) only
+    // change with a rebuild: make the equipment afresh in the background, a few units per frame.
+    switching = switching.then(async () => {
+      if (disposed) return;
+      await plant.build(plant.scenario, yieldNow);
+      if (disposed) return;
+      restyle();
+      refreshLabels();
+      applySelection();
+      applyHover();
+      applyCutaway();
+      env.shadowDirty = true;
+      invalidateAll();
+    }).catch((err) => console.error('[scene] theme rebuild failed', err));
   }
   // the UI may set <html data-theme> in its own handler of the same event: look after all handlers ran
   on('state:theme', () => queueMicrotask(applyTheme));
