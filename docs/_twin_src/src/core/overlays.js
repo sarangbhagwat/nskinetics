@@ -124,7 +124,11 @@ export function overlayScale(mode = state.overlay, scenarioId = state.scenario) 
     let max = values.length ? Math.max(...values) : 1;
     if (def.fixed) [min, max] = def.fixed;
     if (def.type === 'diverging') { const m = Math.max(Math.abs(min), Math.abs(max)) || 1; min = -m; max = m; }
+    // A log scale spans at most four decades; smaller values take the colour
+    // of the minimum and the legend marks its first tick with "≤".
+    const dataMin = min;
     if (def.log) min = Math.max(min, max / 1e4);
+    const clippedBelow = def.log && dataMin < min ? values.filter((v) => v < min).length : 0;
     if (!(max > min)) max = min + 1;
     // Diverging scales use a signed square root so small duties stay visible
     // next to the boiler; log scales are for quantities spanning decades.
@@ -135,7 +139,8 @@ export function overlayScale(mode = state.overlay, scenarioId = state.scenario) 
       : def.log ? min * (max / min) ** u : def.sqrt ? min + (max - min) * u * u : min + (max - min) * u);
     const colorOf = (v) => (v == null || Number.isNaN(v) ? null : def.ramp(pos(v)));
     scale = { min, max, log: !!def.log, transform: def.type === 'diverging' ? 'signed-sqrt' : def.log ? 'log' : def.sqrt ? 'sqrt' : 'linear', colorOf,
-      ticks: [0, 0.25, 0.5, 0.75, 1].map((u) => ({ value: inv(u), label: def.format(inv(u)), color: def.ramp(u) })) };
+      clippedBelow,
+      ticks: [0, 0.25, 0.5, 0.75, 1].map((u) => ({ value: inv(u), label: `${u === 0 && clippedBelow ? '≤ ' : ''}${def.format(inv(u))}`, color: def.ramp(u) })) };
   }
   const out = { id: def.id, label: def.label, units: def.units ?? '', type: def.type, target: def.target,
     description: def.description, categories: def.categories ?? null, format: def.format,

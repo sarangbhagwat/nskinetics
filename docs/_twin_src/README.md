@@ -42,8 +42,14 @@ Regenerate the data (a few minutes per scenario; one simulating process at a
 time, see `docs/source/case_studies/isobutanol/running_analyses.rst`):
 
 ```bash
+pip install -e ".[isobutanol]" simplesbml
 python docs/_twin_src/export_plant_data.py
 ```
+
+The kinetic model imports `simplesbml`, which the `isobutanol` extra does not
+list. The export was made with `biosteam` 2.54.0 and `thermosteam` 0.54.2
+(`biosteam` 2.54.0 does not import with `thermosteam` 0.55); `meta.versions`
+in the data file records the versions used.
 
 ## Conventions
 
@@ -370,7 +376,9 @@ export function registerDistillationLab(ctx)
   fractions) or `signed-sqrt` (heat duty); ticks are spaced on that scale.
   `heat_duty` covers process units only: utility facilities (`units[].facility`)
   return `null`, and a duty flagged `extra.heat_utilities_counted_twice` is
-  counted once. A `null` value means "not applicable" and is drawn in the
+  counted once. Log scales span at most four decades: `clippedBelow` counts
+  the values under `min`, which take the minimum's colour, and the first tick
+  label then starts with "≤". A `null` value means "not applicable" and is drawn in the
   scene's neutral colour.
 - **Tokens.** `src/ui/tokens.css` defines every design token of section 5 for
   both themes (light in bare `:root`, dark under

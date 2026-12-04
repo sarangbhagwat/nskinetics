@@ -120,7 +120,8 @@ the data from the flowsheet and rebuild the page:
 
 .. code-block:: bash
 
-   python docs/_twin_src/export_plant_data.py   # needs the isobutanol extra; about 45 min with the feeding surfaces
+   pip install -e ".[isobutanol]" simplesbml      # the kinetic model imports simplesbml, which the extra does not list
+   python docs/_twin_src/export_plant_data.py   # about 45 min with the feeding surfaces
    cd docs/_twin_src
    npm install
    npm test
