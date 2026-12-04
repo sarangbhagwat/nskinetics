@@ -308,3 +308,15 @@ test('CSV export of a construction', () => {
   assert.match(lines[0], /^stage_from_top,/);
   assert.equal(validity(pc.design.stages, pc.spec).valid, pc.extra.mccabe_thiele_valid);
 });
+
+test('predict-then-check questions: 5-8 per scenario, every number finite', async () => {
+  const { buildQuestions } = await import('../src/lab/dl_questions.js');
+  for (const sid of Object.keys(raw.scenarios)) {
+    const qs = buildQuestions(raw, sid);
+    assert.ok(qs.length >= 5 && qs.length <= 8, `${sid}: ${qs.length} questions`);
+    for (const q of qs) {
+      assert.ok(q.prompt && q.answer, `${sid} ${q.id}: prompt and answer`);
+      assert.doesNotMatch(q.prompt + q.answer, /NaN|undefined|Infinity|null/, `${sid} ${q.id}`);
+    }
+  }
+});

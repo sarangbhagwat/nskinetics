@@ -1,0 +1,27 @@
+/* NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+   Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+   This module is under the MIT open-source license. See
+   https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE for license details.
+
+   Dev harness of the distillation lab (stub shell; not shipped). */
+html, body { height: auto; min-height: 100%; margin: 0; overflow: auto; }
+body { background: var(--bg); color: var(--text); font: 13px/1.4 var(--font-ui);
+  --line: color-mix(in srgb, var(--border) 70%, transparent); --fs-xs: 11px; --fs-sm: 12px; }
+#twin-boot { display: none; }
+.dd-top { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 10px; background: var(--surface); border-bottom: 1px solid var(--border); font-size: 12px; }
+.dd-top label { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+.dd-top select, .dd-top button { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 2px 6px; min-height: 24px; }
+.dd-main { display: flex; align-items: flex-start; gap: 12px; padding: 0; }
+.dd-panel { flex: none; width: 420px; max-width: 100%; background: var(--surface); border-right: 1px solid var(--border); min-height: 100vh; }
+.dd-panel__head { padding: 8px 12px; border-bottom: 1px solid var(--border); font-weight: 700; }
+.dd-panel .tw-ws { padding: 0; }
+.dd-side { flex: 1; min-width: 0; padding: 12px; display: grid; gap: 12px; }
+.dd-card { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 10px; }
+.dd-card h2 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.dd-log { margin: 0; font: 11px/1.45 var(--font-mono); white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow: auto; }
+.dd-toasts { position: fixed; right: 12px; bottom: 12px; display: grid; gap: 6px; z-index: 30; }
+.dd-toast { padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 6px; box-shadow: var(--shadow); max-width: 320px; }
+.dd-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgba(0, 0, 0, .4); }
+.dd-dialog { width: min(560px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+body.dd-phone .dd-side { display: none; }
+body.dd-phone .dd-panel { width: 100%; border-right: 0; }

@@ -155,7 +155,11 @@ export function estimatePerformance(pc, d) {
   const condensed = pc.partial ? d.R * D : (d.R + 1) * D;
   const Qc = cal.lambda != null ? -cal.lambda * condensed : null;
   const dq = (d.q - cal.q);
-  const Qr = cal.lambda != null ? cal.Qr + (Math.abs(Qc) - Math.abs(cal.Qc)) + dq * pc.feed.F_mol * cal.lambda : null;
+  const Qr0 = cal.lambda != null ? cal.Qr + (Math.abs(Qc) - Math.abs(cal.Qc)) + dq * pc.feed.F_mol * cal.lambda : null;
+  // a hot (vapour) feed can bring more vapour than the column boils up: the balance then asks
+  // for a negative reboiler duty, i.e. these specifications cannot be met with this feed
+  const reboilerNone = Qr0 != null && Qr0 <= 0;
+  const Qr = reboilerNone ? null : Qr0;
   const Vtop = (d.R + 1) * D;
   const Vboil = cal.Vboil != null ? cal.Vboil + (Vtop - cal.Vtop) + dq * pc.feed.F_mol : null;
   const ratio = Math.max(Vtop / cal.Vtop, Vboil != null && cal.Vboil > 0 ? Vboil / cal.Vboil : 0);
@@ -166,7 +170,7 @@ export function estimatePerformance(pc, d) {
     Qc, Qr, Qc_MW: Qc != null ? Qc / KJH_PER_MW : null, Qr_MW: Qr != null ? Qr / KJH_PER_MW : null,
     diameter, Nactual: Nact, height: Nact != null ? towerHeight(Nact, cal.TS) : null,
     w_top: massFrac(xD, pc.MW[0], pc.MW[1]), w_bot: massFrac(xB, pc.MW[0], pc.MW[1]),
-    boilupNegative: Vboil != null && Vboil <= 0,
+    boilupNegative: Vboil != null && Vboil <= 0, reboilerNone, Qr_balance: Qr0,
   };
 }
 

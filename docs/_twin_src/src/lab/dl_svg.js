@@ -209,19 +209,36 @@ export function mccabeChart(container, { onFocusStep } = {}) {
     const xT = dm.log ? logTicksOf(dm.x[0], dm.x[1]) : ticks(dm.x[0], dm.x[1], W < 330 ? 4 : 5);
     const yT = dm.log ? logTicksOf(dm.y[0], dm.y[1]) : ticks(dm.y[0], dm.y[1], 5);
     drawAxes(svg, { x, y, W, H, m, xTicks: xT, yTicks: yT, xFmt: (v) => tickLabel(v, dm.log), yFmt: (v) => tickLabel(v, dm.log),
-      xLabel: `x, liquid mole fraction ${model.lk}${W < 330 ? '' : ` (${model.lk}+${model.hk} basis)`}`,
-      yLabel: `y, vapour mole fraction ${model.lk}` });
+      xLabel: `x, liquid mole fraction ${model.lk.toLowerCase()}${W < 330 ? '' : ` (${model.lk.toLowerCase()} + ${model.hk.toLowerCase()} basis)`}`,
+      yLabel: `y, vapour mole fraction ${model.lk.toLowerCase()}` });
     const plot = s('g', { 'clip-path': `url(#${clipId})` });
     svg.appendChild(plot);
     const annot = s('g', { class: 'dl-mt__annots' });
     const X0 = m.l + 3, X1 = m.l + W - 3;
+    // labels are placed in priority order; one that would overlap an earlier one is nudged up or down
+    const placed = [];
+    const put = (t) => {
+      const w = (t.textContent?.length ?? 0) * 5.6, a = t.getAttribute('text-anchor');
+      const lx = Number(t.getAttribute('x')), y0 = Number(t.getAttribute('y'));
+      const left = a === 'end' ? lx - w : a === 'middle' ? lx - w / 2 : lx;
+      const hits = (yy) => placed.some((b) => left < b.r && left + w > b.l && yy - 9 < b.b && yy + 2 > b.t);
+      let yy = y0;
+      for (const dy of [0, -12, 12, -24, 24]) {
+        const c = y0 + dy;
+        if (c - 9 < m.t || c + 2 > m.t + H) continue;
+        if (!hits(c)) { yy = c; break; }
+      }
+      t.setAttribute('y', String(yy));
+      placed.push({ l: left, r: left + w, t: yy - 9, b: yy + 2 });
+      annot.appendChild(t);
+    };
     // two-liquid band
     if (model.gap) {
       const [a, b] = model.gap;
       const xa = x(Math.max(a, dm.x[0])), xb = x(Math.min(b, dm.x[1]));
       if (xb > xa) {
         plot.appendChild(s('rect', { x: xa, y: m.t, width: xb - xa, height: H, fill: `url(#${clipId}-hatch)`, class: 'dl-mt__gap' }));
-        annot.appendChild(label((xa + xb) / 2, m.t + 12, 'two liquids', { cls: 'dl-svg__annot dl-svg__annot--muted', anchor: 'middle', x0: X0, x1: X1 }));
+        put(label((xa + xb) / 2, m.t + 12, 'two liquids', { cls: 'dl-svg__annot dl-svg__annot--muted', anchor: 'middle', x0: X0, x1: X1 }));
       }
     }
     // sample points for curves
@@ -270,9 +287,10 @@ export function mccabeChart(container, { onFocusStep } = {}) {
             const cls = `dl-mt__pt${j > meaningful ? ' is-doubtful' : ''}${j === focus ? ' is-focus' : ''}`;
             g.appendChild(markerAt(isFeed ? 'diamond' : 'circle', px, py, isFeed ? `${cls} dl-mt__pt--feed` : cls, isFeed ? 3.4 : 2.6));
           }
-          if (d.feed?.index && d.feed.index <= lim && st.y[d.feed.index] != null) {
+          const inView = (a, b) => a >= dm.x[0] && a <= dm.x[1] && b >= dm.y[0] && b <= dm.y[1];
+          if (d.feed?.index && d.feed.index <= lim && st.y[d.feed.index] != null && inView(st.x[d.feed.index - 1], st.y[d.feed.index])) {
             const j = d.feed.index;
-            annot.appendChild(label(x(st.x[j - 1]) - 7, y(st.y[j]) - 6, `feed, stage ${d.feed.fromTop}`, { anchor: 'end', x0: X0, x1: X1 }));
+            put(label(x(st.x[j - 1]) - 7, y(st.y[j]) - 6, `feed, stage ${d.feed.fromTop}`, { anchor: 'end', x0: X0, x1: X1 }));
           }
         }
       }
@@ -284,21 +302,27 @@ export function mccabeChart(container, { onFocusStep } = {}) {
     const sp = model.design.spec;
     const marks = [['x_B', sp.x_bot], ['z_F', sp.zf], ['x_D', sp.y_top]];
     for (const [name, v] of marks) {
-      if (!(v >= dm.x[0] && v <= dm.x[1])) continue;
+      if (!(v >= dm.x[0] && v <= dm.x[1] && v >= dm.y[0] && v <= dm.y[1])) continue;
       plot.appendChild(markerAt('square', x(v), y(v), 'dl-mt__spec', 3));
-      annot.appendChild(label(x(v) + 6, y(v) + 13, `${name} ${fmtc(v)}`, { x0: X0, x1: X1 }));
+      // near the origin the label goes above the point, clear of the axis ticks
+      const low = y(v) > m.t + H - 18;
+      const text = `${name} ${fmtc(v)}`, w = text.length * 5.6;
+      let lx = x(v) + 6, ly = low ? y(v) - 7 : y(v) + 13;
+      // near the right edge: slide the label left but keep it below y = x, clear of the staircase
+      if (!low && lx + w > X1) { lx = Math.max(X0, X1 - w); ly = Math.max(ly, y(Math.max(x.inv(lx), dm.y[0])) + 12); }
+      put(label(lx, ly, text, { x0: X0, x1: X1 }));
     }
     // azeotrope
     const az = model.azeotrope;
-    if (az && az.x >= dm.x[0] && az.x <= dm.x[1]) {
+    if (az && az.x >= dm.x[0] && az.x <= dm.x[1] && az.x >= dm.y[0] && az.x <= dm.y[1]) {
       plot.appendChild(markerAt('ring', x(az.x), y(az.x), 'dl-mt__az', 3.4));
-      annot.appendChild(label(x(az.x) - 7, y(az.x) - 8, az.label, { anchor: 'end', x0: X0, x1: X1, cls: 'dl-svg__annot dl-svg__annot--bad' }));
+      put(label(x(az.x) - 7, y(az.x) - 8, az.label, { anchor: 'end', x0: X0, x1: X1, cls: 'dl-svg__annot dl-svg__annot--bad' }));
     }
     // pinch
     const p = model.design.pinchMark;
-    if (p && p.x >= dm.x[0] && p.x <= dm.x[1]) {
+    if (p && p.x >= dm.x[0] && p.x <= dm.x[1] && p.y >= dm.y[0] && p.y <= dm.y[1]) {
       plot.appendChild(markerAt('cross', x(p.x), y(p.y), 'dl-mt__pinch', 5));
-      annot.appendChild(label(x(p.x) + 8, y(p.y) + 14, 'pinch', { x0: X0, x1: X1, cls: 'dl-svg__annot dl-svg__annot--bad' }));
+      put(label(x(p.x) + 8, y(p.y) + 14, 'pinch', { x0: X0, x1: X1, cls: 'dl-svg__annot dl-svg__annot--bad' }));
     }
     svg.appendChild(annot);
     svg.setAttribute('aria-label', model.title ?? 'McCabe-Thiele diagram');
@@ -388,7 +412,8 @@ export function mccabeChart(container, { onFocusStep } = {}) {
  *   tie?: {T, xa, xo, z, label}                        decanter tie line with the feed point
  *   azeotrope?: {x, T, label}
  *   stages?: [{x, y, T, n}]                            stage liquids and vapours (first species)
- *   Trange?: [lo, hi] (K), title
+ *   curves?: [{pts: [[x, T]], cls}]                  extra curves (e.g. the single-liquid bubble curve)
+ *   stageLabels?: [bottom, top], Trange?: [lo, hi] (K), title
  * }
  */
 export function txyChart(container) {
@@ -434,6 +459,7 @@ export function txyChart(container) {
       const mid = aq[Math.floor(aq.length * 0.35)];
       if (mid) annot.appendChild(label(x((mid[0] + org[Math.floor(org.length * 0.35)][0]) / 2), y(C(mid[1])), 'two liquids (L₁ + L₂)', { anchor: 'middle', x0: X0, x1: X1, cls: 'dl-svg__annot dl-svg__annot--muted' }));
     }
+    for (const c of model.curves ?? []) plot.appendChild(s('path', { d: P(c.pts), class: c.cls }));
     plot.appendChild(s('path', { d: P(model.bubble), class: 'dl-txy__bubble' }));
     plot.appendChild(s('path', { d: P(model.dew), class: 'dl-txy__dew' }));
     // region labels
@@ -443,7 +469,7 @@ export function txyChart(container) {
       const f = model.flat;
       plot.appendChild(s('path', { d: P([[f.xa, f.T], [f.xo, f.T]]), class: 'dl-txy__flat' }));
       for (const [a, cls] of [[f.xa, 'dl-txy__pt'], [f.xo, 'dl-txy__pt'], [f.y, 'dl-txy__pt dl-txy__pt--v']]) plot.appendChild(markerAt(a === f.y ? 'diamond' : 'circle', x(a), y(C(f.T)), cls, 3.2));
-      annot.appendChild(label(x(f.y), y(C(f.T)) - 8, `heteroazeotrope ${C(f.T).toFixed(1)} °C, y = ${f.y.toFixed(3)}`, { anchor: 'middle', x0: X0, x1: X1, cls: 'dl-svg__annot dl-svg__annot--bad' }));
+      annot.appendChild(label(x(f.y), y(C(f.T)) + 28, `heteroazeotrope ${C(f.T).toFixed(1)} °C, y = ${f.y.toFixed(3)}`, { anchor: 'middle', x0: X0, x1: X1, cls: 'dl-svg__annot dl-svg__annot--bad' }));
       annot.appendChild(label(x(f.xa) + 2, y(C(f.T)) + 14, `L₁ ${f.xa.toFixed(3)}`, { x0: X0, x1: X1 }));
       annot.appendChild(label(x(f.xo) + 4, y(C(f.T)) + 14, `L₂ ${f.xo.toFixed(3)}`, { x0: X0, x1: X1 }));
     }

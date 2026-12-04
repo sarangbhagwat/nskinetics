@@ -87,7 +87,7 @@ export function stagesCSV(d, pc, { label = 'design', scenario = '' } = {}) {
   const [LK, HK] = pc.LHK;
   const lines = [
     `# ${pc.unit.label} ${pc.unit.name}; scenario ${scenario}; ${label}`,
-    `# One row per equilibrium step (top first). BioSTEAM counts N = steps + 1 = ${d.N} theoretical stages and numbers step j from the reboiler as stage N - j from the top; light key ${LK}, heavy key ${HK}; mole fractions on a ${LK}+${HK} basis`,
+    `# One row per equilibrium step (top first). BioSTEAM counts N = steps + 1 = ${d.N} theoretical stages and numbers step j from the reboiler as stage N - j from the top; light key ${LK}, heavy key ${HK}; mole fractions on the ${LK}+${HK} basis`,
     `# x_D=${d.spec.y_top}, x_B=${d.spec.x_bot}, z_F=${d.spec.zf}, q=${d.q}, R=${d.R}, Rmin=${d.Rmin}, N=${d.N}, feed stage from top=${d.feed?.fromTop ?? ''}${d.valid === false ? `; not a textbook construction: ${d.reason}` : ''}`,
     'stage_from_top,step_from_reboiler,section,x_liquid,y_vapour,T_K,w_liquid_mass_fraction,x_next_on_operating_line',
   ];
