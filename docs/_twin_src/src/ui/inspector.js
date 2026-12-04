@@ -672,7 +672,7 @@ export function createInspector(el, ctx, ui, { close }) {
     wrap.appendChild(h('div', { class: 'tw-ident' },
       h('h2', { class: 'tw-ident__name', text: 'Whole plant' }),
       h('p', { class: 'tw-ident__role', text: sc.description ?? '' }),
-      h('p', { class: 'tw-hint' }, icon('info'), h('span', { text: 'Click equipment or a pipe in the 3D view, or pick one in Explore, to inspect it here.' }))));
+      h('p', { class: 'tw-hint' }, icon('info'), h('span', { text: ui.has3D === false ? 'Pick a unit, stream or area in Explore to inspect it here.' : 'Click equipment or a pipe in the 3D view, or pick one in Explore, to inspect it here.' }))));
 
     const flowTable = (items, kind) => sortableTable([
       { key: 'name', label: kind === 'feed' ? 'Feed' : 'Product', header: true, get: (r) => r.name, render: (r) => streamBtn(r.id) },
