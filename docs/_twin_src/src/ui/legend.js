@@ -45,12 +45,12 @@ export function createLegend(host, ctx, ui) {
       'data-tip': collapsed ? 'Show the legend' : 'Fold the legend' },
     icon('layers'),
     h('span', { class: 'tw-legend__title' }, h('span', { class: 'tw-sr', text: 'Legend: ' }), title),
-    scale && scale.transform && scale.transform !== 'linear' ? h('span', { class: 'tw-legend__badge', text: TRANSFORM_NOTE[scale.transform] }) : null,
     icon(collapsed ? 'chevronUp' : 'chevronDown', 'tw-legend__chev'));
     head.addEventListener('click', () => { collapsed = !collapsed; userSet = true; store.set('tw.legend.collapsed', collapsed); render(); box.querySelector('.tw-legend__head')?.focus(); });
     box.appendChild(head);
     box.classList.toggle('is-collapsed', collapsed);
     if (collapsed) return;
+    if (scale?.transform && scale.transform !== 'linear') box.appendChild(h('span', { class: 'tw-legend__badge', text: TRANSFORM_NOTE[scale.transform] ?? `${scale.transform} scale` }));
 
     if (!scale) {
       const pl = pipeLegend();

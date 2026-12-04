@@ -11,7 +11,7 @@ import * as THREE from 'three';
 import * as F from '../fittings.js';
 import * as G from '../primitives.js';
 import { clamp } from '../design.js';
-import { colorOf } from '../materials.js';
+import { chemicalKey, mixColor } from '../materials.js';
 
 const TAU = Math.PI * 2;
 
@@ -49,6 +49,37 @@ function mergeSimple(parts) {
   return out;
 }
 
+const MW = { water: 18.015, ethanol: 46.07, isobutanol: 74.12 };
+const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null);
+
+/**
+ * What the liquid in a column is made of, from the BioSTEAM results of a
+ * binary column (`extra.LHK` and the light-key fractions of both products):
+ * palette keys of the light and heavy key, the light key's mass fraction in
+ * the distillate and in the bottoms, and `at(f)` = its mass fraction on the
+ * tray at height fraction f (0 = bottom tray, 1 = top tray), which follows
+ * the stage-by-stage profile when the design has one.
+ */
+function columnLiquids(ex) {
+  const lhk = Array.isArray(ex.LHK) && ex.LHK.length === 2 ? ex.LHK : ['Ethanol', 'Water'];
+  const [lk, hk] = lhk;
+  const known = Array.isArray(ex.LHK) && ex.LHK.length === 2;
+  const mL = MW[String(lk).toLowerCase()] ?? 60, mH = MW[String(hk).toLowerCase()] ?? 18;
+  const toW = (x) => (x * mL) / (x * mL + (1 - x) * mH);
+  const xTop = num(ex[`distillate_x_${lk}`]) ?? num(ex.y_top);
+  const xBot = num(ex[`bottoms_x_${lk}`]) ?? num(ex.x_bot);
+  const wTop = num(ex[`distillate_w_${lk}`]) ?? (xTop != null ? toW(xTop) : 0.9);
+  const wBot = num(ex[`bottoms_w_${lk}`]) ?? (xBot != null ? toW(xBot) : 0.001);
+  const xs = Array.isArray(ex.stages?.x) && ex.stages.x.length > 1 && ex.stages.x.every((v) => num(v) != null) ? ex.stages.x : null;
+  const at = (f) => {
+    if (!xs) return wBot + (wTop - wBot) * f;
+    const u = clamp(f, 0, 1) * (xs.length - 1), i = Math.min(xs.length - 2, Math.floor(u));
+    const x = xs[i] + (xs[i + 1] - xs[i]) * (u - i);
+    return clamp(toW(clamp(x, 0, 1)), Math.min(wBot, wTop), Math.max(wBot, wTop));
+  };
+  return { lk, hk, keyL: chemicalKey(lk), keyH: chemicalKey(hk), wTop, wBot, at, known, profile: !!xs };
+}
+
 // ------------------------------------------------------ distillation_column
 /**
  * Trayed distillation column.
@@ -56,8 +87,15 @@ function mergeSimple(parts) {
  * Sized from the BioSTEAM design: Diameter, Height (tangent to tangent) and
  * Actual stages; the feed nozzle sits at the feed tray (Theoretical feed
  * stage / Theoretical stages, counted from the top as BioSTEAM does).
- * Ports: in 0 feed (at the feed tray), out 0 distillate (reflux drum),
- * out 1 bottoms (reboiler).
+ * Ports: in 0 feed (at the feed tray), out 0 distillate, out 1 bottoms
+ * (reboiler). With a total condenser the distillate is liquid, taken from
+ * the reflux pump discharge; with a partial condenser
+ * (`extra.partial_condenser`) it leaves as vapour from the top of the reflux
+ * drum and the pump returns all of the condensate as reflux.
+ *
+ * Cutaway: every tray of the design; the liquid on the trays, in the sump
+ * and in the reflux drum is coloured by its composition (light key / heavy
+ * key of the column, from the stage profile and the product compositions).
  */
 export function distillation_column(b, d) {
   const rectD = d.num('Rectifier diameter', 'length', 0);
@@ -71,7 +109,7 @@ export function distillation_column(b, d) {
     || Math.max(8, Math.round(H * 0.85 / 0.5));
   const feedTheo = d.count(['Theoretical feed stage'], 0, 0);
   const feedFrac = nTheo > 0 && feedTheo > 0 ? clamp(feedTheo / nTheo, 0.05, 0.95) : 0.5;
-  const drawn = Math.min(n, b.hi ? 72 : 40);
+  const drawn = Math.min(n, 150);                               // every tray of the design (cap far above any real column)
   const feedTray = clamp(Math.round(feedFrac * n), 1, n);       // counted from the top
   const r = D / 2;
 
@@ -143,9 +181,18 @@ export function distillation_column(b, d) {
   const pdx = xp + 1.5 * 0.3, pdz = -1.5 * 0.16 * 0.45, pdy = pumpTop.top;
   const yRef = trayY(1) + spacing * 0.6;
   b.pipe([[pdx, pdy, pdz], [pdx, lv1 - 0.6, pdz], [pdx, lv1 - 0.6, -1.0], [r + 0.5, lv1 - 0.6, -1.0], [r + 0.5, yRef, -1.0], [r * 0.72, yRef, -r * 0.72 - 0.0]], 0.08, 'pipe', { bend: 0.2 });
-  const rdist = clamp(D * 0.05, 0.08, 0.18);
-  b.pipe([[pdx, lv1 - 0.6, pdz], [sx1 + 0.35, lv1 - 0.6, pdz]], rdist, 'pipe');
-  b.port('out', [sx1 + 0.35, lv1 - 0.6, pdz], [1, 0, 0], { r: rdist, index: 0 });
+  const partial = d.extra.partial_condenser === true;
+  if (partial) {
+    // partial condenser: the uncondensed overhead is the product and leaves the drum as vapour
+    const rvd = clamp(D * 0.09, 0.12, 0.3);
+    const xv = xd0 + (Ld - 0.4) * 0.9, yv = yDrum + rd + 0.25 + rvd;
+    b.pipe([[xv, yDrum + rd - 0.02, 0], [xv, yv, 0], [sx1 + 0.35, yv, 0]], rvd, 'insulation', { bend: rvd * 1.6 });
+    b.port('out', [sx1 + 0.35, yv, 0], [1, 0, 0], { r: rvd, index: 0 });
+  } else {
+    const rdist = clamp(D * 0.05, 0.08, 0.18);
+    b.pipe([[pdx, lv1 - 0.6, pdz], [sx1 + 0.35, lv1 - 0.6, pdz]], rdist, 'pipe');
+    b.port('out', [sx1 + 0.35, lv1 - 0.6, pdz], [1, 0, 0], { r: rdist, index: 0 });
+  }
 
   // ---- kettle reboiler at grade on the north (-Z) side
   const rk = clamp(D * 0.36, 0.5, 1.1), Lk = clamp(D * 2.2, 3.2, 6.5);
@@ -170,40 +217,51 @@ export function distillation_column(b, d) {
   b.port('out', [xbo, yb, zk], [1, 0, 0], { r: rl * 0.8, index: 1 });
   b.restPorts('out', (k) => ({ pos: [r * Math.cos(-0.6 - k * 0.3), yFeed + spacing * 4 * (k + 1), r * Math.sin(-0.6 - k * 0.3)], dir: [Math.cos(-0.6 - k * 0.3), 0, Math.sin(-0.6 - k * 0.3)], r: rf * 0.8 }));
 
-  b.info = { diameter: D, height: H, stages: n, drawnTrays: drawn, feedTray, feedFraction: feedFrac, traySpacing: spacing };
-  if (drawn < n) b.notes.push(`${n} actual stages; ${drawn} trays drawn.`);
+  const liq = columnLiquids(d.extra);
+  b.info = {
+    diameter: D, height: H, stages: n, drawnTrays: drawn, feedTray, feedFraction: feedFrac, traySpacing: spacing,
+    condenser: partial ? 'partial' : 'total', lightKey: liq.lk, heavyKey: liq.hk, distillateLightKeyMassFraction: liq.wTop, bottomsLightKeyMassFraction: liq.wBot,
+  };
+  if (drawn < n) b.notes.push(`${drawn} of ${n} trays drawn.`);
+  else b.notes.push(`All ${n} trays of the design are drawn in the cutaway.`);
+  b.notes.push(partial
+    ? 'Partial condenser: only the reflux is condensed. The product leaves the reflux drum as vapour.'
+    : 'Total condenser: all the overhead vapour is condensed. Part returns as reflux, the rest is the liquid product.');
+  b.notes.push(liq.known
+    ? `Liquid colours in the cutaway show composition: ${String(liq.lk).toLowerCase()} is ${Math.round(liq.wTop * 100)} % by mass at the top and ${liq.wBot < 0.005 ? 'almost absent' : `${Math.round(liq.wBot * 100)} %`} at the bottom; the rest is ${String(liq.hk).toLowerCase()}.`
+    : 'This column is not in use in this scenario, so it is drawn with default sizes and liquid colours.');
+  b.notes.push('The condenser, reflux drum and reboiler are drawn at typical proportions to the column; the simulation reports only their heat duties.');
   b.labelAnchor = G.V(0, v.yTop + 1.8, 0);
 
   // ---- internals
   b.internals((c) => {
     const step = n / drawn;
     const sp = spacing * step;
-    const mats = [], liq = [], colors = [], liqColors = [];
+    const mats = [], liqMats = [], colors = [], liqColors = [];
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(1, 1, 1);
     const feedDrawn = clamp(Math.round(feedTray / step), 1, drawn);
-    // liquid tint: ethanol/organic-rich (pale amber) at the top to water (blue) at the bottom
-    const top = colorOf('organic', c.theme), bot = colorOf('water', c.theme);
+    // liquid tint by composition: light key / heavy key mass fraction on each tray
+    const cTop = mixColor(liq.keyL, liq.keyH, liq.wTop, c.theme), cBot = mixColor(liq.keyL, liq.keyH, liq.wBot, c.theme);
     for (let i = 1; i <= drawn; i++) {
       const y = zoneTop - (i - 0.5) * sp;
       q.setFromAxisAngle(G.UP, i % 2 ? 0 : Math.PI);
       mats.push(m.compose(new THREE.Vector3(0, y, 0), q, s).clone());
-      liq.push(m.compose(new THREE.Vector3(0, y + 0.02, 0), q, s).clone());
+      liqMats.push(m.compose(new THREE.Vector3(0, y + 0.02, 0), q, s).clone());
       const isFeed = i === feedDrawn;
       colors.push(isFeed ? [1.0, 0.42, 0.08] : (i < feedDrawn ? [1, 1, 1] : [0.86, 0.9, 0.95]));
-      const t = (i - 1) / Math.max(1, drawn - 1);
-      liqColors.push([top[0] + (bot[0] - top[0]) * t, top[1] + (bot[1] - top[1]) * t, top[2] + (bot[2] - top[2]) * t]);
+      liqColors.push(mixColor(liq.keyL, liq.keyH, liq.at(drawn > 1 ? 1 - (i - 1) / (drawn - 1) : 1), c.theme).rgb);
     }
     c.instanced(trayGeometry(r, sp), 'stainless', mats, { colors });
     const film = G.plate(G.chordDisc(r * 0.96, r * 0.62), Math.min(0.05, sp * 0.2));
-    c.instanced(film, 0xffffff, liq, { glass: true, alpha: 0.55, colors: liqColors });
+    c.instanced(film, 0xffffff, liqMats, { glass: true, alpha: 0.6, colors: liqColors });
     // feed pipe (accent) onto the feed tray, sump liquid, reboiler return baffle
     const yf = zoneTop - (feedDrawn - 0.5) * sp + sp * 0.55;
     c.rod([-r, yf, 0], [r * 0.3, yf, 0], rf * 0.7, 'accent');
     c.torus(0, yf, 0, r * 0.985, 0.04, 'accent', { seg: c.seg(r) });
-    F.liquid(c, 0, yT - v.depthBottom * 0.2, 0, r * 0.96, H * 0.06 + v.depthBottom * 0.2, 'water', 0.6);
-    c.cyl(0, yT - v.depthBottom * 0.55, 0, r * 0.8, v.depthBottom * 0.36, 'water', { layer: 'glass', alpha: 0.6, rTop: r * 0.955 });
-    // condensed overhead in the reflux drum (about half full)
-    c.add(G.segmentSlab(rd * 0.96, -rd * 0.96, 0, Ld - 0.4).translate(xd0 + (Ld - 0.4) / 2, yDrum, 0), 'organic', { layer: 'glass', alpha: 0.5 });
+    F.liquid(c, 0, yT - v.depthBottom * 0.2, 0, r * 0.96, H * 0.06 + v.depthBottom * 0.2, cBot.hex, 0.66);
+    c.cyl(0, yT - v.depthBottom * 0.55, 0, r * 0.8, v.depthBottom * 0.36, cBot.hex, { layer: 'glass', alpha: 0.66, rTop: r * 0.955 });
+    // condensed overhead in the reflux drum (about half full; a third with a partial condenser)
+    c.add(G.segmentSlab(rd * 0.96, -rd * 0.96, partial ? -rd * 0.3 : 0, Ld - 0.4).translate(xd0 + (Ld - 0.4) / 2, yDrum, 0), cTop.hex, { layer: 'glass', alpha: 0.6 });
     // reflux distributor at the top
     c.rod([r * 0.7, yRef, -r * 0.7], [0, yRef, 0], 0.06, 'pipe');
   });

@@ -153,6 +153,8 @@ export class Builder {
     this.notes = [];
     this.api = {};
     this.labelAnchor = null;
+    this.anchors = {};             // named points (unit coordinates) published as userData.anchors
+    this.portMeta = { ins: [], outs: [] };
   }
 
   // ------------------------------------------------------------ transforms
@@ -592,6 +594,16 @@ export function assemble(b, kind) {
   const labelAnchor = b.labelAnchor
     ? b.labelAnchor.clone().add(offset)
     : new THREE.Vector3(0, height + Math.max(0.6, Math.min(2.5, height * 0.08)), 0);
+  // named anchors: moved into group coordinates in place (kind APIs keep referring to the same vectors)
+  // and mirrored as empty Object3Ds named `anchor:<name>` for scene code that prefers nodes
+  const anchors = {};
+  for (const [name, p] of Object.entries(b.anchors)) {
+    anchors[name] = p.add(offset);
+    const node = new THREE.Object3D();
+    node.name = `anchor:${name}`;
+    node.position.copy(p);
+    group.add(node);
+  }
 
   Object.assign(group.userData, {
     unitId: env.unit?.id ?? null,
@@ -600,6 +612,7 @@ export function assemble(b, kind) {
     height,
     ports,
     labelAnchor,
+    anchors,
     hasCutaway,
     cutaway: false,
     setCutaway,

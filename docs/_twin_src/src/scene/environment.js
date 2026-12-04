@@ -66,27 +66,6 @@ function textTexture(lines, { width = 1024, height = 256, sizes = [110, 64], ali
   return tex;
 }
 
-function compassTexture(scale) {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512; canvas.height = 512;
-  const c = canvas.getContext('2d');
-  c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 10; c.lineJoin = 'round';
-  // north arrow (north is up on the canvas = -Z in the scene)
-  c.beginPath(); c.arc(256, 190, 120, 0, Math.PI * 2); c.stroke();
-  c.beginPath(); c.moveTo(256, 90); c.lineTo(316, 270); c.lineTo(256, 230); c.lineTo(196, 270); c.closePath(); c.fill();
-  c.font = '700 84px "Segoe UI", system-ui, sans-serif'; c.textAlign = 'center';
-  c.fillText('N', 256, 66);
-  // scale bar: the canvas spans 2 * scale metres, the bar is `scale` metres long
-  c.fillRect(128, 400, 256, 14);
-  c.fillRect(128, 380, 10, 44); c.fillRect(374, 380, 10, 44); c.fillRect(251, 388, 10, 30);
-  c.font = '600 56px "Segoe UI", system-ui, sans-serif';
-  c.fillText(`${scale} m`, 256, 486);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  return tex;
-}
-
 function glowTexture() {
   const canvas = document.createElement('canvas');
   canvas.width = 128; canvas.height = 128;
@@ -243,19 +222,6 @@ export class Environment {
       this.group.add(mesh);
       decalGeos.push(mesh);
     }
-    {
-      const scale = 20;
-      const tex = this.track(compassTexture(scale));
-      const mat = this.track(new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true,
-        polygonOffsetFactor: -5, polygonOffsetUnits: -20, opacity: 0.6 }));
-      const s = scale * 2;
-      const x = bounds.x0 + 5, z = bounds.z1 - s - 5;
-      const mesh = new THREE.Mesh(this.track(rect(x, z, x + s, z + s)), mat);
-      mesh.renderOrder = 2;
-      this.decalMaterials.push(mat);
-      this.group.add(mesh);
-    }
-
     this.mSteel = this.track(new THREE.MeshStandardMaterial({ roughness: 0.65, metalness: 0.25 }));
     this.gBox = this.track(new THREE.BoxGeometry(1, 1, 1));
     this.setSteel(null);
@@ -369,8 +335,10 @@ export class Environment {
       steel.setColorAt(i, c.copy(b[6] ? fenceC : steelC));
     });
     this.steelKinds = boxes.map((b) => b[6]);
+    // world boxes of the structural members (not the fence): sight-line tests of the camera
+    this.steelBoxes = boxes.filter((b) => !b[6]).map((b) => new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(b[0], b[1], b[2]), new THREE.Vector3(b[3], b[4], b[5])));
     steel.instanceMatrix.needsUpdate = true;
-    steel.castShadow = true; steel.receiveShadow = true;
+    steel.castShadow = !this.veiled; steel.receiveShadow = true;
     steel.frustumCulled = false;
     this.steel = steel;
     this.group.add(steel);
@@ -390,6 +358,18 @@ export class Environment {
       mesh.castShadow = true; mesh.receiveShadow = true;
       this.truckGroup.add(mesh);
     }
+    this.shadowDirty = true;
+  }
+
+  /** Rack steel as glass (a unit is shown isolated from its surroundings), or back to steel. */
+  setVeil(on) {
+    if (!!this.veiled === !!on || !this.mSteel) return;
+    this.veiled = !!on;
+    this.mSteel.transparent = this.veiled;
+    this.mSteel.opacity = this.veiled ? 0.14 : 1;
+    this.mSteel.depthWrite = !this.veiled;
+    this.mSteel.needsUpdate = true;
+    if (this.steel) this.steel.castShadow = !this.veiled;
     this.shadowDirty = true;
   }
 

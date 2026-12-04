@@ -34,7 +34,8 @@
 // LEVERS are the strain design variables of the package's own kinetic
 // optimisation (nskinetics/biorefineries/isobutanol/kinetic_optimization.py,
 // preset `metabolic_split_12d`): single enzyme capacities, the glycolysis
-// capacity group, the balanced downstream Ehrlich capacities and the three
+// capacity group, the balanced downstream capacities of the isobutanol pathway
+// (the Python source calls them "Ehrlich downstream") and the three
 // product-inhibition families. A lever only writes ordinary parameter edits.
 import {
   inputsFromScenario, PARAMETERS, PARAMETER_BY_ID, OPERATING_VARIABLES, MODULES, REACTIONS,
@@ -282,7 +283,7 @@ export function editKinds(scenario, edits) {
 
 // ------------------------------------------------------------------- levers
 const product = (rid, species) => REACTIONS.find((r) => r.id === rid)?.products?.[species];
-// Stoichiometric weights of the balanced downstream Ehrlich capacities
+// Stoichiometric weights of the balanced downstream capacities of the isobutanol pathway
 // (kinetic_optimization.EHRLICH_DOWNSTREAM_WEIGHTS): per unit of r14 capacity,
 // r15 needs coeff(r14, DHIV) and r16 needs coeff(r14, DHIV)*coeff(r15, KIV).
 const W15 = product('r14', 's_DHI') ?? 1.015;
@@ -306,14 +307,14 @@ export const LEVERS = [
     meaning: 'Alcohol dehydrogenase: reduces acetaldehyde to ethanol. Too little and acetaldehyde spills over to acetate.' },
   { id: 'k_13', type: 'parameter', param: 'k_13', reactions: ['r13'], module: 'ehrlich',
     label: 'ALS capacity (isobutanol branch entry)',
-    meaning: 'Acetolactate synthase: pulls pyruvate into the engineered isobutanol pathway. Zero in the wild type.' },
+    meaning: 'Acetolactate synthase, a valine-biosynthesis enzyme: pulls pyruvate into the engineered isobutanol pathway. Zero in the wild type.' },
   { id: 'ehrlich_downstream', type: 'anchored', members: ['k_14', 'k_15', 'k_16'], weights: { k_14: 1, k_15: W15, k_16: W16 },
     min: 0, max: 10, scale: 'lin', units: 'g/g active cells/h', reactions: ['r14', 'r15', 'r16'], module: 'ehrlich',
     label: 'KARI, DHAD, KDC capacity (balanced)',
-    meaning: 'The three middle steps of the isobutanol pathway, kept in stoichiometric balance. The value is the KARI capacity (r14).' },
+    meaning: 'The three middle steps of the isobutanol pathway, kept in stoichiometric balance: KARI and DHAD (valine biosynthesis), then KDC (the first Ehrlich step). The value is the KARI capacity (r14).' },
   { id: 'k_17', type: 'parameter', param: 'k_17', reactions: ['r17'], module: 'ehrlich',
     label: 'Adh6 capacity (isobutanol formation)',
-    meaning: 'The last step: reduces isobutyraldehyde to isobutanol.' },
+    meaning: 'The last step, and the second Ehrlich step: reduces isobutyraldehyde to isobutanol.' },
   { id: 'inhib_ethanol', type: 'multiplier', members: ['k_1ie', 'k_4ie', 'k_7ie', 'k_10ie', 'k_17ie'], min: 0.25, max: 2, scale: 'log',
     label: 'Ethanol sensitivity', units: '× baseline', effector: 'ethanol', reactions: ['r1', 'r4', 'r7', 'r10', 'r17'],
     meaning: 'How strongly ethanol slows glycolysis, growth and the other steps, and kills cells. Below 1 is a more tolerant strain.' },

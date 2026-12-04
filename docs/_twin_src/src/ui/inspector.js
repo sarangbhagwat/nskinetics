@@ -620,7 +620,13 @@ export function createInspector(el, ctx, ui, { close }) {
     const wrap = h('div', { class: 'tw-insp__content' });
     wrap.appendChild(h('div', { class: 'tw-ident' },
       h('div', { class: 'tw-ident__row' }, h('span', { class: 'tw-tag tw-tag--lg tw-tag--area', text: a.code }), h('h2', { class: 'tw-ident__name', text: a.name })),
-      h('div', { class: 'tw-ident__chips' }, pill(`${s.active} of ${s.units.length} units active`, s.active ? 'good' : 'neutral')),
+      h('div', { class: 'tw-ident__chips' }, (() => {
+        const states = s.units.map((x) => (x.state?.extra?.bypassed ? 'bypassed' : x.state?.active === false ? 'idle' : 'operating'));
+        const op = states.filter((x) => x === 'operating').length;
+        const by = states.filter((x) => x === 'bypassed').length;
+        if (!op) return pill('Idle in this scenario (not built)', 'neutral', `None of its ${s.units.length} units operates in this scenario${by ? ` (${by} bypassed)` : ''}.`);
+        return pill(`${op} of ${s.units.length} units operating`, 'good', by ? `${by} bypassed in this scenario.` : null);
+      })()),
       a.description ? h('p', { class: 'tw-ident__role', text: a.description }) : null,
       scenarioLine()));
     const r = s.rec;

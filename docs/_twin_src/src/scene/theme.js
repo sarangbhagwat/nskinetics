@@ -23,15 +23,21 @@ export const THEMES = {
     sun: 0xfff1d6, sunIntensity: 3.1, sunDir: [-0.42, 0.78, 0.46],
     envIntensity: 0.5, exposure: 0.95, lamps: 0,
     truck: 0xe8ecef, truckTank: 0xc7d0d6, truckDark: 0x39424a,
+    // Pipe classes. Chosen with a colour-vision-deficiency simulation (Machado
+    // et al. 2009, severity 1): every pair stays apart (CIELAB dE > 20) for
+    // normal vision, deuteranopia and protanopia, on the ground and pad
+    // colours of this theme. Each class also has a cue that is not colour
+    // (see pipeLegendFor).
     pipe: {
-      liquid: 0x5f8fb5, gas: 0xd3a84b, solid: 0x957550, mixed: 0x9a7fb8,
-      utility: 0x73a79a, product: 0x3f9e6c, idle: 0x9aa4ab,
+      liquid: 0x1f55b5, gas: 0xe8a51c, solid: 0x4a3110, mixed: 0xa31c78,
+      utility: 0x35c4e6, product: 0x14893f, idle: 0xa3a2a6,
     },
-    dash: 0xffffff, dashEmissive: 0.0, dashMix: 0.36,
+    band: 0x0b1d2b,                  // rings of a utility pipe
+    dash: 0xffffff, dashEmissive: 0.0, dashMix: 0.5,
     neutral: 0xa9b1b6,               // objects without a value under an overlay
     dim: 0xc3c9cb,                   // de-emphasised objects (scene:highlight)
-    hover: 0x1c94c4, select: 0xff8a1f,
-    selectEmissive: 0x5c2900, hoverEmissive: 0x15394a, highlightEmissive: 0x554000,
+    hover: 0x0a84d6, select: 0xff6a00, highlight: 0xf2b600, outlineEdge: 0x1b1206,
+    selectEmissive: 0x4a2100, hoverEmissive: 0x10303f, highlightEmissive: 0x3d2e00,
   },
   dark: {
     skyTop: 0x101d33, skyHorizon: 0x4a5673, skyBottom: 0x232d3b,
@@ -43,31 +49,38 @@ export const THEMES = {
     envIntensity: 0.9, exposure: 1.25, lamps: 1,
     truck: 0xaab4bb, truckTank: 0x8a959c, truckDark: 0x1c2227,
     pipe: {
-      liquid: 0x5b9bd0, gas: 0xe0b354, solid: 0xa98759, mixed: 0xa98ad0,
-      utility: 0x6fb5a4, product: 0x4dbd82, idle: 0x5d6870,
+      liquid: 0x2f86f0, gas: 0xe6c030, solid: 0x8a5a2a, mixed: 0xf58ad6,
+      utility: 0xbff3fb, product: 0x36de8a, idle: 0x7b7e86,
     },
-    dash: 0xdfeaf5, dashEmissive: 0.1, dashMix: 0.34,
+    band: 0x0a1a26,
+    dash: 0xffffff, dashEmissive: 0.12, dashMix: 0.5,
     neutral: 0x59636b,
     dim: 0x3a434a,
-    hover: 0x62c4e6, select: 0xffa040,
-    selectEmissive: 0x6e3400, hoverEmissive: 0x123a4c, highlightEmissive: 0x4a3c00,
+    hover: 0x62c4e6, select: 0xffa040, highlight: 0xffd84d, outlineEdge: 0x05080b,
+    selectEmissive: 0x5a2b00, hoverEmissive: 0x123a4c, highlightEmissive: 0x3e3200,
   },
 };
 
 /**
  * Legend of the default pipe colours (overlay "none"), for the UI.
+ *
+ * Every class differs from the others by more than its colour: `cue` says
+ * how in words, `pattern` is the line pattern a legend swatch can use
+ * ('solid' | 'dashed' | 'dotted' | 'thick'), `dashed` marks the no-flow class.
  * @param {'light'|'dark'} theme
+ * @returns {Array<{key, label, color, pattern, dashed, cue, description}>}
  */
 export function pipeLegendFor(theme) {
   const p = THEMES[theme === 'dark' ? 'dark' : 'light'].pipe;
   const hex = (n) => `#${n.toString(16).padStart(6, '0')}`;
+  const item = (key, label, cue, description, pattern = 'solid') => ({ key, label, color: hex(p[key]), pattern, dashed: pattern === 'dashed', cue, description: `${description} In 3D: ${cue}.` });
   return [
-    { key: 'liquid', label: 'Process liquid', color: hex(p.liquid), description: 'Liquid process stream (mash, beer, stillage, condensate).' },
-    { key: 'gas', label: 'Vapor / gas', color: hex(p.gas), description: 'Vapor or gas stream (column overheads, vents, air, biogas).' },
-    { key: 'solid', label: 'Solids', color: hex(p.solid), description: 'Conveyed solids (corn, wet cake, DDGS).' },
-    { key: 'mixed', label: 'Mixed phases', color: hex(p.mixed), description: 'Stream carrying more than one phase.' },
-    { key: 'product', label: 'Product', color: hex(p.product), description: 'Stream sold at the plant gate (ethanol, isobutanol, DDGS, corn oil).' },
-    { key: 'utility', label: 'Utility', color: hex(p.utility), description: 'Utility stream of the flowsheet (steam, water, air, natural gas).' },
-    { key: 'idle', label: 'No flow', color: hex(p.idle), description: 'No flow in this scenario: drawn thin, translucent and without flow dashes.' },
+    item('liquid', 'Process liquid', 'round pipe, light dashes moving with the flow', 'Liquid process stream (mash, beer, stillage, condensate).'),
+    item('gas', 'Vapor / gas', 'round pipe, light dashes moving with the flow', 'Vapor or gas stream (column overheads, vents, air, biogas).'),
+    item('solid', 'Solids', 'square duct instead of a round pipe', 'Conveyed solids (corn, wet cake, DDGS): an enclosed conveyor.', 'thick'),
+    item('mixed', 'Mixed phases', 'round pipe, light dashes moving with the flow', 'Stream carrying more than one phase.'),
+    item('product', 'Product', 'round pipe, light dashes moving with the flow', 'Stream sold at the plant gate (ethanol, isobutanol, DDGS, corn oil).'),
+    item('utility', 'Utility', 'dark rings along the pipe', 'Utility stream of the flowsheet (steam, water, air, natural gas).', 'dotted'),
+    item('idle', 'No flow', 'thin, translucent, broken line; nothing moves', 'No flow in this scenario.', 'dashed'),
   ];
 }

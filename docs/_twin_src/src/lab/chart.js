@@ -203,6 +203,8 @@ export function createLineChart({ height: height0 = 230, label, onSeek, onHover,
     M.r = 16 + Math.ceil(0.62 * fs * longestEnd) + 2;
     x1 = width - M.r;
     y1 = m.top; y0 = H - m.bottom;
+    svg.dataset.font = String(fs);                 // read by the layout checks
+    svg.dataset.plotHeight = String(y0 - y1);
     scaleY();
     const k = fs / 12;
     const est = (text) => Math.ceil(0.6 * fs * String(text).length) + 2;   // generous width of a label

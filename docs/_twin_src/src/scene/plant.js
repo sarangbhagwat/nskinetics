@@ -76,9 +76,36 @@ export class Plant {
   /** The state a unit is drawn from, and whether it runs in the scenario. */
   stateFor(id, scenario) {
     const own = this.data.unitState(id, scenario);
-    const active = !!own && own.active !== false;
+    // A unit the simulation bypasses (extra.bypassed: no design, no cost, the
+    // feed passes straight through) does not run any more than an inactive one.
+    const active = !!own && own.active !== false && own.extra?.bypassed !== true;
+    if (active) return { state: own, active, from: scenario };
     // an idle unit is drawn (ghosted) at the size it has where it runs
-    return { state: active ? own : (bestUnitState(this.data.raw, id, scenario) ?? own), active };
+    const state = bestUnitState(this.data.raw, id, scenario) ?? own;
+    let from = null;
+    for (const sc of this.data.scenarioIds) { if (this.data.unitState(id, sc) === state) { from = sc; break; } }
+    return { state, active, from, bypassed: own?.extra?.bypassed === true };
+  }
+
+  /**
+   * What a viewer should know about how a unit is drawn: the notes of the
+   * equipment library ("drawn 1.46x larger", "72 of 74 trays") and the
+   * scene's own (ghosted because idle or bypassed, and where its size is from).
+   * @returns {string[]}
+   */
+  drawingNotes(id) {
+    const e = this.entries.get(id);
+    if (!e) return [];
+    const notes = [];
+    if (!e.active) {
+      const where = e.from && e.from !== this.scenario ? ` Its size is taken from scenario ${this.data.raw?.scenarios?.[e.from]?.label ?? e.from}, where it runs.` : ' The simulation gives no size for it; it is drawn at a typical size.';
+      notes.push(e.bypassed
+        ? `Ghosted: bypassed in this scenario. The feed passes straight through and nothing is processed, so no internals, liquid or motion are shown.${where}`
+        : `Ghosted: idle in this scenario (no flow).${where}`);
+    }
+    if (e.group.userData.fallback) notes.push('Drawn as a plain box: this unit could not be built from its data.');
+    for (const n of e.group.userData.notes ?? e.group.userData.eq?.notes ?? []) if (typeof n === 'string' && n) notes.push(n);
+    return notes;
   }
 
   safeBuild(unit, state, detail) {
@@ -166,7 +193,7 @@ export class Plant {
     for (const unit of this.data.units) {
       const lu = this.layout.units.get(unit.id);
       if (!lu) continue;
-      const { state, active } = this.stateFor(unit.id, scenario);
+      const { state, active, from, bypassed } = this.stateFor(unit.id, scenario);
       const sig = signature(state);
       let e = this.entries.get(unit.id);
       if (!e) {
@@ -174,7 +201,7 @@ export class Plant {
           tint: null, hover: false, selected: false, highlighted: false, dimmed: false };
         this.entries.set(unit.id, e);
       }
-      e.active = active;
+      e.active = active; e.from = from; e.bypassed = !!bypassed;
       if (e.sig !== sig || !e.group) {
         if (e.group) this.disposeGroup(e.group);
         const g = this.safeBuild(unit, state, this.detail);
@@ -242,7 +269,7 @@ export class Plant {
    */
   applyVisual(e, force = false) {
     const p = this.palette;
-    const ghost = !e.active;
+    const ghost = !e.active || !!e.veiled;
     const tint = e.dimmed ? p?.dim ?? null : e.tint;
     const strength = e.dimmed ? 0.92 : 0.85;
     const emissive = e.selected ? p?.selectEmissive : e.hover ? p?.hoverEmissive : e.highlighted ? p?.highlightEmissive : 0;
@@ -285,6 +312,20 @@ export class Plant {
       e.dimmed = !!active && !inSet;
       this.applyVisual(e);
     }
+  }
+
+  /** Ghost a set of running units for a while (they stand in the line of sight of an isolated unit). */
+  setVeil(ids) {
+    for (const e of this.entries.values()) {
+      const on = !!ids?.has(e.id);
+      if (!!e.veiled !== on) { e.veiled = on; this.applyVisual(e); }
+    }
+  }
+
+  /** The unit the fermentation lab plays its batch in (the first one that takes frames), or null. */
+  fermentorId() {
+    for (const e of this.entries.values()) if (typeof e.group.userData.setFermentorFrame === 'function') return e.id;
+    return null;
   }
 
   setFlag(flag, id) {

@@ -481,7 +481,15 @@ test('guided experiments: definitions are complete', () => {
     assert.ok(e.choices.length >= 3 && new Set(e.choices.map((c) => c.id)).size === e.choices.length);
     assert.ok(e.labels.ref && e.labels.test && e.lookAt.text && e.lookAt.chart);
     for (const fn of ['applies', 'reference', 'test', 'outcome', 'explain']) assert.equal(typeof e[fn], 'function', `${e.id}.${fn}`);
+    // optional parts: what to know before predicting, a third batch (with its column label), the experiment to do next
+    if (e.intro !== undefined) assert.ok(typeof e.intro === 'string' && e.intro.length > 40, e.id);
+    if (e.also) assert.ok(typeof e.also === 'function' && e.labels.also, `${e.id}: a third batch needs a label`);
+    if (e.next) assert.ok(EXPERIMENT_BY_ID[e.next] && e.next !== e.id, `${e.id}.next`);
   }
+  // the model has no substrate or osmotic inhibition: the batch / fed-batch experiment says so before the prediction
+  const bvf = EXPERIMENT_BY_ID.batch_vs_fed;
+  assert.match(bvf.intro, /no substrate or osmotic inhibition/);
+  assert.equal(bvf.next, 'volume_guard');
 });
 
 test('guided experiments: every one runs in every scenario it applies to and explains itself from the runs', () => {
@@ -507,7 +515,22 @@ test('guided experiments: every one runs in every scenario it applies to and exp
       assert.equal(typeof outcome, 'string');
       assert.ok(outcome === 'other' || e.choices.some((c) => c.id === outcome), `${id}/${e.id} outcome ${outcome}`);
       outcomes[e.id].add(outcome);
-      const text = e.explain(ref, run);
+      let also;
+      if (e.also) {
+        const alsoEdits = applyPatch(scenario, {}, e.also({ ...env, refRun: ref }));
+        for (const key of Object.keys(alsoEdits)) assert.ok(controlByKey(scenario, key), `${id}/${e.id}: ${key} is a lab control`);
+        also = runWith(id, alsoEdits);
+        assert.equal(also.status, 'ok', `${id}/${e.id} third batch: ${also.message}`);
+      }
+      if (e.id === 'batch_vs_fed') {
+        // a headline with a contrast in every scenario it is offered in: the spikes buy product and cost time
+        const sum = (r) => r.results.ethanol_titer + r.results.isobutanol_titer;
+        assert.notEqual(outcome, 'nothing', `${id}: no contrast`);
+        assert.ok(sum(ref) > 1.03 * sum(run) && ref.results.tau > 1.2 * run.results.tau, `${id}: ${sum(ref)} vs ${sum(run)} g/L, ${ref.results.tau} vs ${run.results.tau} h`);
+        // and the model's blind spot, shown rather than hidden: all the sugar at once ends at the fed-batch's titer
+        close(sum(also), sum(ref), 0.01);
+      }
+      const text = e.explain(ref, run, also);
       assert.ok(Array.isArray(text) && text.length >= 2, `${id}/${e.id} explanation`);
       for (const p of text) {
         assert.equal(typeof p, 'string');
@@ -524,7 +547,7 @@ test('guided experiments: every one runs in every scenario it applies to and exp
   }
   for (const e of EXPERIMENTS) {
     assert.ok(counts[e.id] >= 1, `${e.id} applies somewhere`);
-    // the "expected" lesson is reachable: the outcome is one of the choices in at least one scenario
-    assert.ok([...outcomes[e.id]].some((o) => o !== 'other'), `${e.id} outcomes: ${[...outcomes[e.id]]}`);
+    // every outcome is one of the answers offered: no experiment ends in "none of the answers"
+    assert.ok(![...outcomes[e.id]].includes('other'), `${e.id} outcomes: ${[...outcomes[e.id]]}`);
   }
 });

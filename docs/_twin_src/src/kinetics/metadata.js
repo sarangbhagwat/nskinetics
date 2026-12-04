@@ -38,7 +38,10 @@ export const MODULES = Object.freeze({
   overflow_acetate: { label: 'Overflow to acetate', reactions: ['r4'] },
   growth: { label: 'Growth', reactions: ['r7', 'r8'] },
   physiological_state: { label: 'Physiological state', reactions: ['r9', 'r10', 'r11'] },
-  ehrlich: { label: 'Ehrlich branch (isobutanol)', reactions: ['r13', 'r14', 'r15', 'r16', 'r17'] },
+  // The Python source names this module "ehrlich"; strictly only its last two
+  // steps (KDC r16, ADH r17) are the Ehrlich pathway. ALS, KARI and DHAD
+  // (r13-r15) are valine-biosynthesis enzymes, and the label says so.
+  ehrlich: { label: 'Isobutanol pathway: valine-biosynthesis steps, then Ehrlich steps', reactions: ['r13', 'r14', 'r15', 'r16', 'r17'] },
   operation: { label: 'Operation', reactions: [] },
 });
 
@@ -152,7 +155,7 @@ const P = [
   ['P_10a', 'lethality_threshold', ['r10'], 'acetate', U_K, 'Acetate death onset', 'Acetate concentration above which acetate starts to kill active biomass.'],
   ['P_10i', 'lethality_threshold', ['r10'], 'isobutanol', U_K, 'Isobutanol death onset', 'Isobutanol concentration above which isobutanol starts to kill active biomass.'],
   ['k_11', 'capacity', ['r11'], null, '1/h', 'AcDH degradation rate', 'First-order turnover of the acetaldehyde dehydrogenase compartment.'],
-  // ---- Ehrlich branch r13-r17
+  // ---- isobutanol pathway r13-r17 (module "ehrlich": valine-biosynthesis steps r13-r15, Ehrlich steps r16-r17)
   ['k_13', 'capacity', ['r13'], null, U_CAP, 'Acetolactate synthase (ALS) capacity',
     'Maximum rate of pyruvate to acetolactate, the engineered entry to isobutanol. 0 in the wild type (scenario A); 5.81 in scenario B.', [0, 12, 'lin']],
   ['K_13', 'affinity', ['r13'], null, U_K, 'ALS saturation constant', 'Pyruvate concentration at which ALS runs at half capacity; ALS competes with Pdc for pyruvate.'],
@@ -278,7 +281,7 @@ export const SPECIES = Object.freeze([
   { id: 's_DHI', key: 'dihydroxyisovalerate', label: 'Dihydroxyisovalerate', formula: 'C5H10O4', MW: 134.131, role: 'intermediate', description: 'Second intermediate of the isobutanol branch.' },
   { id: 's_KIV', key: 'ketoisovalerate', label: 'Ketoisovalerate', formula: 'C5H8O3', MW: 116.116, role: 'intermediate', description: 'Keto acid that is decarboxylated to isobutyraldehyde.' },
   { id: 's_isobutald', key: 'isobutyraldehyde', label: 'Isobutyraldehyde', formula: 'C4H8O', MW: 72.107, role: 'intermediate', description: 'Aldehyde reduced to isobutanol.' },
-  { id: 's_IBO', key: 'isobutanol', label: 'Isobutanol', formula: 'C4H10O', MW: 74.123, role: 'product', description: 'Advanced biofuel made by the engineered Ehrlich branch.' },
+  { id: 's_IBO', key: 'isobutanol', label: 'Isobutanol', formula: 'C4H10O', MW: 74.123, role: 'product', description: 'Advanced biofuel made by the engineered isobutanol pathway: three valine-biosynthesis steps (ALS, KARI, DHAD) to ketoisovalerate, then the two Ehrlich steps (KDC, ADH).' },
   { id: 'X_a', key: 'active_fraction', label: 'Active biomass fraction', formula: null, MW: null, role: 'state', description: 'Share of the biomass that carries the catalytic machinery; all rates scale with it.' },
   { id: 'X_AcDH', key: 'acdh_fraction', label: 'AcDH biomass fraction', formula: null, MW: null, role: 'state', description: 'Share of the biomass that is acetaldehyde dehydrogenase; sets the capacity to make acetate.' },
 ].map((s) => Object.freeze({ ...s, carbon_fraction: CARBON_FRACTION[s.id] ?? null })));
@@ -325,19 +328,19 @@ const RX = [
     'First-order turnover of the acetaldehyde dehydrogenase compartment.',
     'k_11 * AcDH'],
   ['r13', 'Acetolactate synthesis', 'acetolactate synthase (ALS: Ilv2/Ilv6 or AlsS)', { s_pyr: 1 }, { s_AL: 0.750, CO2: 0.250 },
-    'Engineered entry of the isobutanol branch: two pyruvate make one acetolactate and one CO2. Competes with Pdc (r3) for pyruvate.',
+    'Engineered entry of the isobutanol pathway and the first of its three valine-biosynthesis steps: two pyruvate make one acetolactate and one CO2. Competes with Pdc (r3) for pyruvate.',
     'k_13*pyr/(K_13 + pyr) * a'],
   ['r14', 'Acetolactate reduction', 'ketol-acid reductoisomerase (KARI, Ilv5)', { s_AL: 1, Red: 0.121 }, { s_DHI: 1.015 },
-    'Acetolactate to dihydroxyisovalerate, using one NADPH.',
+    'Valine-biosynthesis step: acetolactate to dihydroxyisovalerate, using one NADPH.',
     'k_14*AL/(K_14 + AL) * a'],
   ['r15', 'Dihydroxyisovalerate dehydration', 'dihydroxyacid dehydratase (DHAD, Ilv3)', { s_DHI: 1 }, { s_KIV: 0.866 },
-    'Dihydroxyisovalerate to ketoisovalerate, releasing water.',
+    'Valine-biosynthesis step: dihydroxyisovalerate to ketoisovalerate (the keto acid of valine), releasing water.',
     'k_15*DHI/(K_15 + DHI) * a'],
   ['r16', 'Ketoisovalerate decarboxylation', 'ketoacid decarboxylase (KDC, Aro10)', { s_KIV: 1 }, { s_isobutald: 0.621, CO2: 0.379 },
-    'Ketoisovalerate to isobutyraldehyde and CO2; irreversible.',
+    'First Ehrlich step: the keto acid ketoisovalerate is decarboxylated to isobutyraldehyde and CO2; irreversible.',
     'k_16*KIV/(KIV + K_16) * a'],
   ['r17', 'Isobutanol formation', 'alcohol dehydrogenase (Adh6)', { s_isobutald: 1, Red: 0.222 }, { s_IBO: 1.028 },
-    'Isobutyraldehyde is reduced to isobutanol with one NADPH. Reversible and inhibited by isobutanol itself; slowed by acetate and ethanol.',
+    'Second Ehrlich step: isobutyraldehyde is reduced to isobutanol with one NADPH. Reversible and inhibited by isobutanol itself; slowed by acetate and ethanol.',
     'k_17*(isobutald - k_17r*IBO)/(isobutald + K_17 + K_17e*IBO) * exp(-k_17ia*acetate - k_17ie*EtOH) * a'],
 ];
 

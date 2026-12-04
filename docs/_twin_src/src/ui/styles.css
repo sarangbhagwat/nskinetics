@@ -736,3 +736,8 @@ button.tw-bars__row:hover { background: var(--hover); }
   .tw-table .tw-link, .tw-kv .tw-link, .tw-list .tw-link { padding: 14px 0; margin: -14px 0; }
   .tw-check { min-height: 44px; }
 }
+.tw-legend:not(.is-collapsed) .tw-legend__title { white-space: normal; overflow: visible; }
+.tw-legend:not(.is-collapsed) .tw-legend__head { flex-wrap: wrap; row-gap: 0; padding-block: 4px; }
+.tw-legend .tw-legend__badge { align-self: flex-start; margin-top: -4px; }
+.tw-legend:not(.is-collapsed) { max-height: calc(100% - var(--inset-bottom, 0px) - 24px); overflow: auto; }
+.tw-legend > * { flex-shrink: 0; }

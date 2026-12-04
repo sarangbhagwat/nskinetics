@@ -9,20 +9,25 @@
 // hover and selection.
 //
 //   equipment  bounding boxes first (118 cheap tests), then real triangles of
-//              the few candidates, nearest first; a tiny unit (tee, valve) is
-//              accepted on its box alone so it is not a pixel hunt;
-//   pipes      analytic distance from the ray to the pipe centrelines with a
-//              tolerance in screen pixels (wider for a finger).
+//              the few candidates, nearest first;
+//   pipes      analytic distance from the ray to the pipe centrelines.
+//
+// What you point at is what you get: a ray that hits equipment selects that
+// equipment unless a pipe is really drawn in front of it at that pixel. The
+// forgiving tolerances apply only where the ray hits nothing: a pipe within a
+// few pixels (wider for a finger), a tiny unit (tee, valve) by its box, any
+// unit within the width of its outline.
 //
 // A click/tap is a press and release without travel; a drag is left to the
 // orbit controls. Hover is evaluated at most once per animation frame.
 import * as THREE from 'three';
 
 const _ndc = new THREE.Vector2(), _p = new THREE.Vector3(), _box = new THREE.Box3();
+const RIM = [[3, 0], [-3, 0], [0, 3], [0, -3], [2.2, 2.2], [-2.2, 2.2], [2.2, -2.2], [-2.2, -2.2]];   // px: the width of the outline
 
 export class Picker {
   /**
-   * @param {object} o {canvas, camera, plant, pipes, onHover(target|null, x, y), onSelect(target|null)}
+   * @param {object} o {canvas, camera, plant, pipes, onHover(target|null, x, y), onSelect(target|null), preferred(): unitId|null}
    *   target = {type: 'unit'|'stream', id}; x, y in canvas-relative pixels
    */
   constructor(o) {
@@ -40,21 +45,11 @@ export class Picker {
     for (const [type, fn] of Object.entries(this.handlers)) c.addEventListener(type, fn);
   }
 
-  /**
-   * @param {number} clientX @param {number} clientY  client coordinates
-   * @param {number} [tolPx]  pipe tolerance in pixels
-   * @returns {{type, id, distance, point: THREE.Vector3}|null}
-   */
-  pick(clientX, clientY, tolPx = 5) {
-    const rect = this.canvas.getBoundingClientRect();
-    if (rect.width < 2 || rect.height < 2) return null;
-    _ndc.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
-    if (Math.abs(_ndc.x) > 1 || Math.abs(_ndc.y) > 1) return null;
-    this.camera.updateMatrixWorld();
-    this.raycaster.setFromCamera(_ndc, this.camera);
-    const ray = this.raycaster.ray;
+  /** Nearest triangle hit of the equipment along the current ray: {type, id, distance, point} or null. */
+  unitHit(ray, only = null) {
     const cands = [];
     for (const e of this.plant.entries.values()) {
+      if (only && e.id !== only) continue;
       _box.copy(e.box).expandByScalar(0.12);
       if (!ray.intersectBox(_box, _p)) continue;
       cands.push({ e, d: _p.distanceTo(ray.origin) });
@@ -63,18 +58,61 @@ export class Picker {
     let unit = null;
     for (const c of cands) {
       if (unit && c.d > unit.distance) break;
-      const hit = this.raycaster.intersectObject(c.e.group, true).find((h) => h.object.visible);
+      const hit = this.raycaster.intersectObject(c.e.group, true).find((h) => h.object.visible && !h.object.userData.noPick);
       if (hit && (!unit || hit.distance < unit.distance)) unit = { type: 'unit', id: c.e.id, distance: hit.distance, point: hit.point.clone() };
     }
-    if (!unit) {
-      const small = cands.find((c) => { const s = c.e.box.getSize(_p); return Math.max(s.x, s.y, s.z) < 3.6; });
-      if (small) unit = { type: 'unit', id: small.e.id, distance: small.d, point: ray.at(small.d, new THREE.Vector3()) };
-    }
-    const pipe = this.pipes.pick(ray, tolPx);
-    if (pipe && (!unit || pipe.distance < unit.distance - 0.05)) {
-      return { type: 'stream', id: pipe.id, distance: pipe.distance, point: new THREE.Vector3(...pipe.point) };
-    }
+    this.cands = cands;
     return unit;
+  }
+
+  /**
+   * @param {number} clientX @param {number} clientY  client coordinates
+   * @param {number} [tolPx]  pipe tolerance in pixels
+   * @returns {{type, id, distance, point: THREE.Vector3}|null}
+   */
+  pick(clientX, clientY, tolPx = 5) {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) return null;
+    const aim = (dx, dy) => {
+      _ndc.set(((clientX + dx - rect.left) / rect.width) * 2 - 1, -((clientY + dy - rect.top) / rect.height) * 2 + 1);
+      this.raycaster.setFromCamera(_ndc, this.camera);
+      return this.raycaster.ray;
+    };
+    _ndc.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    if (Math.abs(_ndc.x) > 1 || Math.abs(_ndc.y) > 1) return null;
+    this.camera.updateMatrixWorld();
+    const ray = aim(0, 0);
+    const asStream = (p) => ({ type: 'stream', id: p.id, distance: p.distance, point: new THREE.Vector3(...p.point) });
+    const unit = this.unitHit(ray);
+    const cands = this.cands;
+    const pipe = this.pipes.pick(ray, tolPx);
+    let result = null;
+    if (unit) {
+      // the ray hits equipment: a pipe wins only where it is really drawn in front of it
+      result = pipe.exact && pipe.exact.distance < unit.distance ? asStream(pipe.exact) : unit;
+    } else if (pipe.exact) result = asStream(pipe.exact);
+    else {
+      // nothing under the pointer itself: be forgiving
+      const small = cands.find((c) => { const s = c.e.box.getSize(_p); return Math.max(s.x, s.y, s.z) < 3.6; });
+      if (small && (!pipe.near || small.d <= pipe.near.distance + 0.5)) {
+        result = { type: 'unit', id: small.e.id, distance: small.d, point: ray.at(small.d, new THREE.Vector3()) };
+      } else if (pipe.near) result = asStream(pipe.near);
+      else {
+        for (const [dx, dy] of RIM) {
+          const hit = this.unitHit(aim(dx, dy));
+          if (hit && (!result || hit.distance < result.distance)) result = hit;
+        }
+      }
+    }
+    // the outline of the selected unit belongs to it
+    const own = this.preferred?.();
+    if (own && !(result?.type === 'unit' && result.id === own) && !(result?.type === 'stream' && pipe.exact)) {
+      for (const [dx, dy] of RIM) {
+        const hit = this.unitHit(aim(dx, dy), own);
+        if (hit) { result = hit; break; }
+      }
+    }
+    return result;
   }
 
   // ------------------------------------------------------------ gestures

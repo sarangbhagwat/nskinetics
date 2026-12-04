@@ -39,8 +39,13 @@ export const Y_MIN = 0.3;            // lowest pipe centreline above grade
 export const DIRECT_MAX = 26;        // longest "direct" (grade level) connection between neighbours
 
 // ---------------------------------------------------------------- pipes
-export const PIPE_R_MIN = 0.07;      // visibility floor of a flowing pipe
-export const PIPE_R_MAX = 0.24;
-export const PIPE_R_IDLE = 0.045;    // zero-flow pipe (ghosted)
+// A pipe is drawn PIPE_EXAGGERATION times its nominal bore (the bore that
+// carries its volume flow at a typical line velocity), with a floor so that
+// dosing lines stay visible and a cap so that the big gas ducts fit the lanes.
+export const PIPE_EXAGGERATION = 1.5;
+export const PIPE_VELOCITY = { liquid: 1.8, gas: 18, solid: 1.0, mixed: 4 };   // m/s
+export const PIPE_R_MIN = 0.03;      // floor: 60 mm drawn diameter
+export const PIPE_R_MAX = 0.28;      // cap: 560 mm drawn diameter
+export const PIPE_R_IDLE = 0.03;     // zero-flow pipe (ghosted)
 export const PIPE_SIDES = 8;
 export const DASH_PERIOD = 3.6;      // metres between two flow dashes

@@ -293,7 +293,7 @@ export function createUI(root, ctx) // -> ui API
   registerWorkspace({id, title, icon?, order?, mount(el, ctx), onShow?(), onHide?()}),
   openWorkspace(id),
   toast(message, kind?),
-  openDialog({title, body: Node, wide?}) // -> {close()}
+  openDialog({title, body: Node, wide?, onClose?}) // -> {close()}; onClose() runs once, however the dialog closes, after it has left the DOM and focus has returned to the opener
 }
 ```
 
@@ -421,10 +421,17 @@ export function registerDistillationLab(ctx)
   name from `src/ui/dom.js`, an SVG string or a Node. The `ui` object also
   has `select(sel, {focus, open})`, `openCompare()`, `openHelp()`,
   `layout()`, `setPanel(...)`, `mode` and `showWelcome()`. The shell emits
-  `ui:layout` `{left, right, top, bottom, mode}` (CSS pixels of the viewport
+  `ui:layout` `{left, right, top, bottom, legend, mode}` (CSS pixels of the viewport
   covered by chrome) and calls `scene.setInsets(...)` then `scene.resize()`
-  on every layout change. `scene.pipeLegend()` returns
-  `[{label, color, dashed?, description?}]`.
+  on every layout change; `legend` is the legend card's rectangle
+  `{x, y, width, height, collapsed}` in CSS px from the viewport's top-left
+  corner, or `null`. `scene.pipeLegend()` returns
+  `[{key, label, color, description?, cue?}]`, where `cue` names the
+  non-colour line style the scene draws for that class (`solid`, `dashed`,
+  `dotted`, `double`, `thick`, `thin`, `banded`, `thin-dashed`). The inspector
+  shows `scene.drawingNotes(unitId)` and About shows
+  `scene.globalDrawingNotes()` (both `string[]`): what is exaggerated, capped
+  or ghosted in the drawing.
 - **Data, stage 2.** `thermo` (ethanol–water and isobutanol–water phase
   equilibria from the flowsheet's property package, including the
   heteroazeotrope, the binodal and the single-liquid `homogeneous` curve

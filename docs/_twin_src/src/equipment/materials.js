@@ -63,6 +63,8 @@ const P = {
   water:      [0x4a98cf, 0x57a4da, 0.15, 0.00],
   broth:      [0xc9a55c, 0xc9a55c, 0.25, 0.00],
   organic:    [0xe6b84a, 0xeec25a, 0.15, 0.00],
+  ethanol:    [0xe6b84a, 0xeec25a, 0.15, 0.00],   // ethanol-rich liquid: gold
+  isobutanol: [0xe2604e, 0xee6f5c, 0.15, 0.00],   // isobutanol-rich liquid: coral
   slurry:     [0xb89a5e, 0xb89a5e, 0.35, 0.00],
   vapor:      [0xdfeaf2, 0xdfeaf2, 0.30, 0.00],
   sludge:     [0x6b5a43, 0x6b5a43, 0.50, 0.00],
@@ -90,6 +92,24 @@ export function surfaceOf(key) {
 export function paletteColor(key, theme = 'light') {
   const [r, g, b] = colorOf(key, theme);
   return new THREE.Color(r, g, b);
+}
+
+const CHEMICAL_KEYS = { water: 'water', ethanol: 'ethanol', isobutanol: 'isobutanol' };
+
+/** Palette key of the liquid colour of a chemical ('Water', 'Ethanol', 'Isobutanol'; anything else reads as a generic organic). */
+export function chemicalKey(name) {
+  return CHEMICAL_KEYS[String(name ?? '').trim().toLowerCase()] ?? 'organic';
+}
+
+/**
+ * Colour of a two-component liquid: mass fraction `w` of `keyA` in `keyB`
+ * (palette keys), mixed in linear space. Returns {rgb: linear [r, g, b], hex}.
+ */
+export function mixColor(keyA, keyB, w, theme = 'light') {
+  const a = colorOf(keyA, theme), b = colorOf(keyB, theme);
+  const t = Math.max(0, Math.min(1, w));
+  const rgb = [b[0] + (a[0] - b[0]) * t, b[1] + (a[1] - b[1]) * t, b[2] + (a[2] - b[2]) * t];
+  return { rgb, hex: new THREE.Color(rgb[0], rgb[1], rgb[2]).getHex() };
 }
 
 // --------------------------------------------------------------- materials

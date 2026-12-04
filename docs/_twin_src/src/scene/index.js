@@ -18,8 +18,9 @@
 //   appearance.js   data -> pipe radius / colour / speed, unit tints (overlays)
 //   environment.js  ground, pads, roads, rack steel, sky, lights, trucks
 //   labels.js       DOM labels with decluttering, tooltip
-//   camera.js       orbit controls, fly-to, insets
+//   camera.js       orbit controls, fly-to, framing inside the free viewport
 //   picking.js      ray picking and pointer gestures
+//   outline.js      screen-space outline of selected / hovered / highlighted units
 //   theme.js        light / dark palettes, pipe legend
 //
 // The scene reacts to `state:*` and bus events by itself and writes only
@@ -36,8 +37,10 @@ import { Environment } from './environment.js';
 import { LabelLayer } from './labels.js';
 import { CameraRig } from './camera.js';
 import { Picker } from './picking.js';
+import { Outliner } from './outline.js';
 import { makeAppearance } from './appearance.js';
 import { OVERLAYS } from '../core/overlays.js';
+import { PIPE_EXAGGERATION, PIPE_VELOCITY, PIPE_R_MIN, PIPE_R_MAX } from './constants.js';
 
 /** Yield to the event loop without the 4 ms clamp of nested timeouts. */
 const yieldNow = () => new Promise((resolve) => {
@@ -61,7 +64,7 @@ export async function createScene(container, ctx) {
   canvas.className = 'tws-canvas';
   canvas.tabIndex = 0;
   canvas.setAttribute('role', 'application');
-  canvas.setAttribute('aria-label', '3D view of the plant. Drag to orbit, scroll to zoom, arrow keys orbit, plus and minus zoom, F frames the selection, H shows the whole plant, Escape clears the selection.');
+  canvas.setAttribute('aria-label', '3D view of the plant. Drag to orbit, scroll to zoom. Keyboard: arrow keys orbit, plus and minus zoom, F frames the selection, H or Home shows the whole plant, Escape clears the selection.');
   let renderer;
   try {
     renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
@@ -92,6 +95,8 @@ export async function createScene(container, ctx) {
   const labels = new LabelLayer(container);
   labels.setTheme(themeName);
   const pipes = new PipeSystem();
+  const outliner = new Outliner(renderer);
+  outliner.setTheme(palette);
   const plant = new Plant(data, { theme: themeName, detail: 'high' });
   scene.add(plant.group, pipes.group);
 
@@ -162,30 +167,56 @@ export async function createScene(container, ctx) {
   }
 
   function restyle() {
-    appearance = makeAppearance({ data, scenario: state.scenario, overlay: state.overlay, palette, highlight });
+    appearance = makeAppearance({ data, scenario: state.scenario, overlay: state.overlay, palette, highlight, only: isolation?.streams ?? null });
     plant.setTints(appearance.scale ? appearance.tintOf : null);
     pipes.rebuild(appearance.styleOf);
     invalidate();
   }
 
+  // Equipment a visitor looks for first: named from any distance while it runs.
+  const LANDMARK = /column|fermen|dryer|drier|boiler|decanter|sieve|evaporator|digest|cooling_tower|silo/i;
+  const isLandmark = (e) => LANDMARK.test(e.unit.kind ?? '') || LANDMARK.test(e.unit.cls ?? '');
+
   function refreshLabels() {
-    labels.set('unit', [...plant.entries.values()].map((e) => ({
-      id: e.id, text: e.unit.label ?? e.id, sub: e.unit.name ?? '', pos: e.anchor,
+    const entries = [...plant.entries.values()];
+    labels.setOccluders(entries.map((e) => ({ id: e.id, box: e.box })));
+    labels.set('unit', entries.map((e) => ({
+      id: e.id, text: e.unit.label ?? e.id, sub: e.unit.name ?? '', pos: e.anchor, box: e.box,
       size: Math.max(e.geo.w, e.geo.d, e.geo.h * 0.7),
+      rank: !e.active ? -1 : isLandmark(e) ? 1 : 0,
     })));
-    labels.set('area', data.areas.filter((a) => layout.areaRects.has(a.id)).map((a) => {
-      const r = layout.areaRects.get(a.id);
-      let h = 0;
-      for (const id of a.units) { const e = plant.entries.get(id); if (e) h = Math.max(h, e.geo.h); }
-      return { id: a.id, text: a.code ?? '', sub: a.name, size: Math.hypot(r.x1 - r.x0, r.z1 - r.z0),
-        pos: new THREE.Vector3((r.x0 + r.x1) / 2, Math.min(h, 22) + 3, (r.z0 + r.z1) / 2) };
-    }));
+    // Area names lie on the ground at the outer corner of their pad (the side
+    // away from the rack), where no equipment stands. A pad shared by several
+    // areas shows one name from afar and the areas' own names from close up.
+    const areaById = new Map(data.areas.map((a) => [a.id, a]));
+    const areaLabels = [], blockLabels = [];
+    for (const pad of layout.pads) {
+      const outerZ = pad.side < 0 ? pad.z0 - 1.5 : pad.z1 + 1.5;
+      const padSize = Math.hypot(pad.x1 - pad.x0, pad.z1 - pad.z0);
+      const here = pad.areas.filter((id) => layout.areaRects.has(id) && areaById.has(id));
+      const shared = here.length > 1;
+      if (shared) {
+        blockLabels.push({ id: pad.id, text: pad.title, sub: '', size: padSize, pos: new THREE.Vector3(pad.x0 + Math.min(12, (pad.x1 - pad.x0) / 2), 0.3, outerZ) });
+      }
+      for (const id of here) {
+        const a = areaById.get(id), r = layout.areaRects.get(id);
+        const size = Math.hypot(r.x1 - r.x0, r.z1 - r.z0);
+        const pos = shared
+          ? new THREE.Vector3((r.x0 + r.x1) / 2, 0.3, pad.side < 0 ? r.z0 - 1.2 : r.z1 + 1.2)
+          : new THREE.Vector3(pad.x0 + Math.min(12, (pad.x1 - pad.x0) / 2), 0.3, outerZ);
+        areaLabels.push({ id, text: a.code ?? '', sub: a.name, size: shared ? size : padSize, parentSize: shared ? padSize : 0, pos });
+      }
+    }
+    labels.set('area', areaLabels);
+    labels.set('block', blockLabels);
     const flags = [];
     for (const r of routes.values()) {
       if (!r.terminal) continue;
       const s = data.stream(r.id);
-      const at = r.terminal.at;
-      flags.push({ id: r.id, text: s?.label || s?.name || r.id, sub: '', size: 3,
+      const at = r.terminal.labelAt ?? r.terminal.at;
+      const name = s?.label || s?.name || r.id;
+      const text = r.terminal.type === 'truck' ? name : r.terminal.end === 'source' ? `${name} →` : `→ ${name}`;
+      flags.push({ id: r.id, text, sub: r.terminal.type === 'truck' ? '' : r.terminal.end === 'source' ? 'to battery limit' : 'from battery limit', size: 3,
         pos: new THREE.Vector3(at[0], at[1] + (r.terminal.type === 'truck' ? 2.6 : 0.9), at[2]) });
     }
     labels.set('stream', flags);
@@ -213,6 +244,15 @@ export async function createScene(container, ctx) {
     labelsDirty = true; dirty = true;
   }
 
+  /** Outline the selected, hovered and highlighted units (after anything that may have rebuilt them). */
+  function syncOutline() {
+    const groupOf = (t) => (t?.type === 'unit' ? plant.entries.get(t.id)?.group : null);
+    outliner.set('select', [groupOf(state.selection)]);
+    outliner.set('hover', state.hover?.id === state.selection?.id && state.hover?.type === state.selection?.type ? [] : [groupOf(state.hover)]);
+    outliner.set('highlight', highlight.active ? [...highlight.units].map((id) => plant.entries.get(id)?.group) : []);
+    invalidate();
+  }
+
   // ------------------------------------------------- selection and hover
   function applySelection() {
     const sel = state.selection;
@@ -220,6 +260,7 @@ export async function createScene(container, ctx) {
     pipes.setHalo('select', sel?.type === 'stream' ? sel.id : null);
     applyCutaway();
     refreshPins();
+    syncOutline();
   }
 
   function applyHover() {
@@ -227,11 +268,14 @@ export async function createScene(container, ctx) {
     plant.setFlag('hover', h?.type === 'unit' ? h.id : null);
     pipes.setHalo('hover', h?.type === 'stream' && !(state.selection?.type === 'stream' && state.selection.id === h.id) ? h.id : null);
     refreshPins();
+    syncOutline();
   }
 
+  let playback = null;            // {unit} while the fermentation lab plays a batch in the fermentor
   function applyCutaway() {
-    const id = state.cutaway && state.selection?.type === 'unit' ? state.selection.id : null;
-    if (plant.setCutaway(id)) { env.shadowDirty = true; invalidate(); }
+    // a batch that plays in the fermentor is watched through the cut shell, whatever the cutaway switch says
+    const id = playback ? playback.unit : state.cutaway && state.selection?.type === 'unit' ? state.selection.id : null;
+    if (plant.setCutaway(id)) { env.shadowDirty = true; syncOutline(); invalidate(); }
   }
 
   function applyHighlight(payload) {
@@ -241,6 +285,7 @@ export async function createScene(container, ctx) {
     plant.setHighlight(highlight.active ? highlight.units : null, highlight.active);
     restyle();
     refreshPins();
+    syncOutline();
   }
 
   function tipFor(target) {
@@ -260,23 +305,28 @@ export async function createScene(container, ctx) {
     canvas, camera: rig.camera, plant, pipes,
     onHover(target, x, y) {
       canvas.style.cursor = target ? 'pointer' : '';
-      labels.showTip(tipFor(target), x, y);
+      // the hovered object gets its label pinned: the tooltip only stands in while that label is off screen
+      labels.showTip(tipFor(target), x, y, target ? [`${target.type}:${target.id}`, `tag:${target.id}`] : []);
       setState({ hover: target });
     },
     onSelect(target) { setState({ selection: target }); },
+    preferred: () => (state.selection?.type === 'unit' ? state.selection.id : null),
   });
 
   // ------------------------------------------------------------- camera
-  let atHome = true;
-  const userMoved = () => { atHome = false; };
+  // `refit` re-applies the last home / focus framing. It is kept while the
+  // user has not moved the camera since, so the view follows the free
+  // viewport when panels open or close and when the container is resized.
+  let refit = (duration) => rig.home({ duration });
+  const userMoved = () => { refit = null; };
   rig.controls.addEventListener('start', userMoved);
 
-  function boxOf(target) {
+  function boxOf(target, tight = false) {
     if (!target) return null;
     if (target.type === 'unit') {
       const e = plant.entries.get(target.id);
       if (!e) return null;
-      const pad = 1 + 0.06 * Math.max(e.geo.w, e.geo.d, e.geo.h);
+      const pad = tight ? 0.25 : 1 + 0.06 * Math.max(e.geo.w, e.geo.d, e.geo.h);
       return e.box.clone().expandByVector(new THREE.Vector3(pad, pad * 0.3, pad));
     }
     if (target.type === 'stream') {
@@ -290,27 +340,129 @@ export async function createScene(container, ctx) {
       for (const id of area?.units ?? []) { const e = plant.entries.get(id); if (e) box.union(e.box); }
       if (box.isEmpty()) return null;
       box.min.y = 0;
-      return box.expandByVector(new THREE.Vector3(3, 0, 3));
+      return box.expandByVector(new THREE.Vector3(2, 0, 2));
     }
     return null;
   }
 
-  function focus(target, { duration } = {}) {
+  /**
+   * The view with the clearest line of sight to a set of units: candidates
+   * around the compass at a few elevations, scored by the share of sample
+   * points hidden behind other equipment or pipes, with a small preference
+   * for turning little and for a 3/4 elevation.
+   * @returns {{azimuth, polar, blockers: Set<string>}}
+   */
+  function clearestView(box, { own, ownStreams, margin, minDistance, prefer, polars }) {
+    const samples = [];
+    for (const id of own) {
+      const e = plant.entries.get(id);
+      if (!e) continue;
+      const c = e.box.getCenter(new THREE.Vector3()), sz = e.box.getSize(new THREE.Vector3());
+      const pts = own.size > 3 ? [[0, 0.6, 0], [0, 0.95, 0]]
+        : [[0, 0.5, 0], [0, 0.97, 0], [0, 0.2, 0], [0.35, 0.5, 0], [-0.35, 0.5, 0], [0, 0.5, 0.35], [0, 0.5, -0.35], [0.3, 0.85, 0.3], [-0.3, 0.85, 0.3], [0.3, 0.85, -0.3], [-0.3, 0.85, -0.3]];
+      for (const [fx, fy, fz] of pts) samples.push(new THREE.Vector3(c.x + fx * sz.x, e.box.min.y + fy * sz.y, c.z + fz * sz.z));
+    }
+    const here = rig.view();
+    const ray = new THREE.Ray(), hit = new THREE.Vector3();
+    // structural steel near the object (posts and beams of the racks)
+    const reach = box.clone().expandByScalar(45);
+    const steel = (env.steelBoxes ?? []).filter((b) => reach.intersectsBox(b));
+    let best = null;
+    const azimuths = prefer != null ? [0, 0.5, -0.5, 1.0, -1.0, Math.PI].map((d) => prefer + d) : [0, 1, -1, 2, -2, 3, -3, 4].map((k) => here.azimuth + k * Math.PI / 4);
+    for (const [polar, steep] of polars) {
+      azimuths.forEach((azimuth, k) => {
+        const dir = new THREE.Vector3().setFromSphericalCoords(1, polar, azimuth);
+        const f = rig.fit(box, dir, margin);
+        const eye = f.target.clone().addScaledVector(dir, Math.max(minDistance, f.distance));
+        let blocked = 0;
+        const blockers = new Map();
+        for (const p of samples) {
+          ray.origin.copy(eye); ray.direction.copy(p).sub(eye);
+          const len = ray.direction.length();
+          ray.direction.divideScalar(len);
+          let b = 0;
+          for (const e of plant.entries.values()) {
+            if (own.has(e.id)) continue;
+            if (ray.intersectBox(e.box, hit) && hit.distanceTo(eye) < len - 0.3) {
+              b = Math.max(b, e.active ? 1 : 0.35);                       // idle equipment is drawn see-through
+              if (e.active) blockers.set(e.id, (blockers.get(e.id) ?? 0) + 1);
+            }
+          }
+          if (b < 1 && pipes.obstructs(eye, p, ownStreams)) b = Math.max(b, 0.4);
+          if (b < 0.6) for (const sb of steel) { if (ray.intersectBox(sb, hit) && hit.distanceTo(eye) < len - 0.3) { b = 0.6; break; } }
+          blocked += b;
+        }
+        const turn = Math.abs(Math.atan2(Math.sin(azimuth - (prefer ?? here.azimuth)), Math.cos(azimuth - (prefer ?? here.azimuth))));
+        const score = blocked / Math.max(1, samples.length) + steep + 0.06 * turn / Math.PI + k * 1e-4;
+        if (!best || score < best.score) best = { azimuth, polar, score, blockers: new Set(blockers.keys()), hidden: blocked / Math.max(1, samples.length) };
+      });
+    }
+    return best;
+  }
+
+  // ---- isolation: the surroundings of one unit stand back (see focus)
+  let isolation = null;           // {unit, streams: Set, veiled: Set}
+  function setIsolation(id, blockers) {
+    if (!id && !isolation) return;
+    const unit = id ? data.unit(id) : null;
+    isolation = unit ? { unit: id, streams: new Set([...(unit.ins ?? []), ...(unit.outs ?? [])]), veiled: new Set(blockers ?? []) } : null;
+    plant.setVeil(isolation?.veiled ?? null);
+    env.setVeil(!!isolation);
+    restyle();
+    syncOutline();
+  }
+
+  /**
+   * Fly to a unit, stream or area ({type, id}), to the home view ({type:
+   * 'home'}) or to a pose ({type: 'pose', pose}).
+   *
+   * Options: `duration` (ms; 0 cuts). For a unit also
+   *   closeUp  frame the unit alone, filling about half of the free view,
+   *            from the oblique direction with the clearest line of sight;
+   *   isolate  let its surroundings stand back while it is in focus: pipes
+   *            that are not its own become thin and translucent, the rack
+   *            steel turns to glass, equipment in the line of sight is
+   *            ghosted. Ends with the next focus()/home()/setPose() that
+   *            does not ask for it, or with Escape.
+   * @returns {boolean} false when the target does not exist
+   */
+  function focus(target, { duration, closeUp = false, isolate = false } = {}) {
     if (target?.type === 'home') return home({ duration });
     if (target?.type === 'pose') return setPose(target.pose, { duration });
-    const box = boxOf(target);
+    const tight = closeUp && target?.type === 'unit';
+    const box = boxOf(target, tight);
     if (!box) return false;
-    atHome = false;
-    const opts = { duration };
-    // Low equipment (pumps, tees, exchangers on the pump strip) stands next to
-    // a pipe way: look down steeply, so the pipes overhead do not hide it.
-    // (from 13 m at 18 degrees off the vertical the sight line clears the top of the rack next to it)
-    if (target.type === 'unit' && plant.entries.get(target.id).geo.h < 4.5) { opts.polar = 0.32; opts.minDistance = 13; }
-    rig.frameBox(box, opts);
+    const free = rig.freeSize();
+    let opts = { margin: 0.08, minDistance: 9 };
+    let view = null;
+    if (target.type === 'unit') {
+      const e = plant.entries.get(target.id);
+      const small = Math.max(e.geo.w, e.geo.d, e.geo.h) < 5;
+      opts = tight
+        ? { margin: 0.22 * Math.min(free.w / rig.size.w, free.h / rig.size.h), minDistance: 4.5 }
+        : { margin: 0.1, minDistance: small ? 7 : 9 };
+      view = clearestView(box, { own: new Set([target.id]), ownStreams: new Set([...e.unit.ins, ...e.unit.outs]), ...opts,
+        polars: [[1.0, 0], [0.75, 0.05], [0.5, 0.14], [0.3, 0.3]] });
+    } else if (target.type === 'area') {
+      // from the side of the main rack, so that the other side of the plant does not stand in front
+      const area = data.areas.find((a) => a.id === target.id);
+      const own = new Set((area?.units ?? []).filter((id) => plant.entries.has(id)));
+      const north = (box.min.z + box.max.z) / 2 < 0;
+      view = clearestView(box, { own, ownStreams: null, ...opts, prefer: north ? -0.3 : Math.PI + 0.3, polars: [[0.9, 0], [0.7, 0.04]] });
+    }
+    if (view) { opts.azimuth = view.azimuth; opts.polar = view.polar; }
+    setIsolation(isolate && target.type === 'unit' ? target.id : null, view?.blockers);
+    const done = rig.frameBox(box, { ...opts, duration });
+    refit = (d) => { const b = boxOf(target, tight); if (b) rig.frameBox(b, { ...opts, azimuth: done.azimuth, polar: done.polar, duration: d }); };
     return true;
   }
-  function home({ duration } = {}) { rig.home({ duration }); atHome = true; return true; }
-  function setPose(pose, opts) { atHome = false; rig.setPose(pose, opts); return true; }
+  function home({ duration } = {}) {
+    setIsolation(null);
+    rig.home({ duration });
+    refit = (d) => rig.home({ duration: d });
+    return true;
+  }
+  function setPose(pose, opts) { setIsolation(null); refit = null; rig.setPose(pose, opts); return true; }
 
   // ---------------------------------------------------------- rendering
   let width = 0, height = 0, sized = false;
@@ -322,8 +474,10 @@ export async function createScene(container, ctx) {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(w, h, false);
     rig.resize(w, h);
-    if (!sized || atHome) rig.home({ duration: 0 });         // first real size, or nobody moved the camera yet
+    labels.setInsets(rig.insets);
+    outliner.setSize(w, h);
     sized = true;
+    refit?.(0);                                              // nobody moved the camera since the last home / focus: keep the framing
     invalidateAll();
   }
 
@@ -333,15 +487,20 @@ export async function createScene(container, ctx) {
 
   function render(now) {
     env.update(rig.camera, rig.controls.target);
-    pipes.update(time, rig.camera, height);
+    pipes.update(time, rig.camera, height, !!state.flowAnimation);
     if (env.shadowDirty) { renderer.shadowMap.needsUpdate = true; env.shadowDirty = false; }
     renderer.info.reset();
     const r0 = performance.now();
     renderer.render(scene, rig.camera);
-    frameMs += (performance.now() - r0 - frameMs) * 0.2;
     lastInfo.drawCalls = renderer.info.render.calls;
     lastInfo.triangles = renderer.info.render.triangles;
-    if (labelsDirty) { labels.update(rig.camera, width, height); labelsDirty = false; }
+    outliner.render(scene, rig.camera);
+    frameMs += (performance.now() - r0 - frameMs) * 0.2;
+    if (labelsDirty) {
+      labels.update(rig.camera, width, height);
+      labels.updateHud(rig.camera, rig.controls.target, width, height);
+      labelsDirty = false;
+    }
     if (lastRender) { const f = 1000 / Math.max(1, now - lastRender); fps += (f - fps) * (fps ? 0.1 : 1); }
     lastRender = now;
     dirty = false;
@@ -388,10 +547,11 @@ export async function createScene(container, ctx) {
       refreshLabels();
       applySelection();
       env.shadowDirty = true;
+      refit?.(0);
       invalidateAll();
     }).catch((err) => console.error('[scene] scenario switch failed', err));
   });
-  on('state:overlay', () => restyle());
+  on('state:overlay', () => { restyle(); requestAnimationFrame(watchKeepClear); });
   on('state:selection', () => applySelection());
   on('state:hover', () => applyHover());
   on('state:cutaway', () => applyCutaway());
@@ -399,8 +559,39 @@ export async function createScene(container, ctx) {
   on('state:flowAnimation', invalidate);
   on('state:reducedMotion', invalidate);
   on('scene:highlight', (payload) => applyHighlight(payload));
-  on('camera:focus', (p) => { if (p) focus(p, { duration: p.duration }); });
-  on('fermentor:frame', (frame) => { if (plant.setFermentorFrame(frame ?? null)) invalidate(); });
+  on('camera:focus', (p) => { if (p) focus(p, { duration: p.duration, closeUp: !!p.closeUp, isolate: !!p.isolate }); });
+
+  // ---- a batch of the fermentation lab played in the fermentor
+  // While frames arrive the fermentor is cut open (and closed again
+  // afterwards, unless the user had it open), and what the batch is doing is
+  // written above it. `label`, `progress` are optional fields of the frame.
+  const num = (v, digits) => (Number.isFinite(v) ? v.toFixed(digits) : null);
+  function playbackText(frame) {
+    if (typeof frame.label === 'string' && frame.label) return frame.label;
+    const parts = [];
+    if (num(frame.t, 1)) parts.push(`t ${num(frame.t, 1)} h`);
+    for (const [key, name] of [['glucose', 'glucose'], ['ethanol', 'ethanol'], ['isobutanol', 'isobutanol']]) {
+      if (frame[key] > 0.05) parts.push(`${name} ${num(frame[key], frame[key] < 10 ? 1 : 0)} g/L`);
+    }
+    return parts.join(' · ') || 'Batch playback';
+  }
+  on('fermentor:frame', (frame) => {
+    const shown = plant.setFermentorFrame(frame ?? null);
+    const id = plant.fermentorId();
+    if (frame && id) {
+      if (!playback) { playback = { unit: id }; applyCutaway(); }
+      const e = plant.entries.get(id);
+      const progress = Number.isFinite(frame.progress) ? frame.progress : frame.tau > 0 && Number.isFinite(frame.t) ? frame.t / frame.tau : null;
+      labels.set('play', [{ id, text: playbackText(frame), sub: '', pos: e.anchor, box: e.box, size: 10, progress }]);
+      labelsDirty = true;
+    } else if (playback) {
+      playback = null;
+      applyCutaway();
+      labels.set('play', []);
+      labelsDirty = true;
+    }
+    if (shown || id) invalidate();
+  });
 
   function applyTheme() {
     const name = resolvedTheme() === 'dark' ? 'dark' : 'light';
@@ -410,6 +601,7 @@ export async function createScene(container, ctx) {
     env.setTheme(palette);
     plant.setTheme(name, palette);
     pipes.setTheme(palette);
+    outliner.setTheme(palette);
     labels.setTheme(name);
     restyle();
     invalidateAll();
@@ -422,8 +614,12 @@ export async function createScene(container, ctx) {
   media?.addEventListener?.('change', applyTheme);
 
   // ----------------------------------------------------------- keyboard
+  // Keys work while the canvas has the focus, or the element the scene lives
+  // in (the shell's skip link lands there); never when the focus is elsewhere.
+  // A click or tap in the view gives the canvas the focus.
   function onKey(e) {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.target !== canvas && e.target !== container) return;
     const step = e.shiftKey ? 0.04 : 0.14;
     let handled = true;
     switch (e.key) {
@@ -434,13 +630,29 @@ export async function createScene(container, ctx) {
       case '+': case '=': rig.dolly(0.85); userMoved(); break;
       case '-': case '_': rig.dolly(1 / 0.85); userMoved(); break;
       case 'f': case 'F': if (state.selection) focus(state.selection); else home(); break;
-      case 'h': case 'H': home(); break;
-      case 'Escape': if (state.selection) setState({ selection: null }); else handled = false; break;
+      case 'h': case 'H': case 'Home': home(); break;
+      case 'Escape':
+        if (isolation) setIsolation(null);
+        else if (state.selection) setState({ selection: null });
+        else handled = false;
+        break;
       default: handled = false;
     }
     if (handled) { e.preventDefault(); e.stopPropagation(); }
   }
-  canvas.addEventListener('keydown', onKey);
+  container.addEventListener('keydown', onKey);
+  const onPointerFocus = () => { if (document.activeElement !== canvas) canvas.focus({ preventScroll: true }); };
+  canvas.addEventListener('pointerdown', onPointerFocus);
+  // the focus ring is drawn around the uncovered part of the view, where it can be seen
+  let keyboardFocus = false;
+  const onKeyNav = () => { keyboardFocus = true; };
+  const onPointerNav = () => { keyboardFocus = false; };
+  document.addEventListener('keydown', onKeyNav, true);
+  document.addEventListener('pointerdown', onPointerNav, true);
+  const onFocus = () => labels.setFocused(keyboardFocus || canvas.matches(':focus-visible'));
+  const onBlur = () => labels.setFocused(false);
+  canvas.addEventListener('focus', onFocus);
+  canvas.addEventListener('blur', onBlur);
 
   // --------------------------------------------------------- robustness
   const onLost = (e) => {
@@ -462,6 +674,33 @@ export async function createScene(container, ctx) {
   resizeObserver.observe(container);
   const onVisibility = () => invalidate();
   document.addEventListener('visibilitychange', onVisibility);
+
+  // Cards that float in a corner of the view (the shell's legend) are kept
+  // clear by home / focus. The shell can say where they are with
+  // setKeepClear(); until it does, the legend is looked up by its class.
+  let keepClearGiven = false, keepClearObserver = null, keepClearEl = null, keepClearKey = '';
+  function watchKeepClear() {
+    if (keepClearGiven || disposed) return;
+    const el = container.parentElement?.querySelector?.('.tw-legend') ?? document.querySelector('.tw-legend');
+    if (el !== keepClearEl) {
+      keepClearObserver?.disconnect();
+      keepClearEl = el;
+      if (el) { keepClearObserver = new ResizeObserver(() => requestAnimationFrame(watchKeepClear)); keepClearObserver.observe(el); }
+    }
+    let rects = [];
+    if (el) {
+      const r = el.getBoundingClientRect(), c = container.getBoundingClientRect();
+      // a folded legend is a small chip: nothing to step aside for
+      if (r.width > 4 && r.height > 60) rects = [{ left: r.left - c.left, top: r.top - c.top, width: r.width, height: r.height }];
+    }
+    const key = JSON.stringify(rects.map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]));
+    if (key === keepClearKey) return;
+    keepClearKey = key;
+    rig.setKeepClear(rects);
+    if (sized) refit?.(state.reducedMotion ? 0 : 350);
+    invalidateAll();
+  }
+  const keepClearTimer = setTimeout(watchKeepClear, 0);
 
   // ---------------------------------------------------------- first frame
   reroute();
@@ -525,11 +764,39 @@ export async function createScene(container, ctx) {
      */
     setInsets(insets) {
       rig.setInsets(insets);
-      if (atHome && sized) rig.home({ duration: 0 });
+      labels.setInsets(rig.insets);
+      if (sized) refit?.(state.reducedMotion ? 0 : 350);
+      requestAnimationFrame(watchKeepClear);                 // a corner card moves with the panels
       invalidateAll();
     },
-    /** Legend of the default pipe colours (overlay "none"): [{key, label, color, description}]. */
+    /**
+     * Rectangles of the view that framing keeps clear, in container pixels:
+     * [{left, top, width, height}] (an open legend card, a floating bar).
+     * Until this is called the scene looks for the shell's legend itself.
+     */
+    setKeepClear(rects) {
+      keepClearGiven = true;
+      rig.setKeepClear(rects);
+      if (sized) refit?.(state.reducedMotion ? 0 : 350);
+      invalidateAll();
+    },
+    /** Oblique close-up of one unit (see focus): closeUp(id, {duration, isolate}). */
+    closeUp: (id, opts = {}) => focus({ type: 'unit', id }, { ...opts, closeUp: true }),
+    /** Let the surroundings of a unit stand back (null: back to normal) without moving the camera. */
+    isolate: (id) => { setIsolation(id && plant.entries.has(id) ? id : null); return !!isolation; },
+    /** Legend of the default pipe colours (overlay "none"): [{key, label, color, pattern, dashed, cue, description}]. */
     pipeLegend: () => pipeLegendFor(themeName),
+    /** How one unit is drawn, in sentences for the inspector: library notes plus "ghosted because ...". */
+    drawingNotes: (id) => plant.drawingNotes(id),
+    /** What is not to scale in the whole view, in sentences for the legend. */
+    globalDrawingNotes: () => [
+      `Pipes are drawn ${PIPE_EXAGGERATION} times their nominal bore, the bore that carries the stream at a typical line velocity (liquids ${PIPE_VELOCITY.liquid} m/s, vapours and gases ${PIPE_VELOCITY.gas} m/s, two-phase ${PIPE_VELOCITY.mixed} m/s, conveyed solids ${PIPE_VELOCITY.solid} m/s), but never thinner than ${Math.round(PIPE_R_MIN * 2000)} mm and never wider than ${Math.round(PIPE_R_MAX * 2000)} mm: dosing lines look thicker and the largest gas ducts thinner than they are. From far away a pipe is never drawn thinner than about two pixels.`,
+      'Under the mass-flow overlay the pipe width shows the mass flow instead.',
+      'The flow dashes show direction; their speed grows with the logarithm of the volume flow and is not the fluid velocity.',
+      'Equipment is sized from the simulation results of the scenario. Where a unit is drawn larger than life or simplified (small pumps, parallel trains, tray counts), its own notes say so.',
+      'Ghosted equipment and thin broken pipes do not run in this scenario.',
+      'The plot plan, pipe routes, racks, roads and buildings are a plausible arrangement made for this view; the simulation does not prescribe them.',
+    ],
     /** {type: 'unit'|'stream', id} under a client coordinate, or null. */
     pick(x, y) { const hit = picker.pick(x, y); return hit ? { type: hit.type, id: hit.id } : null; },
     /** Client coordinates at which a click selects the unit: {x, y, visible}. */
@@ -591,12 +858,20 @@ export async function createScene(container, ctx) {
     if (disposed) return;
     disposed = true;
     cancelAnimationFrame(raf);
+    clearTimeout(keepClearTimer);
     for (const fn of off) fn();
     themeObserver.disconnect();
     media?.removeEventListener?.('change', applyTheme);
     resizeObserver.disconnect();
     document.removeEventListener('visibilitychange', onVisibility);
-    canvas.removeEventListener('keydown', onKey);
+    container.removeEventListener('keydown', onKey);
+    canvas.removeEventListener('pointerdown', onPointerFocus);
+    canvas.removeEventListener('focus', onFocus);
+    canvas.removeEventListener('blur', onBlur);
+    document.removeEventListener('keydown', onKeyNav, true);
+    document.removeEventListener('pointerdown', onPointerNav, true);
+    keepClearObserver?.disconnect();
+    outliner.dispose();
     canvas.removeEventListener('webglcontextlost', onLost);
     canvas.removeEventListener('webglcontextrestored', onRestored);
     rig.controls.removeEventListener('start', userMoved);

@@ -16,7 +16,7 @@ const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
 /**
  * @param {object} api
  *   env() -> {scenario, base, baseRun, plantData}
- *   start(experiment) -> {ref, test} | {error}     runs both batches, loads the test inputs, pins the reference
+ *   start(experiment) -> {ref, test, also?} | {error}   runs the batches, loads the test inputs, pins the reference
  *   restore()                                      puts the inputs back as they were before the experiment
  *   lookAt(chart)                                  opens the chart the experiment points at
  * @returns {{el, update(), reset()}}
@@ -47,6 +47,7 @@ export function createExperiments(api) {
     } });
     add(el, h('div', { class: 'lab-exp__card' },
       h('h3', { class: 'lab-exp__h', text: e.title }),
+      e.intro ? h('p', { class: 'lab-exp__intro', text: e.intro }) : null,
       h('p', { class: 'lab-exp__q', text: e.question }),
       h('fieldset', { class: 'lab-exp__choices' }, h('legend', { text: 'Your prediction' }),
         e.choices.map((c) => h('label', { class: 'lab-exp__choice' },
@@ -61,8 +62,11 @@ export function createExperiments(api) {
     if (active.error) {
       add(card, h('p', { class: 'lab-exp__verdict is-miss', tabindex: -1, text: `The experiment could not be run: ${active.error}` }));
     } else {
-      const { ref, test } = active;
+      const { ref, test, also } = active;
       const outcome = e.outcome(ref, test);
+      const rows = comparison(ref, test), extra = also ? comparison(ref, also) : null;
+      const keep = rows.map((r, i) => (isNum(r.ref) || isNum(r.test)) && !(r.ref === 0 && r.test === 0 && !(extra?.[i].test > 0)));
+      const differs = (r, v) => (isNum(r.ref) && isNum(v) && Math.abs(v - r.ref) > 0.5 * 10 ** -r.decimals ? 'is-diff' : '');
       const predicted = e.choices.find((c) => c.id === active.choice);
       const happened = e.choices.find((c) => c.id === outcome);
       const hit = outcome === active.choice;
@@ -71,20 +75,28 @@ export function createExperiments(api) {
           h('b', { text: hit ? 'As you predicted. ' : 'Not what you predicted. ' }),
           hit ? predicted.text
             : happened ? `The model says: ${happened.text.charAt(0).toLowerCase()}${happened.text.slice(1)}`
-              : 'In this scenario the model does something none of the three answers describes. Read on.'),
+              : 'In this scenario the model does something none of the answers describes. Read on.'),
         h('div', { class: 'lab-scroll' }, h('table', { class: 'lab-calc lab-calc--cmp' },
-          h('thead', h('tr', h('th', { scope: 'col' }, h('span', { class: 'lab-sr', text: 'Quantity' })), h('th', { scope: 'col', text: e.labels.ref }), h('th', { scope: 'col', text: e.labels.test }))),
-          h('tbody', comparison(ref, test).filter((r) => isNum(r.ref) || isNum(r.test)).filter((r) => !(r.ref === 0 && r.test === 0)).map((r) => h('tr',
+          h('thead', h('tr', h('th', { scope: 'col' }, h('span', { class: 'lab-sr', text: 'Quantity' })), h('th', { scope: 'col', text: e.labels.ref }), h('th', { scope: 'col', text: e.labels.test }),
+            also ? h('th', { scope: 'col', text: e.labels.also }) : null)),
+          h('tbody', rows.map((r, i) => (keep[i] ? h('tr',
             h('th', { scope: 'row', text: r.units ? `${r.label} (${r.units})` : r.label }),
             h('td', { text: fix(r.ref, r.decimals) }),
-            h('td', { class: isNum(r.ref) && isNum(r.test) && Math.abs(r.test - r.ref) > 0.5 * 10 ** -r.decimals ? 'is-diff' : '', text: fix(r.test, r.decimals) })))))),
-        h('div', { class: 'lab-exp__why' }, h('h4', { text: 'Why' }), e.explain(ref, test).map((p) => h('p', { text: p }))),
+            h('td', { class: differs(r, r.test), text: fix(r.test, r.decimals) }),
+            also ? h('td', { class: differs(r, extra[i].test), text: fix(extra[i].test, r.decimals) }) : null) : null))))),
+        h('div', { class: 'lab-exp__why' }, h('h4', { text: 'Why' }), e.explain(ref, test, also).map((p) => h('p', { text: p }))),
         h('p', { class: 'lab-exp__look' }, h('b', { text: 'Look: ' }), e.lookAt.text, ' ',
           button(e.lookAt.chart === 'main' ? 'Show the chart' : 'Open it', { cls: 'lab-btn--small', onclick: () => api.lookAt(e.lookAt.chart) })));
     }
+    const next = e.next ? EXPERIMENT_BY_ID[e.next] : null;
+    const env = next ? api.env() : null;
     add(card, h('div', { class: 'lab-exp__actions' },
       button('Restore my inputs', { icon: 'reset', onclick: () => { api.restore(); active = null; render(); } }),
-      button('Keep these and explore', { onclick: () => { active = null; render(); } })));
+      button('Keep these and explore', { onclick: () => { active = null; render(); } }),
+      // the experiment that belongs with this one (it starts from the plant's inputs again)
+      next && env?.scenario && next.applies(env)
+        ? button(`Next: ${next.title}`, { cls: 'lab-exp__next', onclick: () => { api.restore(); active = { id: next.id, stage: 'predict', choice: null }; render(); el.querySelector('input,button')?.focus(); } })
+        : null));
     add(el, card);
   }
 

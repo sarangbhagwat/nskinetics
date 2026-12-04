@@ -108,22 +108,22 @@ export const EXPERIMENTS = [
     explain(ref, test, also) {
       const a = R(ref), b = R(test);
       const dP = productSum(ref) - productSum(test), dTau = a.tau - b.tau;
-      const more = rel(sugarLoading(a), sugarLoading(b));
+      const The = a.n_spikes === 1 ? 'The spike' : 'The spikes';
       const out = [
         `Plain batch: ${productText(test)} after ${fix(b.tau, 1)} h, ${fix(productivity(test), 2)} g/L/h. `
-        + `Fed-batch: ${spikes(a.n_spikes)} added ${pct(more, 0)} more sugar and ${fix((a.volume_ratio - 1) * 100, 0)} % more volume; ${productText(ref)} after ${fix(a.tau, 1)} h, ${fix(productivity(ref), 2)} g/L/h.`,
+        + `Fed-batch: ${spikes(a.n_spikes)} raised the sugar from ${fix(sugarLoading(b), 0)} to ${fix(sugarLoading(a), 0)} g per litre of final broth (and the broth volume by ${fix((a.volume_ratio - 1) * 100, 0)} %); ${productText(ref)} after ${fix(a.tau, 1)} h, ${fix(productivity(ref), 2)} g/L/h.`,
       ];
       const dProd = rel(productivity(ref), productivity(test));
       const loss = (run) => regulationAt(run, harvestTime(run))?.r1?.inhibition?.total ?? 0;
       if (rel(productSum(ref), productSum(test)) <= 0.03) {
-        out.push(`The spikes changed the titer by only ${pct(Math.abs(rel(productSum(ref), productSum(test))), 1)}: the cells could not use the extra sugar (${fix(a.glucose_residual, 0)} g/L glucose left at harvest).`);
+        out.push(`${The} changed the titer by only ${pct(Math.abs(rel(productSum(ref), productSum(test))), 1)}: the cells could not use the extra sugar (${fix(a.glucose_residual, 0)} g/L glucose left at harvest).`);
       } else if (dProd < -0.03) {
-        out.push(`The spikes bought ${fix(dP, 1)} g/L more product and cost ${fix(dTau, 1)} h: the plain batch made its ${fix(productSum(test), 1)} g/L in ${fix(b.tau, 1)} h, the extra ${fix(dP, 1)} g/L took ${dTau > b.tau ? 'even longer' : `another ${fix(dTau, 1)} h`}. `
+        out.push(`${The} bought ${fix(dP, 1)} g/L more product and cost ${fix(dTau, 1)} h: the plain batch made its ${fix(productSum(test), 1)} g/L in ${fix(b.tau, 1)} h, the extra ${fix(dP, 1)} g/L took ${dTau > b.tau ? 'even longer' : `another ${fix(dTau, 1)} h`}. `
           + `That product is made late, against product inhibition: by the fed-batch's harvest ${pct(loss(ref), 0)} of the glycolysis capacity is switched off (plain batch at its harvest: ${pct(loss(test), 0)}). Feeding raises the titer and pays for it in fermentor time.`);
       } else {
         const pyr = atHarvest(test, 'pyruvate');
-        out.push(`The spikes bought ${fix(dP, 1)} g/L more product in ${fix(dTau, 1)} h more, fast enough that productivity did not fall (${fix(productivity(test), 2)} → ${fix(productivity(ref), 2)} g/L/h): this strain still works well at the higher titer.`
-          + (pyr > 5 ? ` The plain batch was also harvested with ${fix(pyr, 0)} g/L pyruvate not yet converted (the batch time is read when glucose runs out); the spikes gave the later steps time to catch up.` : ''));
+        out.push(`${The} bought ${fix(dP, 1)} g/L more product in ${fix(dTau, 1)} h more, fast enough that productivity did not fall (${fix(productivity(test), 2)} → ${fix(productivity(ref), 2)} g/L/h): this strain still works well at the higher titer.`
+          + (pyr > 5 ? ` The plain batch was also harvested with ${fix(pyr, 0)} g/L pyruvate not yet converted (the batch time is read when glucose runs out); feeding gave the later steps time to catch up.` : ''));
       }
       if (also) {
         const c = R(also);
@@ -168,10 +168,11 @@ export const EXPERIMENTS = [
         `With air until ${fix(a.aeration_end, 1)} h the culture took up ${fix(a.cumulative_O2, 0)} mmol O₂ per litre and ended with ${fix(a.cell_density, 1)} g/L cells. Without it: ${fix(b.cell_density, 1)} g/L cells.`,
         `Product: ${fix(titer(ref, p), 1)} → ${fix(titer(test, p), 1)} g/L ${p}; batch time ${fix(a.tau, 1)} → ${fix(b.tau, 1)} h; spikes used ${a.n_spikes} → ${b.n_spikes}.`,
       ];
-      if (rel(hours(test), hours(ref)) <= 0.03 && rel(titer(test, p), titer(ref, p)) >= -0.02) {
-        out.push(`In this scenario the thinner culture costs neither time nor product: the batch is held back by product inhibition, not by the number of cells, so the air mostly bought cells it did not need.`);
-      }
       const dy = yieldOf(test, p) - yieldOf(ref, p);
+      if (rel(hours(test), hours(ref)) <= 0.03 && rel(titer(test, p), titer(ref, p)) >= -0.02) {
+        out.push(`In this scenario the thinner culture costs neither time nor product (yield ${fix(yieldOf(ref, p), 3)} → ${fix(yieldOf(test, p), 3)} g/g): the batch is held back by product inhibition, not by the number of cells. Compare a strain that makes ethanol only: there the air decides how many spikes the culture can use.`);
+        return out;
+      }
       out.push(dy > 0.0005
         ? `The yield rose from ${fix(yieldOf(ref, p), 3)} to ${fix(yieldOf(test, p), 3)} g/g: with air, part of the sugar is respired to CO₂ and built into extra cells instead of product. The plant pays that price for a culture dense enough to finish the batch.`
         : `The yield moved from ${fix(yieldOf(ref, p), 3)} to ${fix(yieldOf(test, p), 3)} g/g. Air costs some sugar (respiration, extra cells) but the denser culture uses the sugar before the product stops it.`);
@@ -412,9 +413,9 @@ export const EXPERIMENTS = [
           + (airMoved > 0.05 ? ` You can see it in the aeration: the air went off at ${fix(b.aeration_end, 1)} h instead of ${fix(a.aeration_end, 1)} h.` : ''));
       }
       out.push((b.tau > a.tau
-        ? `After that head start nothing is gained, and here the rest of the batch even ran ${fix(b.tau - a.tau + Math.max(0, airMoved), 1)} h longer: `
-        : 'The long part of the batch is the product-inhibited tail, and the inoculum does not change it: ')
-        + `the titer is the same (${productText(ref)} → ${productText(test)}). Nobody sets the batch time: it is read off the simulation as the moment glucose bottoms out, and the plant sizes its fermentors from it (see “Plant”).`);
+        ? `After that head start nothing more is gained; here the rest of the batch even ran ${fix(b.tau - a.tau + Math.max(0, airMoved), 1)} h longer. `
+        : 'The long part of the batch is the product-inhibited tail, and the inoculum does not change it. ')
+        + `The titer is unchanged (${productText(ref)} → ${productText(test)}). Nobody sets the batch time: it is read off the simulation as the moment glucose bottoms out, and the plant sizes its fermentors from it (see “Plant”).`);
       return out;
     },
   },

@@ -195,7 +195,7 @@ button.lab-legend__toggle { cursor: pointer; }
 
 /* pathway */
 .lab-path__bar { margin-bottom: 4px; }
-.lab-path__svg { display: block; width: 100%; max-width: 520px; height: auto; margin: 6px auto 0; font-family: var(--font-ui); overflow: visible; }
+.lab-path__svg { display: block; width: 100%; max-width: 540px; height: auto; margin: 6px auto 0; font-family: var(--font-ui); overflow: visible; }
 .lab-path__arrow { fill: var(--muted); }
 .lab-path__edge[data-rid="r1"] .lab-path__arrow { fill: var(--c-glucose); }
 .lab-path__edge[data-rid="r3"] .lab-path__arrow, .lab-path__edge[data-rid="r6"] .lab-path__arrow { fill: var(--c-ethanol); }
@@ -207,11 +207,12 @@ button.lab-legend__toggle { cursor: pointer; }
 .lab-path__edge.is-off .lab-path__idle { opacity: .8; }
 .lab-path__hit { stroke: transparent; stroke-width: 22; }
 .lab-path__edge, .lab-path__pool { cursor: pointer; outline: none; }
-.lab-path__rid { fill: var(--muted); font-size: 10.5px; }
+/* sizes in drawing units: the drawing is 348 units wide, so in a 336 px panel 12.5 units are 12 px */
+.lab-path__rid { fill: var(--muted); font-size: 12.5px; }
 .lab-path__ridn { fill: var(--text); font-weight: 700; }
-.lab-path__val { fill: var(--text); font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.lab-path__val { fill: var(--text); font-size: 12.8px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .lab-path__edge.is-off .lab-path__val { fill: var(--muted); font-weight: 400; }
-.lab-path__marks { fill: var(--muted); font-size: 10px; }
+.lab-path__marks { fill: var(--muted); font-size: 12.5px; }
 .lab-path__rid, .lab-path__val, .lab-path__marks { paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
 .lab-path__node { fill: var(--surface-2); stroke: var(--border); stroke-width: 1.2; }
 .lab-path__node--substrate { stroke: var(--c-glucose); stroke-width: 2; }
@@ -222,8 +223,8 @@ button.lab-legend__toggle { cursor: pointer; }
 .lab-path__node--byproduct { stroke: var(--c-acetate); stroke-width: 2; }
 .lab-path__node--sink { stroke-dasharray: 3 2; }
 .lab-path__pool.is-piled .lab-path__node { stroke: var(--warn); stroke-width: 2.4; }
-.lab-path__nlabel { fill: var(--text); font-size: 11px; font-weight: 600; }
-.lab-path__nconc { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.lab-path__nlabel { fill: var(--text); font-size: 12.8px; font-weight: 600; }
+.lab-path__nconc { fill: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .lab-path__pool.is-piled .lab-path__nconc { fill: var(--text); font-weight: 700; }
 .lab-path__edge:focus-visible .lab-path__hit, .lab-path__edge.is-selected .lab-path__hit { stroke: color-mix(in srgb, var(--accent) 22%, transparent); }
 .lab-path__pool:focus-visible .lab-path__node, .lab-path__pool.is-selected .lab-path__node { stroke: var(--accent); stroke-width: 2.6; }
@@ -280,6 +281,7 @@ button.lab-legend__toggle { cursor: pointer; }
 .lab-exp__card { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .lab-exp__h { font-size: 14px !important; }
 .lab-exp__q { font-size: 13px; }
+.lab-exp__intro { padding: 6px 10px; border-left: 4px solid var(--accent); border-radius: 0 var(--radius) var(--radius) 0; background: var(--surface-2); }
 .lab-exp__choices { margin: 0; padding: 0; border: 0; display: grid; gap: 4px; min-width: 0; }
 .lab-exp__choices legend { padding: 0; margin-bottom: 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
 .lab-exp__choice { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; }
@@ -343,3 +345,4 @@ button.lab-legend__toggle { cursor: pointer; }
 .lab--pwide .lab-kpi__unit { font-size: 13px; }
 .lab--pwide .lab-kpi__delta { min-height: 0; font-size: 13px; }
 .lab--pwide .lab-kpi__delta:not(.is-moved) { display: none; }
+.lab--present .lab-path__svg { max-width: 760px; }

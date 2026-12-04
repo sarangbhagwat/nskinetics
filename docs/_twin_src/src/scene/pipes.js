@@ -23,6 +23,7 @@ import * as THREE from 'three';
 import { PIPE_SIDES, DASH_PERIOD } from './constants.js';
 
 const N = PIPE_SIDES;
+const MIN_PX_SOLID = 1.15, MIN_PX_IDLE = 0.7;      // least half-width of a pipe on screen, px
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3();
 
 // ----------------------------------------------------------------- shader
@@ -45,18 +46,26 @@ varying vec3 vFlow;`)
 vFlow = vec3(aFlow.x / uPeriod, fract(uTime * aFlow.y / uPeriod), aFlow.z);`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
-uniform vec3 uDash;
-uniform float uFlowOn, uDashGlow, uDashMix;
+uniform vec3 uDash, uBand;
+uniform float uFlowOn, uDashGlow, uDashMix, uPeriod;
 varying vec3 vFlow;`)
       .replace('#include <color_fragment>', `#include <color_fragment>
+// vFlow.z carries the cues of the pipe as bits: 1 flow dashes, 2 rings (utility), 4 broken line (no flow)
+float twBits = floor(vFlow.z + 0.5);
+float twDash = mod(twBits, 2.0), twRing = mod(floor(twBits / 2.0), 2.0), twGap = mod(floor(twBits / 4.0), 2.0);
+float twM = vFlow.x * uPeriod;                       // metres along the pipe
+float twFine = 1.0 - smoothstep(0.1, 0.36, fwidth(vFlow.x));
+if (twGap > 0.5 && fract(twM / 1.5) > 0.62 && fwidth(twM / 1.5) < 0.3) discard;
+float twRingAmt = twRing * (1.0 - step(0.2, fract(twM / 2.2))) * (1.0 - smoothstep(0.12, 0.4, fwidth(twM / 2.2)));
+diffuseColor.rgb = mix(diffuseColor.rgb, uBand, twRingAmt * 0.82);
 float twPh = fract(vFlow.x - vFlow.y);
 float twAmt = smoothstep(0.12, 0.42, twPh) * (1.0 - smoothstep(0.42, 0.5, twPh))
-  * vFlow.z * uFlowOn * (1.0 - smoothstep(0.1, 0.36, fwidth(vFlow.x)));
+  * twDash * uFlowOn * twFine * (1.0 - twRingAmt);
 diffuseColor.rgb = mix(diffuseColor.rgb, uDash, twAmt * uDashMix);`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 totalEmissiveRadiance += uDash * twAmt * uDashGlow;`);
   };
-  material.customProgramCacheKey = () => 'twin-pipe';
+  material.customProgramCacheKey = () => 'twin-pipe-2';
   material.userData.own = own;
   return material;
 }
@@ -96,7 +105,7 @@ const CONE_VERTS = 2 * N + 1 + N, CONE_INDEX = N * 3 + N * 3;
  * lies in the bisecting plane, so the two legs meet without a gap or an
  * extra elbow mesh; smooth normals make it read as a bend.
  */
-function writeTube(w, pts, r, s0) {
+function writeTube(w, pts, r, s0, duct = false) {
   const n = pts.length;
   const u = [];                                   // unit radial offsets of the running cross-section
   _a.set(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2]).normalize();
@@ -106,7 +115,9 @@ function writeTube(w, pts, r, s0) {
   _d.crossVectors(_a, _c).normalize();            // second radial axis
   for (let k = 0; k < N; k++) {
     const t = (k / N) * Math.PI * 2;
-    u.push(new THREE.Vector3().addScaledVector(_c, Math.cos(t)).addScaledVector(_d, Math.sin(t)));
+    // a duct is the same ring with its diagonal points pushed out to the corners of a square
+    const f = duct && k % 2 === 1 ? Math.SQRT2 : 1;
+    u.push(new THREE.Vector3().addScaledVector(_c, Math.cos(t) * f).addScaledVector(_d, Math.sin(t) * f));
   }
   const dA = new THREE.Vector3(), dB = new THREE.Vector3(), m = new THREE.Vector3(), o = new THREE.Vector3();
   let s = s0;
@@ -124,7 +135,7 @@ function writeTube(w, pts, r, s0) {
       if (bend && denom > 0.05) o.addScaledVector(dA, -u[k].dot(m) / denom);
       const len = o.length();
       w.vert(p[0] + o.x * r, p[1] + o.y * r, p[2] + o.z * r, o.x / len, o.y / len, o.z / len, o.x, o.y, o.z, s);
-      if (bend) u[k].copy(o).addScaledVector(dB, -o.dot(dB)).normalize();
+      if (bend) { const keep = u[k].length(); u[k].copy(o).addScaledVector(dB, -o.dot(dB)).setLength(keep); }
     }
   }
   for (let i = 0; i < n - 1; i++) {
@@ -207,10 +218,11 @@ export class PipeSystem {
     this.uniforms = {
       uTime: { value: 0 }, uPx: { value: 0.001 }, uPeriod: { value: DASH_PERIOD },
       uDash: { value: new THREE.Color(0xffffff) }, uDashGlow: { value: 0 }, uDashMix: { value: 0.5 }, uFlowOn: { value: 1 },
+      uBand: { value: new THREE.Color(0x10202c) },
     };
-    this.matSolid = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.2 }), this.uniforms, 1.15);
+    this.matSolid = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.2 }), this.uniforms, MIN_PX_SOLID);
     this.matIdle = patch(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.0,
-      transparent: true, opacity: 0.42, depthWrite: false }), this.uniforms, 0.7);
+      transparent: true, opacity: 0.42, depthWrite: false }), this.uniforms, MIN_PX_IDLE);
     this.matHalo = {
       hover: patch(new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.4, depthWrite: false }), this.uniforms, 3.2),
       select: patch(new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false }), this.uniforms, 4.0),
@@ -254,7 +266,7 @@ export class PipeSystem {
       if (r.points.length < 2) continue;
       const st = styleOf(r.id);
       this.styles.set(r.id, st);
-      const c = count[st.flowing ? 'solid' : 'idle'];
+      const c = count[st.flowing && !st.veil ? 'solid' : 'idle'];
       c[0] += tubeVerts(r.points.length) + (r.terminal ? CONE_VERTS : 0);
       c[1] += tubeIndex(r.points.length) + (r.terminal ? CONE_INDEX : 0);
     }
@@ -263,11 +275,12 @@ export class PipeSystem {
       const w = new Writer(count[key][0], count[key][1]);
       for (const r of this.routes.values()) {
         const st = this.styles.get(r.id);
-        if (!st || (st.flowing ? 'solid' : 'idle') !== key) continue;
+        if (!st || (st.flowing && !st.veil ? 'solid' : 'idle') !== key) continue;
         w.r = st.color.r; w.g = st.color.g; w.b = st.color.b;
-        w.speed = st.flowing ? st.speed : 0; w.flag = (st.dash ?? st.flowing) ? 1 : 0;
-        if (st.flowing) this.hasFlow = true;
-        writeTube(w, r.points, st.radius, hashPhase(r.id));
+        w.speed = st.flowing ? st.speed : 0;
+        w.flag = ((st.dash ?? st.flowing) ? 1 : 0) + (st.band ? 2 : 0) + (st.gap ? 4 : 0);
+        if (st.flowing && !st.veil) this.hasFlow = true;
+        writeTube(w, r.points, st.radius, hashPhase(r.id), !!st.duct);
         if (r.terminal) {
           const t = r.terminal, len = Math.max(0.55, st.radius * 5.5), rb = Math.max(0.2, st.radius * 2.3);
           // an outgoing arrow starts at the pipe end; an incoming one ends at the pipe start
@@ -301,6 +314,7 @@ export class PipeSystem {
 
   setTheme(theme) {
     this.uniforms.uDash.value.setHex(theme.dash);
+    this.uniforms.uBand.value.setHex(theme.band ?? 0x10202c);
     this.uniforms.uDashGlow.value = theme.dashEmissive;
     this.uniforms.uDashMix.value = theme.dashMix;
     this.matHalo.hover.color.setHex(theme.hover);
@@ -308,23 +322,26 @@ export class PipeSystem {
   }
 
   /** Per frame: time of the flow animation and the size of a pixel (see the shader). */
-  update(time, camera, viewportHeight) {
+  update(time, camera, viewportHeight, flowOn = true) {
     this.uniforms.uTime.value = time;
+    this.uniforms.uFlowOn.value = flowOn ? 1 : 0;            // flow display off: plain pipes, no frozen dashes
     this.uniforms.uPx.value = (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / Math.max(1, viewportHeight);
   }
 
   /**
-   * Nearest pipe along a ray. A pipe is hit when the ray passes within its
-   * radius or within `tolPx` screen pixels of its centreline.
-   * @returns {{id, distance, point}} or null
+   * Pipes along a ray: `exact` is the nearest pipe the ray really hits (its
+   * drawn radius, including the minimum width on screen), `near` the best one
+   * within `tolPx` screen pixels of its centreline.
+   * @returns {{exact: {id, distance, point}|null, near: {id, distance, point}|null}}
    */
   pick(ray, tolPx = 5) {
     const px = this.uniforms.uPx.value;
-    let best = null;
+    let exact = null, near = null;
     const o = ray.origin, d = ray.direction;
     for (const r of this.routes.values()) {
       const st = this.styles.get(r.id);
-      if (!st) continue;
+      if (!st || st.veil) continue;
+      const minPx = st.flowing ? MIN_PX_SOLID : MIN_PX_IDLE;
       const pts = r.points;
       for (let i = 0; i + 1 < pts.length; i++) {
         const a = pts[i], b = pts[i + 1];
@@ -341,14 +358,49 @@ export class PipeSystem {
         if (t <= 0) continue;
         const dx = wx + d.x * t - ux * s, dy = wy + d.y * t - uy * s, dz = wz + d.z * t - uz * s;
         const dist = Math.hypot(dx, dy, dz);
-        const reach = Math.max(st.radius, tolPx * px * t);
+        const drawn = Math.max(st.radius, minPx * px * t);
+        const reach = Math.max(drawn, tolPx * px * t);
         if (dist > reach) continue;
+        const point = [a[0] + ux * s, a[1] + uy * s, a[2] + uz * s];
+        // the surface of the tube is nearer than its centreline
+        const front = Math.max(0.01, t - Math.sqrt(Math.max(0, drawn * drawn - dist * dist)));
+        if (dist <= drawn && (!exact || front < exact.distance)) exact = { id: r.id, distance: front, point };
         // prefer the pipe whose centreline is nearest in screen terms, then the nearer one
         const score = t + (dist / reach) * 0.5;
-        if (!best || score < best.score) best = { id: r.id, distance: t, score, point: [a[0] + ux * s, a[1] + uy * s, a[2] + uz * s] };
+        if (!near || score < near.score) near = { id: r.id, distance: t, score, point };
       }
     }
-    return best;
+    return { exact, near };
+  }
+
+  /**
+   * Does a pipe (other than those in `skip`) cross the sight line a -> b?
+   * Used to choose a camera position with a clear view.
+   */
+  obstructs(a, b, skip) {
+    const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+    const dd = dx * dx + dy * dy + dz * dz;
+    for (const r of this.routes.values()) {
+      if (skip?.has(r.id)) continue;
+      const st = this.styles.get(r.id);
+      if (!st || st.veil || !st.flowing) continue;
+      const rad = st.radius + 0.04;
+      const pts = r.points;
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const p = pts[i], q = pts[i + 1];
+        const ux = q[0] - p[0], uy = q[1] - p[1], uz = q[2] - p[2];
+        const wx = a.x - p[0], wy = a.y - p[1], wz = a.z - p[2];
+        const uu = ux * ux + uy * uy + uz * uz, ud = ux * dx + uy * dy + uz * dz;
+        const uw = ux * wx + uy * wy + uz * wz, dw = dx * wx + dy * wy + dz * wz;
+        const den = uu * dd - ud * ud;
+        let s = den > 1e-9 ? (uw * dd - ud * dw) / den : 0;
+        s = Math.min(1, Math.max(0, s));
+        const t = Math.min(0.97, Math.max(0, (s * ud - dw) / dd));       // the last 3 % belong to the object looked at
+        const ex = wx + dx * t - ux * s, ey = wy + dy * t - uy * s, ez = wz + dz * t - uz * s;
+        if (ex * ex + ey * ey + ez * ez < rad * rad) return true;
+      }
+    }
+    return false;
   }
 
   /** Point half way along a pipe (label, screen position, camera focus). */
