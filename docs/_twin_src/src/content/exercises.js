@@ -213,7 +213,7 @@ export const EXERCISES = [
     course: 'balances', level: 2,
     scenarios: ['A', 'B', 'opt_PI_TRY_informed'],
     focus: 'PWC901',
-    prompt: 'Count as fresh water every liquid inlet to the plant that is at least 99 wt % water and is not supplied by the process water center (that water is recycled). How many kilograms of fresh water does the plant take in per kilogram of alcohol product (the denatured ethanol stream plus the isobutanol stream)? This is the "water intake" figure of the inspector. Then convert it to gallons of water per gallon of alcohol.',
+    prompt: 'Count as fresh water every liquid inlet to the plant that is at least 99 wt % water and is not supplied by the process water center (that water is recycled). How many kilograms of fresh water does the plant take in per kilogram of alcohol, on the same basis as the inspector\'s water-intake ratio? (Use the alcohol flows listed below: the ethanol product and the isobutanol product.) Then convert it to gallons of water per gallon of alcohol.',
     data: [
       { label: 'Cooling-tower make-up', path: 'stream.cooling_tower_makeup_water.F_mass', units: 'kg/h' },
       { label: 'Dilution water, initial-feed train', path: 'stream.dilution_water_1.F_mass', units: 'kg/h' },

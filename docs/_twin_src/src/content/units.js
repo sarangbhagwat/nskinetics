@@ -65,6 +65,10 @@ export const CONDITIONS = {
   fermentorCooled: (d, s) => num(d, s, 'unit.V406.extra.reactor_duty') < 0,
   /** V406's energy balance comes out as net heating (a model artifact, see the note). */
   fermentorHeated: (d, s) => num(d, s, 'unit.V406.extra.reactor_duty') > 0,
+  /** The rectifier feed s87 is labelled liquid above 100 °C at about 1 atm (unflashed mixer outlet). */
+  /** The dryer air feed carries a pressure well above atmospheric (model default). */
+  dryerAirPressurized: (d, s) => num(d, s, 'stream.dryer_air.P') > 2e5,
+  rectifierFeedUnflashed: (d, s) => num(d, s, 'stream.s87.T') > 373.15 && num(d, s, 'stream.s87.P') < 1.5e5,
 };
 
 /** True when a note (string or {text, when}) is to be shown. */
@@ -192,7 +196,7 @@ export const KIND_INFO = {
       { label: 'Hydraulic (ideal) power', plain: 'P_h = Q · ΔP = ρ · g · Q · H', tex: 'P_h = Q\\,\\Delta P = \\rho g Q H', symbols: { 'P_h': 'hydraulic power (W)', Q: 'volumetric flow (m³/s)', 'ΔP': 'pressure rise (Pa)', 'ρ': 'density (kg/m³)', g: '9.81 m/s²', H: 'head (m of liquid)' } },
       { label: 'Shaft power', plain: 'P = P_h / η', tex: 'P = P_h/\\eta', symbols: { 'η': 'pump efficiency' } },
     ],
-    lookFor: ['Design results are in US units (gpm, ft, hp); the twin shows them as BioSTEAM reports them.', 'Efficiency is low (≈0.35) for the tiny chemical-dosing pumps and ≈0.6–0.7 for the slurry and beer pumps.', 'Motor size is the next standard motor above the shaft power.', 'BioSTEAM back-calculates the reported head from the shaft power (it includes the efficiency), so ρ·g·Q·H with that head gives the shaft power; use Q·ΔP for the hydraulic power.'],
+    lookFor: ['BioSTEAM reports pump design results in US units (gpm, ft, hp); the inspector converts them to SI (m³/h, m, kW) and shows the original value when you hover over it.', 'Efficiency is low (≈0.35) for the tiny chemical-dosing pumps and ≈0.6–0.7 for the slurry and beer pumps.', 'Motor size is the next standard motor above the shaft power.', 'BioSTEAM back-calculates the reported head from the shaft power (it includes the efficiency), so ρ·g·Q·H with that head gives the shaft power; use Q·ΔP for the hydraulic power.'],
     courses: ['transport', 'design'],
     misconceptions: ['Head is not pressure: the same pump gives the same head (m) for water or for a denser slurry, but a higher pressure rise for the denser liquid.'],
   },
@@ -234,7 +238,7 @@ export const KIND_INFO = {
       { label: 'Log-mean temperature difference', plain: 'ΔT_lm = (ΔT₁ − ΔT₂) / ln(ΔT₁/ΔT₂)', tex: '\\Delta T_{lm} = \\frac{\\Delta T_1-\\Delta T_2}{\\ln(\\Delta T_1/\\Delta T_2)}', symbols: { 'ΔT₁, ΔT₂': 'temperature differences at the two ends' } },
       { label: 'Sensible duty', plain: 'Q = ṁ · c_p · ΔT', symbols: { 'ṁ': 'mass flow', 'c_p': 'heat capacity', 'ΔT': 'temperature change' } },
     ],
-    lookFor: ['Area is reported in ft²; 1 ft² = 0.0929 m².', 'Which utility the unit uses: chilled water is needed only below the cooling-water supply temperature.', 'Units that the heat exchanger network has absorbed keep their duty here, but the steam and cooling water are partly replaced by process-to-process exchange.'],
+    lookFor: ['Area: BioSTEAM reports it in ft²; the inspector shows m² (1 ft² = 0.0929 m²) and the original value on hover.', 'Which utility the unit uses: chilled water is needed only below the cooling-water supply temperature.', 'Units that the heat exchanger network has absorbed keep their duty here, but the steam and cooling water are partly replaced by process-to-process exchange.'],
     courses: ['transport', 'thermo', 'design'],
     misconceptions: ['The arithmetic mean temperature difference overestimates the driving force when the end differences are very unequal; use the log mean.'],
   },
@@ -297,7 +301,7 @@ export const KIND_INFO = {
       { label: 'Condenser duty (total condenser, saturated reflux)', plain: 'Q_c ≈ (R + 1) · D · λ', tex: 'Q_c \\approx (R+1)D\\lambda', symbols: { D: 'distillate molar flow', 'λ': 'molar latent heat of the overhead' }, note: 'With a partial condenser that sends vapor distillate on, only the reflux is condensed: Q_c ≈ R·D·λ.' },
       { label: 'Actual trays', plain: 'N_actual = N_ideal / E_o', symbols: { 'E_o': 'overall tray efficiency' } },
     ],
-    lookFor: ['Theoretical and actual stages, reflux ratio and minimum reflux in the design results.', 'Height and diameter (ft): diameter is set by the vapor flow, height by the number of trays.', 'The reboiler steam and condenser cooling-water duties; use the heat_duty overlay.', 'Use the cutaway to see the trays.'],
+    lookFor: ['Theoretical and actual stages, reflux ratio and minimum reflux in the design results.', 'Height and diameter (shown in m; BioSTEAM reports ft, visible on hover): diameter is set by the vapor flow, height by the number of trays.', 'The reboiler steam and condenser cooling-water duties; use the heat_duty overlay.', 'Use the cutaway to see the trays.'],
     courses: ['separations', 'thermo', 'design'],
     misconceptions: ['More reflux does not always mean better product: above a point it only costs energy; below minimum reflux no number of trays reaches the specification.', 'Pure ethanol cannot be distilled from water at 1 atm: the azeotrope (≈ 0.89 mole fraction ethanol) stops it.'],
     model: 'BioSTEAM\'s BinaryDistillation: a McCabe–Thiele design on two key components with the reflux set at 1.2 × minimum; non-key components go entirely to the distillate or bottoms by boiling point (a sharp-split idealisation). Tray efficiency comes from the O\'Connell correlation.',
@@ -754,6 +758,7 @@ export const UNIT_INFO = {
     notes: [
       { when: 'isobutanol', text: 'Two recycles return here, the sieve regenerate and the decanter aqueous layer; the rectifier bottoms are their only water exit.' },
       { when: 'ethanolOnly', text: 'One recycle returns here, the sieve regenerate; the decanter is idle. The rectifier bottoms are its water exit.' },
+      { when: 'rectifierFeedUnflashed', text: 'Simulation artefact: the mixed stream (s87) is reported as liquid at {{stream.s87.T | C | 1f}} °C and {{stream.s87.P | bar | 2f}} bar, above the bubble point of this water–alcohol mixture at that pressure (water alone boils at 100 °C). The mixer conserves enthalpy but does not flash its outlet, so the stream keeps a liquid label and gets the temperature a liquid with that enthalpy would have. Physically it would be partly vapour; in a real plant the recycles would be condensed, or the mixture fed to the rectifier as a two-phase feed.' },
     ],
   },
   D202: {
@@ -891,6 +896,7 @@ export const UNIT_INFO = {
       'Evaporates {{unit.D610.design.Evaporation | t/h | 1f}} t/h of water. At roughly 2,300 kJ/kg of latent heat, estimate the heat this needs: it is met by burning natural gas, the second purchased fuel of the plant.',
       'Ethanol and acetic acid in the feed go to the exhaust (burned in X611) rather than staying in the feed product.',
       'Installed cost {{unit.D610.installed_cost | M$ | 1f}} M$, electricity {{unit.D610.power | 0f}} kW.',
+      { when: 'dryerAirPressurized', text: 'Simulation artefact: the dryer air (and the thermal oxidizer\'s air and gas) enter at {{stream.dryer_air.P | bar | 1f}} bar. That pressure is a model default of these feed streams, not a design choice; a real drum dryer runs near atmospheric pressure (slightly below, so that dust and vapours do not leak out), with fans moving the air.' },
     ],
   },
   MH612: {

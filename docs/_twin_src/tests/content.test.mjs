@@ -397,3 +397,36 @@ test('review round 1b: explicit overlays, PI/TRY expanded, consistent duty wordi
   const dec = TOURS.find((t) => t.id === 'isobutanol-recovery').stops.find((s) => s.title === 'The decanter jumps the azeotrope');
   for (const id of ['S301_organic', 'S301_aqueous']) assert.ok(dec.highlight.streams.includes(id));
 });
+
+test('review round 1c: no US-unit literal contradicts what a placeholder or the inspector shows', () => {
+  const US = '(?:ft²|ft\\^2|ft|lb|hp|gal|gpm|psi|BTU)';
+  const CONVERTS = /\|\s*(?:m_from_ft|m2_from_ft2|kW_from_hp|m3h_from_gpm|bar_from_psi|MW|kW|t\/h|bar|C)\b/;
+  const strings = [];
+  const walk = (where, v) => {
+    if (typeof v === 'string') strings.push([where, v]);
+    else if (Array.isArray(v)) v.forEach((x, i) => walk(`${where}[${i}]`, x));
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(`${where}.${k}`, x);
+  };
+  walk('KIND_INFO', KIND_INFO); walk('UNIT_INFO', UNIT_INFO); walk('TOURS', TOURS); walk('EXERCISES', EXERCISES);
+  const adj = new RegExp(`\\{\\{([^}]*)\\}\\}\\s*\\(?${US}\\b`, 'g');
+  for (const [where, s] of strings) {
+    for (const m of s.matchAll(adj)) {
+      // A literal US unit right after a placeholder is allowed only if the placeholder does not convert units.
+      assert.ok(!CONVERTS.test(m[1]), `${where}: "${m[0]}" labels a converted value with a US unit`);
+    }
+  }
+  // Equipment descriptions that talk about US design units must say the inspector shows SI.
+  const us = new RegExp(`\\b${US}(?![\\w/])`);
+  const kindStrings = [];
+  const walkK = (where, v) => {
+    if (typeof v === 'string') kindStrings.push([where, v]);
+    else if (Array.isArray(v)) v.forEach((x, i) => walkK(`${where}[${i}]`, x));
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) if (k !== 'equations') walkK(`${where}.${k}`, x);
+  };
+  walkK('KIND_INFO', KIND_INFO);
+  for (const [where, s] of kindStrings) {
+    if (/\.lookFor\[/.test(where) && us.test(s)) {
+      assert.match(s, /inspector|hover/i, `${where}: mentions US design units without saying the inspector shows SI: ${s}`);
+    }
+  }
+});
