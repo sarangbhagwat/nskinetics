@@ -504,9 +504,9 @@ export function serviceOf(unit) {
     .filter(Boolean).join(' ').toLowerCase();
   if (/isobutanol/.test(text)) return { band: 'svcSolvent', liquid: 'organic', volatile: true, name: 'isobutanol' };
   if (/denatur|gasoline/.test(text)) return { band: 'svcGas', liquid: 'organic', volatile: true, name: 'denaturant' };
-  if (/ethanol/.test(text)) return { band: 'svcProduct', liquid: 'vapor', volatile: true, name: 'ethanol' };
+  if (/ethanol/.test(text)) return { band: 'svcProduct', liquid: 'svcProduct', volatile: true, name: 'ethanol' };
   if (/fire/.test(text)) return { band: 'red', liquid: 'water', name: 'fire water' };
-  if (/acid|ammonia|lime|naocl|caustic|bisulfite|cip|chem/.test(text)) return { band: 'svcChem', liquid: 'vapor', name: 'chemical' };
+  if (/acid|ammonia|lime|naocl|caustic|bisulfite|cip|chem/.test(text)) return { band: 'svcChem', liquid: 'svcChem', name: 'chemical' };
   if (/amylase|enzyme|yeast/.test(text)) return { band: 'svcChem', liquid: 'slurry', name: 'enzyme' };
   if (/water|condensate/.test(text)) return { band: 'svcWater', liquid: 'water', name: 'water' };
   if (/oil/.test(text)) return { band: 'svcSolvent', liquid: 'organic', name: 'oil' };

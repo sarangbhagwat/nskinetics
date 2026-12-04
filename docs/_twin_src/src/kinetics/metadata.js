@@ -275,10 +275,11 @@ export const SPECIES = Object.freeze([
   { id: 'X_AcDH', key: 'acdh_fraction', label: 'AcDH biomass fraction', formula: null, MW: null, role: 'state', description: 'Share of the biomass that is acetaldehyde dehydrogenase; sets the capacity to make acetate.' },
 ].map((s) => Object.freeze({ ...s, carbon_fraction: CARBON_FRACTION[s.id] ?? null })));
 
-// [id, name, enzyme, reactants, products, description, rate law (volumetric), parameters]
+// [id, name, enzyme, reactants, products, description, rate law (volumetric), note?]
 // Stoichiometry in grams per gram of the first reactant, as in the Antimony.
 // `Red` (reducing equivalents, 16 g O-equivalent per mole NAD(P)H) and `CO2`
 // are boundary species of the model: bookkept in the stoichiometry, not states.
+// CO2 coefficients are those of the model's qCO2 rule (see the two notes).
 const RX = [
   ['r1', 'Glycolysis', 'glucose uptake and glycolysis', { s_glu: 1 }, { s_pyr: 0.978, Red: 0.178 },
     'Glucose is split into pyruvate. Two uptake systems (high and low affinity) plus a part that the acetaldehyde signal switches on when sugar is plentiful; slowed by ethanol, acetate and isobutanol.',
@@ -286,15 +287,17 @@ const RX = [
   ['r2', 'Pyruvate oxidation (TCA cycle)', 'pyruvate dehydrogenase and TCA cycle', { s_pyr: 1 }, { CO2: 1.499, Red: 0.908 },
     'Respiration: pyruvate is burnt to CO2. Repressed by glucose and scaled by the oxygen-transfer factor f_O2 (0 without air).',
     'f_O2 * k_2*pyr/((pyr + K_2)*(K_2i*glu + 1)) * a'],
-  ['r3', 'Pyruvate decarboxylation', 'pyruvate decarboxylase (Pdc)', { s_pyr: 1 }, { s_acetald: 0.5, CO2: 0.33 },
+  ['r3', 'Pyruvate decarboxylation', 'pyruvate decarboxylase (Pdc)', { s_pyr: 1 }, { s_acetald: 0.5, CO2: 0.5 },
     'Pyruvate to acetaldehyde, the first step towards ethanol. A steep (Hill, n = 4) overflow switch on pyruvate.',
-    'k_3*pyr^4/(pyr^4 + K_3) * a'],
+    'k_3*pyr^4/(pyr^4 + K_3) * a',
+    'The Antimony reaction line lists 0.33 CO2; CO2 is a boundary species there, and the model\'s CO2 accounting (the qCO2 rule) uses the stoichiometric 0.5 shown here.'],
   ['r4', 'Acetate formation', 'acetaldehyde dehydrogenase (AcDH)', { s_acetald: 1 }, { s_acetate: 1.363, Red: 0.363 },
     'Acetaldehyde is oxidised to acetate by the AcDH compartment of the biomass.',
     'k_4*acetald/(acetald + K_4) * exp(-k_4ie*EtOH - k_4ia*acetate - k_4ii*IBO) * a * X_AcDH'],
-  ['r5', 'Acetate oxidation (TCA cycle)', 'acetyl-CoA synthetase and TCA cycle', { s_acetate: 1 }, { CO2: 1.446, Red: 1.066 },
+  ['r5', 'Acetate oxidation (TCA cycle)', 'acetyl-CoA synthetase and TCA cycle', { s_acetate: 1 }, { CO2: 1.466, Red: 1.066 },
     'Respiration of acetate; mostly repressed while glucose is present, and it needs oxygen.',
-    'f_O2 * (k_5*acetate/(acetate + K_5) + k_5e*acetate/((acetate + K_5e)*(1 + K_5i*glu))) * a'],
+    'f_O2 * (k_5*acetate/(acetate + K_5) + k_5e*acetate/((acetate + K_5e)*(1 + K_5i*glu))) * a',
+    'The Antimony reaction line lists 1.446 CO2; the model\'s CO2 accounting (the qCO2 rule) uses the stoichiometric 1.466 shown here.'],
   ['r6', 'Ethanol formation', 'alcohol dehydrogenase (Adh1)', { s_acetald: 1, Red: 0.363 }, { s_EtOH: 1.045 },
     'Acetaldehyde is reduced to ethanol. Reversible and competitively inhibited by ethanol itself; slowed by acetate and isobutanol.',
     'k_6*(acetald - k_6r*EtOH)/(acetald + K_6 + K_6e*EtOH) * exp(-k_6ia*acetate - k_6ii*IBO) * a'],
@@ -339,16 +342,16 @@ const SPECIES_LABEL = {
 
 /**
  * Kinetic reactions: {id, name, enzyme, module, reactants, products (g per g),
- * equation, description, rate_law, parameters}. `a` is the active cell
+ * equation, description, rate_law, note, parameters}. `a` is the active cell
  * density x*X_a, `AcDH` = x*X_AcDH. Rates are per litre of water (g/L/h).
  */
-export const REACTIONS = Object.freeze(RX.map(([id, name, enzyme, reactants, products, description, rateLaw]) => {
+export const REACTIONS = Object.freeze(RX.map(([id, name, enzyme, reactants, products, description, rateLaw, note]) => {
   const side = (o) => Object.entries(o).map(([s, c]) => `${c === 1 ? '' : `${c} `}${SPECIES_LABEL[s] ?? s}`).join(' + ') || '(lost)';
   return Object.freeze({
     id, name, enzyme, module: REACTION_MODULE[id],
     reactants: Object.freeze({ ...reactants }), products: Object.freeze({ ...products }),
     equation: `${side(reactants)} -> ${side(products)}`,
-    description, rate_law: rateLaw,
+    description, rate_law: rateLaw, note: note ?? null,
     parameters: Object.freeze(PARAMETERS.filter((p) => p.reactions.includes(id) && p.role !== 'operation').map((p) => p.id)),
   });
 }));

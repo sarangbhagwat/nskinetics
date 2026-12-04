@@ -29,7 +29,8 @@ export class Design {
   /** @param {object | undefined} unitState a record of data.unitState(...) */
   constructor(unitState) {
     this.state = unitState ?? {};
-    this.active = unitState ? unitState.active !== false : false;
+    // a unit BioSTEAM bypasses (extra.bypassed) has no design results either
+    this.active = unitState ? unitState.active !== false && unitState.extra?.bypassed !== true : false;
     this.map = new Map();
     const design = this.state.design;
     if (design && typeof design === 'object') {

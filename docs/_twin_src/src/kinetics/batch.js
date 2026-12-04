@@ -65,7 +65,7 @@
 import { createRodas4 } from './integrator.js';
 import {
   createModel, resolveParameters, DEFAULT_INITIAL_FRACTIONS, CARBON_FRACTION,
-  SPECIES_IDS, N_SPECIES, N_DYN, N_STATE, S, R_ID,
+  SPECIES_IDS, N_SPECIES, N_DYN, N_STATE, N_RATES, S, R_ID, SATURATION_CONSTANTS,
 } from './model.js';
 import { SERIES } from './metadata.js';
 
@@ -231,6 +231,13 @@ export function normalizeInputs({ parameters, initial, feeding, aeration, option
     fail('The initial biomass fractions X_a and X_AcDH must lie between 0 and 1.');
   }
   if (!(opt.rtol > 0) || !(opt.atol > 0)) fail('Integration tolerances must be positive.');
+  const zeroK = SATURATION_CONSTANTS.filter((k) => !(p[k] > 0));
+  if (zeroK.length) {
+    fail(`Saturation constants must be above 0 (${zeroK.join(', ')}): with K = 0 a step keeps `
+      + 'running at full speed after its substrate has run out.');
+  }
+  const negative = Object.keys(p).filter((k) => p[k] < 0);
+  if (negative.length) fail(`Model parameters cannot be negative (${negative.join(', ')}).`);
   if (opt.tau_update_policy) {
     const [kind, sel] = opt.tau_update_policy;
     if (!['min', 'max', 'equals'].includes(kind)) fail(`Unknown tau_update_policy ${JSON.stringify(opt.tau_update_policy)}.`);
@@ -525,11 +532,11 @@ function run(cfg) {
   y[S.XA] = init.X_a; y[S.XACDH] = init.X_AcDH; y[S.CO2] = 0; y[S.O2] = 0;
   st.reset(0, y, 0);
   model.rates(y);
-  if (!Number.isFinite(model.R[R_ID.r1] + model.R[R_ID.r7] + model.R[R_ID.r9] + model.R[R_ID.r17]
-      + model.R[R_ID.r14] + model.R[R_ID.r6] + model.R[R_ID.r4] + model.R[R_ID.r5])) {
+  let rateSum = 0;
+  for (let i = 0; i < N_RATES; i++) rateSum += model.R[i];
+  if (!Number.isFinite(rateSum)) {
     return emptyResult(cfg, 'invalid_input',
-      'The rate laws are not finite for this initial state (a saturation constant of 0 with an '
-      + 'empty pool gives 0/0): keep every K above 0.');
+      'The rate laws are not finite for this initial state: check for extreme parameter values.');
   }
   const carbonInitial = carbonOf(y, init.env);
 
@@ -648,8 +655,9 @@ function assemble(cfg, model, sim) {
     } else if (col.ethanol_yield[last] > 0.511 || col.isobutanol_yield[last] > 0.410) {
       // _yield_over_theoretical_validator
       status = 'mass_balance_error';
-      message = 'Yield over the theoretical maximum (0.511 g ethanol or 0.410 g isobutanol per g glucose) '
-        + 'at the end of the run: this parameter set creates mass.';
+      message = 'Yield over the theoretical maximum (0.511 g ethanol or 0.410 g isobutanol per g glucose '
+        + 'added) at the end of the run. Glucose added is counted from the target concentration, so an '
+        + 'initial charge richer than the target, or product already in the charge, also trips this check.';
     }
 
     // ---- tau: rows at or after the last spike (NSKBatchReactor._last_spike_row)

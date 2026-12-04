@@ -27,7 +27,7 @@
 export { simulateBatch, normalizeInputs, selectTauIndex, V406_DEFAULTS } from './batch.js';
 export {
   createModel, resolveParameters, DEFAULT_PARAMETERS, DEFAULT_INITIAL_FRACTIONS, CARBON_FRACTION,
-  SPECIES_IDS, STATE_IDS, RATE_IDS, S as STATE_INDEX, R_ID as RATE_INDEX, N_SPECIES, N_DYN, N_STATE,
+  SATURATION_CONSTANTS, SPECIES_IDS, STATE_IDS, RATE_IDS, S as STATE_INDEX, R_ID as RATE_INDEX, N_SPECIES, N_DYN, N_STATE,
 } from './model.js';
 export { createRodas4 } from './integrator.js';
 export {

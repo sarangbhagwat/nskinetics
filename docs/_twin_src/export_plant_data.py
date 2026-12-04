@@ -36,7 +36,9 @@ simulates it ``--n-sims`` more times (``model_specification`` +
 ``solve_TEA``, as ``smoke.py`` does), checks the result and writes a part
 file. The parent then merges the parts: static topology from the default
 scenario's part (every other part must have the same topology), the union of
-the chemicals, and one ``scenarios[id]`` record per part.
+the chemicals, and one ``scenarios[id]`` record per part. Names, labels and
+descriptions are re-read from the tables of this module at merge time, so
+wording changes only need ``--reuse-parts``.
 
 A scenario whose worker fails, does not converge, breaks the fermentor's
 spike-feed balance or is unstable between simulations is NOT written: the
@@ -57,8 +59,9 @@ Conventions: numbers are rounded to 6 significant digits (trajectories to 5);
 magnitudes below 1e-12 are written as 0; non-finite numbers as ``null``.
 
 ``meta``
-    ``schema_version``, ``python``, ``scenario_order``; ``versions`` also carries ``tellurium``,
-    ``libroadrunner``, ``numpy`` and ``numba``; ``utility_agents`` (id, kind
+    ``schema_version``, ``python``, ``scenario_order``; ``versions`` also
+    carries ``tellurium``, ``libroadrunner``, ``numpy`` and ``numba``;
+    ``utility_agents`` (id, kind
     ``heating``/``cooling``, ``T`` K, ``P`` Pa of every heat-utility agent);
     ``unit_conventions`` (text); ``excluded`` (scenarios that failed, with
     reasons) and ``warnings``.
@@ -111,7 +114,9 @@ magnitudes below 1e-12 are written as 0; non-finite numbers as ``null``.
     osmosis water) is the utility price BioSTEAM charges for it.
 ``scenarios[id].units[uid]``
     ``F_mass_in`` / ``F_mass_out`` (kg/h) and the class-specific ``extra``
-    (SI: m, m2, m3, kW, kJ/h, K, Pa); ``design`` keeps BioSTEAM's own units.
+    (SI: m, m2, m3, kW, kJ/h, K, Pa, kg/h; times in h; a ``flow`` copied
+    from the design carries ``flow_units``); ``design`` keeps BioSTEAM's own
+    units.
     ``active`` is false when no stream of the unit carries flow (for the
     port-less facilities: when it has no installed cost). Two flags in
     ``extra``: ``bypassed`` (the unit passes its feed through without design
@@ -123,8 +128,8 @@ magnitudes below 1e-12 are written as 0; non-finite numbers as ``null``.
     one on a cooling agent, is that agent being PRODUCED (boiler, cooling
     tower, chiller, heat exchanger network savings).
 ``scenarios[id].fermentation``
-    ``definitions`` (text), ``events.tau_max``; ``results`` also has ``cell_density``,
-    ``active_cell_density``, ``glucose_residual``, ``acetate``,
+    ``definitions`` (text), ``events.tau_max``; ``results`` also has
+    ``cell_density``, ``active_cell_density``, ``glucose_residual``, ``acetate``,
     ``combined_yield``, ``volume_ratio``, ``ethanol_yield_consumed``,
     ``isobutanol_yield_consumed``; ``seriesMeta[key].var`` names the model
     selection.
@@ -231,8 +236,10 @@ SCENARIO_INFO = {
         'productivity.'),
 }
 
-#: BioSTEAM unit-group name -> (area id, name, code, description), in
-#: process order. Groups without units are reported under tea.other_groups.
+#: BioSTEAM unit-group name -> (area id, name, code, description). The
+#: areas are exported in the package's group order; the code follows the
+#: numbering of the area's units (V6xx, R7xx, BT801, CT901, HXN1001).
+#: Groups without units are reported under tea.other_groups.
 AREA_INFO = {
     'feedstock acquisition': (
         'feedstock_acquisition', 'Corn receiving and storage', '100',
@@ -267,32 +274,32 @@ AREA_INFO = {
         'isobutanol-water heteroazeotrope without a solvent to give dry '
         'isobutanol.'),
     'storage and handling': (
-        'storage_and_handling', 'Storage and handling', '600',
+        'storage_and_handling', 'Storage and handling', '650',
         'Beer well, ethanol day tank, denaturant blending, product tanks '
         'and DDGS loadout.'),
     'DDGS recovery': (
-        'DDGS_recovery', 'DDGS and corn oil recovery', '700',
+        'DDGS_recovery', 'DDGS and corn oil recovery', '600',
         'Whole stillage is centrifuged, the thin stillage evaporated to '
         'syrup, corn oil skimmed, and wet cake plus syrup dried to DDGS.'),
     'wastewater treatment': (
-        'wastewater_treatment', 'Wastewater treatment', '800',
+        'wastewater_treatment', 'Wastewater treatment', '700',
         'Process condensates are treated anaerobically (biogas to the '
         'boiler) and aerobically, then polished by reverse osmosis for '
         'reuse.'),
     'heat exchanger network': (
-        'heat_exchanger_network', 'Heat exchanger network', '850',
+        'heat_exchanger_network', 'Heat exchanger network', '1000',
         'Pinch-based heat integration that matches hot and cold process '
         'streams to cut steam and cooling demand.'),
     'boiler': (
-        'boiler', 'Boiler and turbogenerator', '900',
+        'boiler', 'Boiler and turbogenerator', '800',
         'Natural gas, biogas and corn fines are burned to raise process '
         'steam; the turbogenerator makes the plant\'s electricity.'),
     'cooling utility facilities': (
-        'cooling_utility_facilities', 'Cooling utilities', '910',
+        'cooling_utility_facilities', 'Cooling utilities', '900',
         'Cooling tower and chilled water package that reject the process '
         'cooling duties.'),
     'other facilities': (
-        'other_facilities', 'Other facilities', '920',
+        'other_facilities', 'Other facilities', '950',
         'Process water center, clean-in-place, plant air and fire water.'),
 }
 
@@ -514,6 +521,12 @@ STREAM_NAMES = {
     'air_R702': 'Sparging air (membrane bioreactor)',
     'air_R703': 'Air (polishing filter)',
     's120': 'Purchased reverse-osmosis water',
+    's113': 'Membrane bioreactor recycle port (unused)',
+    'vent_R702': 'Membrane bioreactor vent',
+    'vent_R703': 'Polishing filter vent',
+    'upgrading_placeholder': 'Biogas upgrading auxiliary feed (unused)',
+    'initial_feed_condensate': 'Initial-feed evaporator condensate',
+    'spike_feed_condensate': 'Spike-feed evaporator condensate',
     's121': 'Reverse-osmosis-grade water header', 's122': 'Process water header',
     's123': 'Excess water discharge',
     's124': 'Clean-in-place chemicals (distributed)',
@@ -1931,6 +1944,31 @@ def _tail(path, n=12):
         return []
 
 
+def apply_static_tables(part):
+    """Refresh the names, labels and descriptions of a part file from the
+    tables of this module, so that wording can be edited and re-merged
+    (``--reuse-parts``) without simulating again. Ids, kinds and numbers are
+    never touched."""
+    for area in part['areas']:
+        if area.get('group') in AREA_INFO:
+            _, area['name'], area['code'], area['description'] = AREA_INFO[area['group']]
+    for unit in part['units']:
+        if unit['id'] in UNIT_INFO:
+            unit['name'] = UNIT_INFO[unit['id']][0]
+    for stream in part['streams']:
+        stream['name'] = STREAM_NAMES.get(stream['id'])
+    for chem in part['chemicals']:
+        if chem['id'] in CHEMICAL_INFO:
+            chem['name'], chem['group'] = CHEMICAL_INFO[chem['id']]
+    record = part['record']
+    if record['id'] in SCENARIO_INFO:
+        record['label'], record['description'] = SCENARIO_INFO[record['id']]
+    for item in record['tea']['cost_breakdown']:
+        if item.get('stream') in STREAM_NAMES:
+            item['item'] = STREAM_NAMES[item['stream']]
+    return part
+
+
 def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO):
     """Merge the part files into the plant-data and reference documents."""
     parts, excluded, warnings = {}, [], []
@@ -1942,7 +1980,7 @@ def merge(results, scenario_order, default_scenario=DEFAULT_SCENARIO):
                                         + _tail(log, 4)})
             continue
         with open(path, encoding='utf-8') as f:
-            part = json.load(f)
+            part = apply_static_tables(json.load(f))
         if not part['ok']:
             excluded.append({'scenario': scenario, 'reasons': part['issues']})
             continue

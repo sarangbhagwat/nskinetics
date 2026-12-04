@@ -1,0 +1,382 @@
+// NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+// Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+//
+// This module is under the MIT open-source license. See
+// https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+// for license details.
+//
+// Quantities the shell derives from plant_data.json: unit mass and energy
+// balances, plant-level ratios, KPI and comparison-column definitions, labels
+// of the class-specific `extra` results. Pure: every function takes the raw
+// data object (data.raw) and a scenario id; unit-tested in tests/ui.test.mjs.
+
+const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
+const sum = (a) => a.reduce((s, x) => s + (isNum(x) ? x : 0), 0);
+
+function topo(raw) {
+  if (!raw.__twIndex) {
+    Object.defineProperty(raw, '__twIndex', {
+      value: {
+        unit: new Map(raw.units.map((u) => [u.id, u])),
+        stream: new Map(raw.streams.map((s) => [s.id, s])),
+        chem: new Map(raw.chemicals.map((c) => [c.id, c])),
+        area: new Map(raw.areas.map((a) => [a.id, a])),
+      },
+      enumerable: false,
+    });
+  }
+  return raw.__twIndex;
+}
+
+// ------------------------------------------------------------ mass balance
+/**
+ * Mass balance of one unit from its connected streams.
+ * @returns {{in, out, diff, closure, byComp: [{id, in, out, diff}], inStreams, outStreams}}
+ *   in/out kg/h; closure = out/in (1 = closed) or null with no inflow.
+ */
+export function unitBalance(raw, unitId, scId) {
+  const u = topo(raw).unit.get(unitId);
+  const sc = raw.scenarios[scId];
+  if (!u || !sc) return null;
+  const side = (ids) => ids.filter(Boolean).map((id) => sc.streams[id]).filter(Boolean);
+  const ins = side(u.ins);
+  const outs = side(u.outs);
+  const comps = new Map();
+  const add = (s, k) => {
+    for (const [c, f] of Object.entries(s.comp ?? {})) {
+      if (!comps.has(c)) comps.set(c, { id: c, in: 0, out: 0 });
+      comps.get(c)[k] += f;
+    }
+  };
+  ins.forEach((s) => add(s, 'in'));
+  outs.forEach((s) => add(s, 'out'));
+  const fin = sum(ins.map((s) => s.F_mass));
+  const fout = sum(outs.map((s) => s.F_mass));
+  const byComp = [...comps.values()].map((c) => ({ ...c, diff: c.in - c.out }))
+    .sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff) || b.in - a.in);
+  return {
+    in: fin, out: fout, diff: fin - fout, closure: fin > 0 ? fout / fin : null,
+    byComp, inStreams: ins.length, outStreams: outs.length,
+  };
+}
+
+/** Closure tone: within 0.1 % good, within 1 % warn, else bad. */
+export function closureTone(closure) {
+  if (!isNum(closure)) return 'neutral';
+  const e = Math.abs(1 - closure);
+  return e <= 1e-3 ? 'good' : e <= 1e-2 ? 'warn' : 'bad';
+}
+
+// ----------------------------------------------------------------- energy
+/**
+ * Heat utilities of one unit grouped by agent.
+ * @returns {{agents: [{agent, kind, T, duty, flow, cost, n}], heating, cooling,
+ *   net, power, utilityCost, countedTwice}}  duties kJ/h, flow kmol/h, cost $/h, power kW.
+ */
+export function unitEnergy(raw, unitId, scId) {
+  const st = raw.scenarios[scId]?.units?.[unitId];
+  if (!st) return null;
+  const meta = new Map((raw.meta.utility_agents ?? []).map((a) => [a.id, a]));
+  const groups = new Map();
+  for (const hu of st.heat_utilities ?? []) {
+    if (!groups.has(hu.agent)) {
+      const m = meta.get(hu.agent);
+      groups.set(hu.agent, { agent: hu.agent, kind: m?.kind ?? null, T: m?.T ?? null, duty: 0, flow: 0, cost: 0, n: 0 });
+    }
+    const g = groups.get(hu.agent);
+    g.duty += hu.duty ?? 0; g.flow += hu.flow ?? 0; g.cost += hu.cost ?? 0; g.n += 1;
+  }
+  const agents = [...groups.values()];
+  const hus = st.heat_utilities ?? [];
+  return {
+    agents,
+    heating: sum(hus.filter((h) => h.duty > 0).map((h) => h.duty)),
+    cooling: sum(hus.filter((h) => h.duty < 0).map((h) => h.duty)),
+    net: isNum(st.duty) ? st.duty : sum(hus.map((h) => h.duty)),
+    power: st.power ?? 0,
+    utilityCost: st.utility_cost ?? 0,
+    countedTwice: !!st.extra?.heat_utilities_counted_twice,
+  };
+}
+
+// ------------------------------------------------------------ plant level
+const PURE_WATER = 0.99;
+/**
+ * Plant-level ratios of one scenario, all computed from the data.
+ * Water intake: pure-water inlets that cross the boundary (Water >= 99 wt %,
+ * liquid), excluding streams the process water center supplies (recycle).
+ */
+export function plantMetrics(raw, scId) {
+  const sc = raw.scenarios[scId];
+  const tea = sc.tea ?? {};
+  const T = topo(raw);
+  const st = (id) => sc.streams[id];
+  const boundary = raw.streams.filter((s) => !s.source && s.sink);
+  const exits = raw.streams.filter((s) => s.source && !s.sink);
+  const flowOf = (s) => st(s.id)?.F_mass ?? 0;
+  const feeds = boundary.filter((s) => s.role === 'feed' && flowOf(s) > 0)
+    .map((s) => ({ id: s.id, name: s.name || s.label || s.id, F_mass: flowOf(s), cost: st(s.id)?.cost ?? 0, price: st(s.id)?.price ?? 0 }))
+    .sort((a, b) => b.F_mass - a.F_mass);
+  const products = exits.filter((s) => s.role === 'product')
+    .map((s) => ({ id: s.id, name: s.name || s.label || s.id, F_mass: flowOf(s), cost: st(s.id)?.cost ?? 0, price: st(s.id)?.price ?? 0 }))
+    .sort((a, b) => b.F_mass - a.F_mass);
+
+  // feedstock: the largest priced solid feed (corn here), found from data
+  const feedstock = feeds.find((f) => st(f.id)?.phase === 's') ?? feeds[0] ?? null;
+  const prod = tea.production ?? {};
+  const etoh = prod.ethanol ?? 0;
+  const ibo = prod.isobutanol ?? 0;
+  const alcohol = etoh + ibo;
+  // pure alcohol in the product streams (the ethanol product is denatured)
+  const pureEtOH = st('ethanol')?.comp?.Ethanol ?? null;
+  const pureIBO = st('isobutanol')?.comp?.Isobutanol ?? null;
+
+  const waterIn = boundary.filter((s) => {
+    const x = st(s.id);
+    return x && x.F_mass > 0 && x.phase === 'l' && !s.supplied_by
+      && (x.comp?.Water ?? 0) / x.F_mass >= PURE_WATER;
+  }).map((s) => ({ id: s.id, name: s.name || s.label || s.id, water: st(s.id).comp.Water }))
+    .sort((a, b) => b.water - a.water);
+  const water = sum(waterIn.map((w) => w.water));
+
+  let heating = 0;
+  for (const u of raw.units) {
+    if (u.facility) continue;
+    const us = sc.units[u.id];
+    for (const hu of us?.heat_utilities ?? []) {
+      const kind = (raw.meta.utility_agents ?? []).find((a) => a.id === hu.agent)?.kind;
+      if (kind === 'heating' && hu.duty > 0) heating += hu.duty;
+    }
+  }
+  const methaneIn = sum(boundary.map((s) => st(s.id)?.comp?.CH4 ?? 0));
+  const elec = tea.electricity ?? {};
+  const hours = raw.meta.operating_hours;
+  const feedRate = feedstock?.F_mass ?? null;
+  return {
+    feeds, products, feedstock, waterIn,
+    production: prod,
+    alcohol,
+    pureEthanol: pureEtOH,
+    pureIsobutanol: pureIBO,
+    ethanolPerFeed: feedRate ? (pureEtOH ?? etoh) / feedRate : null,
+    isobutanolPerFeed: feedRate ? (pureIBO ?? ibo) / feedRate : null,
+    alcoholPerFeed: feedRate ? ((pureEtOH ?? etoh) + (pureIBO ?? ibo)) / feedRate : null,
+    waterIntake: water,
+    waterPerAlcohol: alcohol > 0 ? water / alcohol : null,
+    heatingDemand: heating, // kJ/h, process units only
+    heatingPerAlcohol: alcohol > 0 ? heating / alcohol / 1000 : null, // MJ/kg
+    methaneIn,
+    methanePerAlcohol: alcohol > 0 ? methaneIn / alcohol : null,
+    electricityConsumed: elec.consumed ?? null, // kW
+    electricityProduced: elec.produced ?? null,
+    electricityPerAlcohol: alcohol > 0 && isNum(elec.consumed) ? elec.consumed / alcohol : null, // kWh/kg
+    feedstockCostShare: tea.AOC && feedstock ? (feedstock.cost * hours) / tea.AOC : null,
+    massBalance: sc.mass_balance ?? null,
+  };
+}
+
+/** Cost and utility totals of one area. */
+export function areaSummary(raw, areaId, scId) {
+  const sc = raw.scenarios[scId];
+  const area = topo(raw).area.get(areaId);
+  if (!area || !sc) return null;
+  const rec = (sc.tea?.by_area ?? []).find((r) => r.area === areaId) ?? null;
+  const units = area.units.map((id) => ({ unit: topo(raw).unit.get(id), state: sc.units[id] })).filter((x) => x.unit);
+  const total = sc.tea?.installed_equipment_cost ?? null;
+  const installed = rec?.installed_cost ?? sum(units.map((x) => x.state?.installed_cost));
+  return {
+    area, rec, units,
+    installed,
+    share: total ? installed / total : null,
+    active: units.filter((x) => x.state?.active !== false).length,
+  };
+}
+
+// --------------------------------------------------------------- KPIs
+// A KPI reads one number of a scenario record. `better`: 'up' | 'down' | null.
+// `spec` is the display number format; `filters` the placeholder conversions.
+const R = (sc) => sc?.fermentation?.results ?? {};
+const tea = (sc) => sc?.tea ?? {};
+export const KPIS = [
+  { id: 'ethanol', label: 'Ethanol', group: 'Production', units: 'kt/y', filters: ['kt/y'], spec: 'sig3', better: 'up',
+    get: (sc) => tea(sc).production?.ethanol,
+    def: 'Fuel-ethanol product (denatured) leaving storage, kilotonnes per year of operation.' },
+  { id: 'isobutanol', label: 'Isobutanol', group: 'Production', units: 'kt/y', filters: ['kt/y'], spec: 'sig3', better: 'up',
+    get: (sc) => tea(sc).production?.isobutanol,
+    def: 'Isobutanol product leaving storage, kilotonnes per year. Zero for the ethanol-only strain.' },
+  { id: 'mpsp_etoh', label: 'MPSP ethanol', group: 'Price', units: '$/kg', spec: '0.3f', better: 'down',
+    get: (sc) => tea(sc).MPSP?.ethanol,
+    def: 'Minimum product selling price of ethanol: the price that gives a 15 % IRR with every other product at its market price.' },
+  { id: 'mpsp_ibo', label: 'MPSP isobutanol', group: 'Price', units: '$/kg', spec: '0.3f', better: 'down',
+    get: (sc) => tea(sc).MPSP?.isobutanol,
+    def: 'Minimum selling price of isobutanol at a 15 % IRR, with ethanol at its market price. Empty when the plant makes no isobutanol.' },
+  { id: 'mesp', label: 'MESP', group: 'Price', units: '$/GGE', spec: '0.2f', better: 'down',
+    get: (sc) => tea(sc).MESP_per_GGE,
+    def: 'Minimum ethanol selling price per gallon of gasoline equivalent (same energy as one gallon of gasoline).' },
+  { id: 'irr', label: 'IRR', group: 'Return', units: '%', spec: '1f', better: 'up', scale: 100,
+    get: (sc) => tea(sc).IRR,
+    def: 'Internal rate of return at market prices: the discount rate at which the net present value is zero.' },
+  { id: 'tci', label: 'TCI', group: 'Capital', units: 'M$', filters: ['M$'], spec: '1f', better: 'down',
+    get: (sc) => tea(sc).TCI,
+    def: 'Total capital investment: fixed capital plus working capital needed to build and start the plant.' },
+  { id: 'titer_etoh', label: 'Titer EtOH', group: 'Fermentation', units: 'g/L', spec: '1f', better: 'up',
+    get: (sc) => R(sc).ethanol_titer,
+    def: 'Ethanol concentration at the end of the batch, grams per litre of water in the broth.' },
+  { id: 'titer_ibo', label: 'Titer IBO', group: 'Fermentation', units: 'g/L', spec: '1f', better: 'up',
+    get: (sc) => R(sc).isobutanol_titer,
+    def: 'Isobutanol concentration at the end of the batch, grams per litre of water.' },
+  { id: 'tau', label: 'τ batch', group: 'Fermentation', units: 'h', spec: '1f', better: 'down',
+    get: (sc) => R(sc).tau ?? sc?.fermentation?.events?.tau,
+    def: 'Fermentation time τ of one batch: from inoculation to glucose exhaustion or the time cap.' },
+];
+
+/** Value of a KPI for display (scaled, converted), or null. */
+export function kpiValue(kpi, sc, hours) {
+  const v = kpi.get(sc);
+  if (!isNum(v)) return null;
+  let x = v * (kpi.scale ?? 1);
+  if (kpi.filters?.includes('kt/y')) x = (x * hours) / 1e6;
+  else if (kpi.filters?.includes('M$')) x /= 1e6;
+  return x;
+}
+
+// ---------------------------------------------------- comparison columns
+// Columns of the all-scenario comparison table, in groups. get(sc) returns the
+// displayed number (already converted); units are those of the shown value.
+const P = (sc) => tea(sc).production ?? {};
+export function compareGroups(raw) {
+  const h = raw.meta.operating_hours;
+  const M = (x) => (isNum(x) ? x / 1e6 : null);
+  const kty = (x) => (isNum(x) ? (x * h) / 1e6 : null);
+  const groups = [
+    { id: 'fermentation', label: 'Fermentation', cols: [
+      { id: 'titer_etoh', label: 'Titer EtOH', units: 'g/L', spec: '1f', better: 'up', get: (sc) => R(sc).ethanol_titer },
+      { id: 'titer_ibo', label: 'Titer IBO', units: 'g/L', spec: '1f', better: 'up', get: (sc) => R(sc).isobutanol_titer },
+      { id: 'yield_etoh', label: 'Yield EtOH', units: 'g/g', spec: '0.3f', better: 'up', get: (sc) => R(sc).ethanol_yield },
+      { id: 'yield_ibo', label: 'Yield IBO', units: 'g/g', spec: '0.3f', better: 'up', get: (sc) => R(sc).isobutanol_yield },
+      { id: 'prod_etoh', label: 'Productivity EtOH', units: 'g/(L·h)', spec: '0.3f', better: 'up', get: (sc) => R(sc).ethanol_productivity },
+      { id: 'prod_ibo', label: 'Productivity IBO', units: 'g/(L·h)', spec: '0.3f', better: 'up', get: (sc) => R(sc).isobutanol_productivity },
+      { id: 'tau', label: 'τ', units: 'h', spec: '1f', better: 'down', get: (sc) => R(sc).tau },
+      { id: 'spikes', label: 'Spikes', units: '', spec: '0f', better: null, get: (sc) => R(sc).n_spikes },
+    ] },
+    { id: 'market', label: 'Production and price', cols: [
+      { id: 'p_etoh', label: 'Ethanol', units: 'kt/y', spec: 'sig3', better: 'up', get: (sc) => kty(P(sc).ethanol) },
+      { id: 'p_ibo', label: 'Isobutanol', units: 'kt/y', spec: 'sig3', better: 'up', get: (sc) => kty(P(sc).isobutanol) },
+      { id: 'p_ddgs', label: 'DDGS', units: 'kt/y', spec: 'sig3', better: null, get: (sc) => kty(P(sc).DDGS) },
+      { id: 'mpsp_etoh', label: 'MPSP EtOH', units: '$/kg', spec: '0.3f', better: 'down', get: (sc) => tea(sc).MPSP?.ethanol },
+      { id: 'mpsp_ibo', label: 'MPSP IBO', units: '$/kg', spec: '0.3f', better: 'down', get: (sc) => tea(sc).MPSP?.isobutanol },
+      { id: 'mesp', label: 'MESP', units: '$/GGE', spec: '0.2f', better: 'down', get: (sc) => tea(sc).MESP_per_GGE },
+      { id: 'irr', label: 'IRR', units: '%', spec: '1f', better: 'up', get: (sc) => (isNum(tea(sc).IRR) ? tea(sc).IRR * 100 : null) },
+      { id: 'npv', label: 'NPV', units: 'M$', spec: '1f', better: 'up', get: (sc) => M(tea(sc).NPV) },
+    ] },
+    { id: 'cost', label: 'Capital and operating cost', cols: [
+      { id: 'tci', label: 'TCI', units: 'M$', spec: '1f', better: 'down', get: (sc) => M(tea(sc).TCI) },
+      { id: 'iec', label: 'Installed equipment', units: 'M$', spec: '1f', better: 'down', get: (sc) => M(tea(sc).installed_equipment_cost) },
+      { id: 'aoc', label: 'AOC', units: 'M$/y', spec: '1f', better: 'down', get: (sc) => M(tea(sc).AOC) },
+      { id: 'mat', label: 'Materials', units: 'M$/y', spec: '1f', better: 'down', get: (sc) => M(tea(sc).material_cost) },
+      { id: 'util', label: 'Utilities', units: 'M$/y', spec: '1f', better: 'down', get: (sc) => M(tea(sc).utility_cost) },
+      { id: 'foc', label: 'FOC', units: 'M$/y', spec: '1f', better: 'down', get: (sc) => M(tea(sc).FOC) },
+      { id: 'sales', label: 'Sales', units: 'M$/y', spec: '1f', better: 'up', get: (sc) => M(tea(sc).sales) },
+    ] },
+    { id: 'areas', label: 'Installed cost by area', cols: raw.areas.map((a) => ({
+      id: `area_${a.id}`, label: a.name, code: a.code, units: 'M$', spec: '2f', better: 'down',
+      get: (sc) => M((tea(sc).by_area ?? []).find((r) => r.area === a.id)?.installed_cost),
+    })) },
+  ];
+  return groups;
+}
+
+// ------------------------------------------------------ extra (class results)
+// SI quantities of `extra` and how to show them. `to` is a placeholder
+// conversion filter applied for display.
+const Q = {
+  K: { units: '°C', to: ['C'] }, dK: { units: 'K' },
+  Pa: { units: 'bar', to: ['bar'] },
+  kJh: { units: 'MW', to: ['MW'] },
+  kW: { units: 'kW' }, m: { units: 'm' }, m2: { units: 'm²' }, m3: { units: 'm³' }, h: { units: 'h' },
+  kgh: { units: 'kg/h' }, kmolh: { units: 'kmol/h' }, m3h: { units: 'm³/h' }, gL: { units: 'g/L' },
+  frac: { units: '', pct: true }, x: { units: 'mol frac.' }, w: { units: 'mass frac.' }, n: { units: '' },
+  kWm3: { units: 'kW/m³' }, U: { units: 'kW/(m²·K)' },
+};
+const EXTRA = {
+  T: ['Temperature', Q.K], P: ['Pressure', Q.Pa], T_in: ['Inlet temperature', Q.K], T_out: ['Outlet temperature', Q.K],
+  P_in: ['Inlet pressure', Q.Pa], P_out: ['Outlet pressure', Q.Pa], T_bottoms: ['Bottoms temperature', Q.K],
+  T_distillate: ['Distillate temperature', Q.K], T_min_approach: ['Minimum approach ΔT', Q.dK], LMTD: ['Log-mean ΔT', Q.dK],
+  U: ['Overall heat-transfer coefficient', Q.U], area: ['Heat-transfer area', Q.m2], duty: ['Duty', Q.kJh],
+  theoretical_stages: ['Theoretical stages', Q.n], theoretical_feed_stage: ['Feed stage (theoretical)', Q.n],
+  actual_stages: ['Actual trays', Q.n], stage_efficiency: ['Stage efficiency', Q.frac], tray_spacing: ['Tray spacing', Q.m],
+  reflux: ['Reflux ratio', Q.n], minimum_reflux: ['Minimum reflux ratio', Q.n], k_reflux_over_minimum: ['Reflux / minimum', Q.n],
+  feed_quality_q: ['Feed quality q', Q.n], z_feed: ['Light key in feed', Q.x], y_top: ['Light key in distillate (spec)', Q.x],
+  x_bot: ['Light key in bottoms (spec)', Q.x], condenser_duty: ['Condenser duty', Q.kJh], reboiler_duty: ['Reboiler duty', Q.kJh],
+  distillate_kmol_per_h: ['Distillate', Q.kmolh], condensate_kmol_per_h: ['Reflux flow', Q.kmolh], boilup_kmol_per_h: ['Boil-up', Q.kmolh],
+  height: ['Height', Q.m], diameter: ['Diameter', Q.m], length: ['Length', Q.m], partial_condenser: ['Partial condenser', Q.n],
+  is_divided: ['Divided column', Q.n],
+  tau: ['Fermentation time τ', Q.h], tau_max: ['Time cap', Q.h], tau_stop_aeration: ['Aeration stops at', Q.h],
+  number_of_reactors: ['Reactors in parallel', Q.n], reactor_volume: ['Volume per reactor', Q.m3], working_volume: ['Working volume per reactor', Q.m3],
+  working_volume_fraction: ['Working volume fraction', Q.frac], V_max: ['Maximum reactor size', Q.m3],
+  batch_time: ['Batch cycle', Q.h], loading_time: ['Loading time', Q.h], cleaning_and_unloading_time: ['Cleaning and unloading', Q.h],
+  recirculation_flow: ['Recirculation flow', Q.m3h], reactor_duty: ['Reactor duty (net)', Q.kJh], n_spikes: ['Glucose spikes fed', Q.n],
+  ethanol_titer: ['Ethanol titer', Q.gL], isobutanol_titer: ['Isobutanol titer', Q.gL], cell_density: ['Cell density', Q.gL],
+  air_flow_kmol_per_h: ['Air to fermentors', Q.kmolh], stoichiometric_O2_kmol_per_h: ['O₂ demand (stoichiometric)', Q.kmolh],
+  spike_feed_residual: ['Spike-feed balance residual', Q.n],
+  head: ['Head', Q.m], efficiency: ['Efficiency', Q.frac], power: ['Power', Q.kW], ideal_power: ['Ideal power', Q.kW],
+  eta: ['Efficiency', Q.frac], compressors_in_parallel: ['Compressors in parallel', Q.n], driver: ['Driver', Q.n], type: ['Type', Q.n],
+  flow: ['Flow', Q.m3h],
+  residence_time: ['Residence time', Q.h], volume: ['Volume', Q.m3], vessel_volume: ['Vessel volume', Q.m3], liquid_volume: ['Liquid volume', Q.m3],
+  agitation_kW_per_m3: ['Agitation power', Q.kWm3], vessel_type: ['Vessel', Q.n], vessel_material: ['Material', Q.n],
+  V: ['Vapor fraction', Q.frac], V_first_effect: ['Vapor fraction, first effect', Q.frac], number_of_effects: ['Effects', Q.n],
+  P_effects: ['Effect pressures', Q.Pa], effect_areas: ['Effect areas', Q.m2], water_evaporated: ['Water evaporated', Q.kgh],
+  steam_duty: ['Steam duty', Q.kJh],
+  electricity_produced: ['Electricity produced', Q.kW], electricity_consumed: ['Electricity consumed (own use)', Q.kW],
+  steam_produced_kmol_per_h: ['Steam produced', Q.kmolh], turbine_condenser_duty: ['Turbine condenser duty', Q.kJh],
+  boiler_efficiency: ['Boiler efficiency', Q.frac], turbogenerator_efficiency: ['Turbogenerator efficiency', Q.frac],
+  natural_gas: ['Natural gas', Q.kgh], biogas: ['Biogas', Q.kgh], solids: ['Solid fuel', Q.kgh], combustion_air: ['Combustion air', Q.kgh],
+  flue_gas: ['Flue gas', Q.kgh], CO2_emitted: ['CO₂ emitted', Q.kgh], total_steam_flow: ['Steam flow', Q.kgh], ash: ['Ash', Q.kgh],
+  air: ['Air', Q.kgh], evaporation: ['Evaporation', Q.kgh], blowdown: ['Blowdown', Q.kgh], makeup_water: ['Makeup water', Q.kgh],
+  process_water: ['Process water', Q.kgh], wash_water: ['Wash water', Q.kgh], gas_flow: ['Gas flow', Q.kgh],
+  cooling_water_kmol_per_h: ['Cooling water circulated', Q.kmolh], L_over_G_molar: ['L/G (molar)', Q.n],
+  ethanol_recovered: ['Ethanol recovered', Q.kgh], isobutanol_recovered: ['Isobutanol recovered', Q.kgh],
+  ethanol_recovery: ['Ethanol recovery', Q.frac], product_w_Ethanol: ['Ethanol in product', Q.w],
+  HRT: ['Hydraulic retention time', Q.h], methane: ['Methane', Q.kgh], membrane_modules: ['Membrane modules', Q.n],
+  treatment_trains: ['Treatment trains', Q.n], filter_diameter: ['Filter diameter', Q.m], number_of_filters: ['Filters', Q.n],
+  number_of_vessels: ['Vessels', Q.n], moisture_content: ['Moisture content', Q.frac], peripheral_area: ['Peripheral area', Q.m2],
+  water_recovery: ['Water recovery', Q.frac], split: ['Split to first outlet', Q.frac],
+  heating_saved: ['Heating utility saved', Q.kJh], cooling_saved: ['Cooling utility saved', Q.kJh],
+  heating_with_integration: ['Heating with integration', Q.kJh], heating_without_integration: ['Heating without integration', Q.kJh],
+  cooling_with_integration: ['Cooling with integration', Q.kJh], cooling_without_integration: ['Cooling without integration', Q.kJh],
+  new_process_exchangers: ['New process-process exchangers', Q.n], new_utility_exchangers: ['New utility exchangers', Q.n],
+  integrated_units: ['Integrated units', Q.n], LHK: ['Light / heavy key', Q.n],
+};
+const HIDDEN_EXTRA = new Set(['stages', 'flow_units', 'bypassed', 'heat_utilities_counted_twice']);
+
+/**
+ * Readable rows of a unit's `extra`: [{key, label, value, units, raw}].
+ * `value` is converted for display (number, string, or array of numbers).
+ */
+export function extraRows(extra) {
+  const rows = [];
+  for (const [key, raw] of Object.entries(extra ?? {})) {
+    if (HIDDEN_EXTRA.has(key) || raw == null) continue;
+    let label; let q;
+    const m = /^(distillate|bottoms|aqueous|organic|product)_([wx])_(.+)$/.exec(key);
+    if (EXTRA[key]) [label, q] = EXTRA[key];
+    else if (m) {
+      label = `${m[3]} in ${m[1]}`;
+      q = m[2] === 'x' ? Q.x : Q.w;
+    } else { label = key.replace(/_/g, ' '); q = Q.n; }
+    let units = q.units;
+    if (key === 'flow' && extra.flow_units) units = extra.flow_units.replace('hr', 'h');
+    const convert = (v) => {
+      if (typeof v !== 'number') return v;
+      if (q.to?.[0] === 'C') return v - 273.15;
+      if (q.to?.[0] === 'bar') return v / 1e5;
+      if (q.to?.[0] === 'MW') return v / 3.6e6;
+      return v;
+    };
+    const value = Array.isArray(raw) ? raw.map(convert) : convert(raw);
+    rows.push({ key, label: label.charAt(0).toUpperCase() + label.slice(1), value, units, pct: !!q.pct, raw });
+  }
+  return rows;
+}
+
+export { sum as _sum };

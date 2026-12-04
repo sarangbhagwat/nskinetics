@@ -109,6 +109,17 @@ export const DEFAULT_PARAMETERS = Object.freeze({
 });
 
 /** Shipped initial values of the rate-rule variables (the reset state of a V406 run). */
+/**
+ * Saturation constants that sit alone in a denominator. With K = 0 the term
+ * becomes zero-order (it keeps consuming a pool that has run out) and is 0/0
+ * on an empty pool, so RoadRunner fails on such a model; `simulateBatch`
+ * refuses it with a message instead.
+ */
+export const SATURATION_CONSTANTS = Object.freeze([
+  'K_1h', 'K_1l', 'K_1e', 'K_2', 'K_3', 'K_4', 'K_5', 'K_5e', 'K_6', 'K_7', 'K_9', 'K_9e',
+  'K_13', 'K_14', 'K_15', 'K_16', 'K_17',
+]);
+
 export const DEFAULT_INITIAL_FRACTIONS = Object.freeze({ X_a: 0.1, X_AcDH: 0.0075 });
 
 /**

@@ -1,0 +1,881 @@
+// NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+// Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+//
+// This module is under the MIT open-source license. See
+// https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+// for license details.
+//
+// Tests of the JavaScript kinetics port (src/kinetics) against RoadRunner.
+//
+//   cd docs/_twin_src && node --test tests/kinetics.test.mjs
+//
+// No dependencies and no Python: the RoadRunner trajectories were written to
+// data/kinetics_reference.json by tests/make_kinetics_reference.py, which
+// drives the real V406 code path (see that file). Three more data files are
+// used when present and skipped when not: data/plant_data.json and
+// data/fermentation_reference.json, written by export_plant_data.py from the
+// full flowsheet.
+//
+// Acceptance limits (the contract of the port):
+//   - every series within 0.5 % of its range of the RoadRunner value at every
+//     stored row that is not next to a discontinuity (spike, end of aeration);
+//   - results at tau within 0.5 %;
+//   - tau within one output step; identical spike counts.
+// The port is in fact far closer (about 0.003 % of range at the default
+// tolerance, see the diagnostics each test prints), so a second, 20x tighter
+// limit guards against regressions.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import * as K from '../src/kinetics/index.js';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DATA = path.join(HERE, '..', 'data');
+const SRC = path.join(HERE, '..', 'src', 'kinetics');
+const readJSON = (name) => {
+  const file = path.join(DATA, name);
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+};
+
+const REF = readJSON('kinetics_reference.json');
+const PLANT = readJSON('plant_data.json');
+const FERM_REF = readJSON('fermentation_reference.json');
+
+const LIMIT = 0.005;          // 0.5 % of the series' range (the contract)
+const TIGHT = 0.00025;        // regression guard, about 10x the measured error
+const RESULT_LIMIT = 0.005;   // 0.5 % on results
+const BUDGET_MS = 100;        // one V406 call, spike retries included
+
+const STATUSES = ['ok', 'stalled', 'volume_ratio_exceeded', 'mass_balance_error',
+  'max_steps', 'integration_failed', 'invalid_input'];
+const VAR_TO_KEY = Object.fromEntries(K.SERIES.filter((s) => s.var).map((s) => [s.var, s.key]));
+const CONCENTRATIONS = ['glucose', 'pyruvate', 'acetate', 'acetaldehyde', 'ethanol', 'cells',
+  'acetolactate', 'dihydroxyisovalerate', 'ketoisovalerate', 'isobutyraldehyde', 'isobutanol'];
+
+// ------------------------------------------------------------------ helpers
+function rangeOf(values) {
+  let lo = Infinity, hi = -Infinity, big = 0;
+  for (const v of values) {
+    if (v === null) continue;
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+    if (Math.abs(v) > big) big = Math.abs(v);
+  }
+  return { range: hi - lo, big };
+}
+
+/**
+ * Largest |js - ref| over the compared rows, as a fraction of the reference
+ * series' range. A series that hardly moves has no meaningful range: the
+ * scale then falls back to `floor` times its magnitude (the integrator's own
+ * relative tolerance, or the rounding of the stored reference).
+ */
+function worstDeviation(jsAt, refValues, rows, skip, floor) {
+  const { range, big } = rangeOf(refValues);
+  const scale = Math.max(range, floor * big, 1e-12);
+  let worst = 0, at = -1;
+  for (let i = 0; i < refValues.length; i++) {
+    if (refValues[i] === null || skip(rows[i])) continue;
+    const d = Math.abs(jsAt(rows[i]) - refValues[i]) / scale;
+    if (!(d <= worst)) { worst = d; at = i; }
+  }
+  return { worst, at };
+}
+
+function relDiff(a, b, absFloor = 1e-9) {
+  return Math.abs(a - b) / Math.max(Math.abs(b), absFloor);
+}
+
+function minTime(fn, repeats = 5) {
+  let best = Infinity, out;
+  for (let i = 0; i < repeats; i++) {
+    const t0 = performance.now();
+    out = fn();
+    best = Math.min(best, performance.now() - t0);
+  }
+  return [best, out];
+}
+
+function expectedStatus(c) {
+  if (c.expected.error) return 'mass_balance_error';
+  return c.expected.tau_update_success ? 'ok' : 'stalled';
+}
+
+/** Rows next to a discontinuity of the reference run (full-resolution indices). */
+function discontinuityFilter(expected) {
+  const rows = [...(expected.spike_rows ?? [])];
+  if (expected.aeration_off_row !== null && expected.aeration_off_row !== undefined) rows.push(expected.aeration_off_row);
+  return (row) => rows.some((r) => Math.abs(row - r) <= 1);
+}
+
+// ------------------------------------------------------------ module hygiene
+test('the kinetics module is dependency-free (imports only its own files)', () => {
+  const files = fs.readdirSync(SRC).filter((f) => f.endsWith('.js'));
+  assert.deepEqual(files.sort(), ['batch.js', 'index.js', 'integrator.js', 'metadata.js', 'model.js']);
+  for (const f of files) {
+    const text = fs.readFileSync(path.join(SRC, f), 'utf8');
+    const specifiers = [...text.matchAll(/^\s*(?:import|export)\b[^'"]*?\bfrom\s*['"]([^'"]+)['"]/gm)].map((m) => m[1]);
+    for (const s of specifiers) assert.match(s, /^\.\/(batch|index|integrator|metadata|model)\.js$/, `${f} imports ${s}`);
+    assert.doesNotMatch(text, /\b(require\s*\(|import\s*\(|document\.|window\.|globalThis\.)/, `${f} uses a global or a dynamic import`);
+    assert.match(text, /MIT open-source license/, `${f} lacks the license header`);
+  }
+});
+
+// ------------------------------------------------------ RoadRunner reference
+test('reference file is present', () => {
+  assert.ok(REF, 'data/kinetics_reference.json is missing: run tests/make_kinetics_reference.py');
+  assert.ok(REF.cases.length >= 18);
+  assert.equal(REF.meta.integrator.name, 'cvode');
+});
+
+test('model defaults equal the Antimony values RoadRunner reports', { skip: !REF }, () => {
+  const js = K.DEFAULT_PARAMETERS;
+  for (const [id, value] of Object.entries(REF.defaults)) {
+    if (/Delay$/.test(id)) continue;                 // FeedSpike event delays, 0
+    assert.ok(id in js, `model constant ${id} is missing from DEFAULT_PARAMETERS`);
+    assert.equal(js[id], value, `default of ${id}`);
+  }
+  for (const id of Object.keys(js)) assert.ok(id in REF.defaults, `${id} is not a constant of the RoadRunner model`);
+});
+
+test('rate laws and assignment rules: pointwise equal to RoadRunner at its own states', { skip: !REF }, (t) => {
+  // Independent of the integrator: feed RoadRunner's state rows to the port's
+  // right-hand side and compare every reaction rate and rule it stored.
+  const STATE = ['[s_glu]', '[s_pyr]', '[s_acetate]', '[s_acetald]', '[s_EtOH]', '[x]', '[s_AL]',
+    '[s_DHI]', '[s_KIV]', '[s_isobutald]', '[s_IBO]', 'X_a', 'X_AcDH'];
+  const RULES = { qO2: 'qO2', f_O2: 'f_O2', qCO2: 'qCO2', OUR_demand: 'OUR_demand', OUR_gated: 'OUR_gated',
+    OUR_committed: 'OUR_committed', qO2_TCA_growth_only: 'qO2_TCA_growth_only', curr_a: 'a' };
+  const reactions = K.RATE_IDS.filter((id) => /^r\d+$/.test(id));
+  assert.deepEqual(reactions, ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9', 'r10', 'r11',
+    'r13', 'r14', 'r15', 'r16', 'r17']);
+  let worst = 0, where = '', nChecked = 0, nCases = 0;
+  const y = new Float64Array(K.N_STATE);
+  for (const c of REF.cases) {
+    if (!c.columns.r1) continue;
+    nCases++;
+    const model = K.createModel(K.normalizeInputs(c.inputs).parameters);
+    const cols = c.columns;
+    const scale = {};
+    for (const id of [...reactions, ...Object.keys(RULES)]) scale[id] = rangeOf(cols[id]).big;
+    for (let i = 0; i < c.t.length; i++) {
+      STATE.forEach((name, k) => { y[k] = cols[name][i]; });
+      model.setAerobic(cols.is_aerobic[i]);
+      const env = cols.curr_env[i];
+      const R = model.rates(y);
+      const check = (id, value) => {
+        if (scale[id] === 0) { assert.ok(value === 0, `${c.id} ${id} = ${value}`); return; }
+        const d = Math.abs(value - cols[id][i]) / scale[id];
+        nChecked++;
+        if (d > worst) { worst = d; where = `${c.id} ${id} t=${c.t[i]}`; }
+      };
+      for (const id of reactions) check(id, R[K.RATE_INDEX[id]] * env);   // RoadRunner rates are extensive
+      for (const [name, id] of Object.entries(RULES)) check(name, R[K.RATE_INDEX[id]]);
+    }
+  }
+  t.diagnostic(`${nChecked} values in ${nCases} cases; worst deviation ${worst.toExponential(2)} of the column maximum (${where})`);
+  assert.ok(nCases >= 3);
+  // the reference states are rounded to 9 digits; the stiff pools amplify that
+  assert.ok(worst < 2e-5, `rate laws differ from RoadRunner: ${worst} at ${where}`);
+});
+
+const summary = [];
+for (const c of REF?.cases ?? []) {
+  test(`reference case ${c.id}`, (t) => {
+    const e = c.expected;
+    const [ms, out] = minTime(() => K.simulateBatch(c.inputs));
+    const n = c.inputs.options.n_points;
+    const dt = c.inputs.feeding.tau_max / (n - 1);
+
+    assert.equal(out.status, expectedStatus(c), out.message);
+    assert.equal(out.ok, out.status === 'ok');
+    assert.equal(out.t.length, n);
+    for (let i = 0; i < c.rows.length; i++) assert.ok(Math.abs(out.t[c.rows[i]] - c.t[i]) < 1e-9 * Math.max(1, c.t[i]), 'output grid');
+
+    // ---- trajectories ----------------------------------------------------
+    const skip = discontinuityFilter(e);
+    let worst = 0, where = '';
+    let compared = 0;
+    for (const [name, ref] of Object.entries(c.columns)) {
+      const isRate = /^r\d+$/.test(name);
+      const key = isRate ? name : VAR_TO_KEY[name];
+      if (!key) continue;                    // OUR_gated etc.: checked in the rate-law test
+      assert.ok(out.series[key], `series ${key} is missing`);
+      const jsAt = isRate ? (row) => out.series[key][row] * out.series.volume[row] : (row) => out.series[key][row];
+      const { worst: w, at } = worstDeviation(jsAt, ref, c.rows, skip, 2e-6);
+      compared++;
+      if (w > worst) { worst = w; where = `${name} at t = ${c.t[at]} h`; }
+      assert.ok(w <= LIMIT, `${name}: ${(100 * w).toFixed(4)} % of range at t = ${c.t[at]} h (limit 0.5 %)`);
+    }
+    assert.ok(compared >= 24, 'too few series compared');
+    assert.ok(worst <= TIGHT, `accuracy regression: ${(100 * worst).toFixed(5)} % of range (${where})`);
+
+    // ---- tau, spikes, aeration ---------------------------------------------
+    assert.ok(Math.abs(out.results.tau - e.tau) <= dt * 1.000001, `tau ${out.results.tau} vs ${e.tau}`);
+    assert.equal(out.events.tau, out.results.tau);
+    assert.equal(out.results.tau_update_success, e.tau_update_success);
+    assert.equal(out.results.n_spikes, e.n_spikes, 'spike count at tau');
+    assert.equal(out.series.n_spikes[n - 1], e.n_spikes_end, 'spike count of the accepted run');
+    assert.equal(out.results.cap_accepted, e.n_spikes_end);
+    assert.equal(out.stats.kinetic_runs, e.n_kinetic_runs, 'runs of the reduce-then-retry loop');
+    assert.equal(out.events.spikes.length, e.spike_times.length);
+    out.events.spikes.forEach((ts, i) => assert.ok(Math.abs(ts - e.spike_times[i]) <= dt * 1.000001, `spike ${i + 1} at ${ts} vs ${e.spike_times[i]}`));
+    assert.equal(out.events.spike_times.length, e.n_spikes_end);
+    out.events.spike_times.forEach((ts, i) => assert.ok(ts <= out.events.spikes[i] + 1e-9 && ts > out.events.spikes[i] - dt - 1e-9, 'event instant lies in the step before its row'));
+    assert.ok(Math.abs(out.results.aeration_end - e.tau_stop_aeration) <= dt * 1.000001, 'end of aeration');
+    assert.equal(out.events.aeration_end, out.results.aeration_end);
+    assert.ok(relDiff(out.results.cumulative_O2, e.cumulative_O2, 1e-6) <= RESULT_LIMIT, `cumulative O2 ${out.results.cumulative_O2} vs ${e.cumulative_O2}`);
+    const exact = out.results.tau_index === e.tau_index;
+
+    // ---- results at tau (definitions of kinetic_optimization.OBJECTIVE_REGISTRY)
+    if (exact) {
+      const a = e.at_tau;
+      const pairs = {
+        ethanol_titer: a['[s_EtOH]'], isobutanol_titer: a['[s_IBO]'],
+        ethanol_yield: a.y_EtOH_glu_added, isobutanol_yield: a.y_IBO_glu_added,
+        ethanol_productivity: a.prod_EtOH,
+        isobutanol_productivity: a.time > 0 ? a['[s_IBO]'] / a.time : 0,
+        cell_density: a['[x]'], active_cell_density: a.curr_a, glucose_residual: a['[s_glu]'],
+        acetate: a['[s_acetate]'], volume_ratio: a.curr_env,
+        ethanol_yield_consumed: a.y_EtOH_glu_consumed, isobutanol_yield_consumed: a.y_IBO_glu_consumed,
+      };
+      if (a.y_EtOH_IBO_glu_added !== undefined) pairs.combined_yield = a.y_EtOH_IBO_glu_added;
+      for (const [key, ref] of Object.entries(pairs)) {
+        if (ref === null || ref === undefined) continue;
+        // values that are numerically zero at tau (spent pools) compare absolutely
+        const floor = /titer|residual|acetate|density/.test(key) ? 1e-4 : 1e-6;
+        assert.ok(relDiff(out.results[key], ref, floor) <= RESULT_LIMIT, `${key}: ${out.results[key]} vs ${ref}`);
+      }
+    }
+    summary.push({ id: c.id, ms, worst, steps: out.stats.steps, runs: out.stats.kinetic_runs, exact });
+    t.diagnostic(`worst ${(100 * worst).toExponential(2)} % of range (${where}); tau ${out.results.tau.toFixed(4)} h `
+      + `(RoadRunner ${e.tau.toFixed(4)}${exact ? ', same row' : ''}); ${out.results.n_spikes} spikes; `
+      + `${out.stats.kinetic_runs} kinetic run(s), ${out.stats.steps} steps, ${ms.toFixed(1)} ms`);
+  });
+}
+
+test('timing budget: every reference call (retries included) stays under 100 ms', { skip: !REF }, (t) => {
+  assert.equal(summary.length, REF.cases.length);
+  const slowest = summary.reduce((a, b) => (b.ms > a.ms ? b : a));
+  const single = summary.filter((s) => s.runs === 1);
+  const slowestSingle = single.reduce((a, b) => (b.ms > a.ms ? b : a));
+  t.diagnostic(`slowest call ${slowest.ms.toFixed(1)} ms (${slowest.id}, ${slowest.runs} kinetic runs); `
+    + `slowest single run ${slowestSingle.ms.toFixed(1)} ms (${slowestSingle.id}); `
+    + `median ${summary.map((s) => s.ms).sort((a, b) => a - b)[summary.length >> 1].toFixed(1)} ms`);
+  for (const s of summary) assert.ok(s.ms < BUDGET_MS, `${s.id}: ${s.ms.toFixed(1)} ms`);
+  for (const s of single) assert.ok(s.ms < BUDGET_MS / 2, `${s.id}: single run took ${s.ms.toFixed(1)} ms`);
+  assert.ok(summary.filter((s) => s.exact).length === summary.length, 'tau lands on RoadRunner\'s row in every case');
+});
+
+test('a 500-point, 120 h batch (the interactive case) runs in a few ms', () => {
+  const inputs = { options: { n_points: 500, diagnostics: false }, feeding: { spike_retry: false, max_n_spikes: 7 } };
+  K.simulateBatch(inputs);
+  const [ms, out] = minTime(() => K.simulateBatch(inputs), 9);
+  assert.equal(out.status, 'ok');
+  assert.equal(out.t.length, 500);
+  assert.ok(ms < 30, `${ms.toFixed(1)} ms`);
+});
+
+test('tolerance: results converge as rtol is tightened', { skip: !REF }, (t) => {
+  const c = REF.cases.find((k) => k.id === 'A_fed_batch');
+  const skip = discontinuityFilter(c.expected);
+  const line = [];
+  let previous = Infinity;
+  for (const rtol of [1e-4, 1e-5, 1e-6, 1e-7]) {
+    const [ms, out] = minTime(() => K.simulateBatch({ ...c.inputs, options: { ...c.inputs.options, rtol } }), 3);
+    let worst = 0;
+    for (const name of ['[s_glu]', '[s_EtOH]', '[x]', '[s_acetate]', '[s_pyr]', '[s_acetald]', 'X_a', 'X_AcDH']) {
+      worst = Math.max(worst, worstDeviation((row) => out.series[VAR_TO_KEY[name]][row], c.columns[name], c.rows, skip, 2e-6).worst);
+    }
+    line.push(`rtol ${rtol}: ${(100 * worst).toExponential(1)} % in ${ms.toFixed(1)} ms`);
+    assert.ok(worst <= LIMIT, `rtol ${rtol}: ${worst}`);
+    assert.ok(worst < previous * 1.5, 'error does not grow when the tolerance is tightened');
+    previous = worst;
+  }
+  t.diagnostic(line.join('; '));
+});
+
+// -------------------------------------------------------------- sanity tests
+test('carbon balance closes (model stoichiometry conserves carbon)', { skip: !REF }, (t) => {
+  let worst = 0;
+  for (const c of REF.cases) {
+    if (c.inputs.parameters.D > 0) continue;       // outflow carries carbon away
+    const out = K.simulateBatch(c.inputs);
+    for (const v of out.series.carbon_recovery) worst = Math.max(worst, Math.abs(v - 1));
+    assert.ok(Math.abs(out.results.carbon_recovery - 1) < 0.005);
+  }
+  t.diagnostic(`largest |carbon recovery - 1| over all rows of all cases: ${(100 * worst).toFixed(3)} %`);
+  // the stoichiometric coefficients have 3 digits: closure to a few 0.01 %
+  assert.ok(worst < 0.005, `carbon recovery off by ${worst}`);
+});
+
+test('reaction stoichiometry in the metadata conserves carbon', () => {
+  const CF = { ...K.CARBON_FRACTION, Red: 0 };
+  for (const r of K.REACTIONS) {
+    const species = [...Object.keys(r.reactants), ...Object.keys(r.products)];
+    if (species.some((s) => !(s in CF))) continue;           // r9-r11 act on biomass fractions
+    const carbon = (side) => Object.entries(side).reduce((sum, [s, c]) => sum + CF[s] * c, 0);
+    const cin = carbon(r.reactants), cout = carbon(r.products);
+    assert.ok(Math.abs(cout - cin) / cin < 0.01, `${r.id}: carbon in ${cin.toFixed(4)}, out ${cout.toFixed(4)}`);
+  }
+});
+
+test('monotone quantities are monotone; nothing goes negative', { skip: !REF }, () => {
+  for (const c of REF.cases) {
+    const out = K.simulateBatch(c.inputs);
+    const s = out.series, n = out.t.length;
+    const batch = !(c.inputs.parameters.D > 0);
+    const nonDecreasing = (name, values, tol) => {
+      for (let i = 1; i < n; i++) assert.ok(values[i] >= values[i - 1] - tol, `${c.id}: ${name} decreases at row ${i}`);
+    };
+    for (let i = 1; i < n; i++) assert.ok(out.t[i] > out.t[i - 1]);
+    nonDecreasing('n_spikes', s.n_spikes, 0);
+    nonDecreasing('volume', s.volume, 0);
+    nonDecreasing('feed volume', s.feed_volume_added, 0);
+    nonDecreasing('CO2 evolved', s.CO2_evolved, 1e-9);
+    nonDecreasing('O2 consumed', s.O2_consumed, 1e-9);
+    nonDecreasing('glucose fed', s.glucose_fed, 0);
+    nonDecreasing('aeration off', s.aerobic.map((v) => -v), 0);
+    if (batch) {
+      // total biomass (growth is never negative) and glucose consumed
+      nonDecreasing('cell mass', s.cells.map((v, i) => v * s.volume[i]), 1e-9);
+      nonDecreasing('glucose consumed', s.glucose_fed.map((v, i) => v - s.glucose[i] * s.volume[i]), 1e-7);
+    }
+    for (const key of CONCENTRATIONS) for (const v of s[key]) assert.ok(v >= -1e-9, `${c.id}: ${key} = ${v}`);
+    for (const key of ['active_fraction', 'acdh_fraction', 'f_O2']) {
+      for (const v of s[key]) assert.ok(v >= -1e-12 && v <= 1 + 1e-12, `${c.id}: ${key} = ${v}`);
+    }
+    for (const v of s.aerobic) assert.ok(v === 0 || v === 1);
+    // oxygen is only taken up while aeration is on, and never beyond the transfer limit
+    for (let i = 0; i < n; i++) {
+      if (s.aerobic[i] === 0) assert.equal(s.qO2[i], 0);
+      assert.ok(s.OUR_demand[i] * s.f_O2[i] <= s.OTR_max[i] * (1 + 1e-9) || s.f_O2[i] === 1);
+    }
+  }
+});
+
+test('stiffness: the fast pools relax in seconds, the batch takes days', { skip: !REF }, (t) => {
+  // Spectral radius of the Jacobian (power iteration on a finite-difference
+  // Jacobian) at mid-fermentation states: the reason an implicit, L-stable
+  // integrator is used. An explicit Runge-Kutta method is stable only for
+  // h < ~3/|lambda|, i.e. it would need tEnd*|lambda|/3 steps.
+  const lines = [];
+  for (const id of ['A_fed_batch', 'B_batch', 'aerobic_O2_limited']) {
+    const c = REF.cases.find((k) => k.id === id);
+    const cfg = K.normalizeInputs(c.inputs);
+    const out = K.simulateBatch(c.inputs);
+    const model = K.createModel(cfg.parameters);
+    const keys = ['glucose', 'pyruvate', 'acetate', 'acetaldehyde', 'ethanol', 'cells', 'acetolactate',
+      'dihydroxyisovalerate', 'ketoisovalerate', 'isobutyraldehyde', 'isobutanol', 'active_fraction', 'acdh_fraction'];
+    const nd = K.N_DYN;
+    let rhoMax = 0, tAt = 0;
+    const y = new Float64Array(K.N_STATE), f0 = new Float64Array(K.N_STATE), f1 = new Float64Array(K.N_STATE);
+    for (let row = 20; row < out.t.length; row += 20) {
+      keys.forEach((k, i) => { y[i] = out.series[k][row]; });
+      model.setAerobic(out.series.aerobic[row]); model.setVolume(out.series.volume[row]);
+      model.rhs(y, f0);
+      const J = new Float64Array(nd * nd);
+      for (let j = 0; j < nd; j++) {
+        const keep = y[j], d = Math.sqrt(1e-16 * Math.max(1e-5, Math.abs(keep)));
+        y[j] = keep + d; model.rhs(y, f1); y[j] = keep;
+        for (let i = 0; i < nd; i++) J[i * nd + j] = (f1[i] - f0[i]) / d;
+      }
+      let v = new Float64Array(nd).fill(1), rho = 0;
+      for (let it = 0; it < 200; it++) {
+        const w = new Float64Array(nd);
+        for (let i = 0; i < nd; i++) for (let j = 0; j < nd; j++) w[i] += J[i * nd + j] * v[j];
+        rho = Math.hypot(...w);
+        if (!(rho > 0)) break;
+        for (let i = 0; i < nd; i++) w[i] /= rho;
+        v = w;
+      }
+      if (rho > rhoMax) { rhoMax = rho; tAt = out.t[row]; }
+    }
+    const tEnd = out.t[out.t.length - 1];
+    lines.push(`${id}: |lambda|max ${rhoMax.toExponential(2)} /h at ${tAt.toFixed(1)} h (time constant ${(3600 / rhoMax).toPrecision(2)} s), `
+      + `explicit steps needed ~${Math.round(tEnd * rhoMax / 3)}, RODAS4 used ${out.stats.steps}`);
+    assert.ok(rhoMax > 500, `${id}: expected a stiff system, spectral radius ${rhoMax}`);
+    assert.ok(out.stats.steps < tEnd * rhoMax / 3 / 3, 'the implicit method takes far fewer steps than stability would allow an explicit one');
+  }
+  for (const l of lines) t.diagnostic(l);
+});
+
+test('RODAS4: order of convergence and dense output on a stiff test problem', () => {
+  // y' = -1000 (y - cos t) - sin t, y(0) = 1 (Prothero-Robinson): y = cos t.
+  // The problem is stiff (lambda = -1000); fixed steps well above 1/|lambda|.
+  const rhs = (y, d) => { d[0] = -1000 * (y[0] - Math.cos(y[1])) - Math.sin(y[1]); d[1] = 1; };
+  const run = (nSteps) => {
+    const st = K.createRodas4(2, rhs);
+    st.reset(0, Float64Array.of(1, 0), 0);
+    const h = 1 / nSteps;
+    let denseErr = 0;
+    const mid = new Float64Array(2);
+    for (let i = 0; i < nSteps; i++) {
+      const err = st.attempt(h);
+      assert.ok(Number.isFinite(err));
+      st.accept(err);
+      st.dense(0.5, mid);
+      denseErr = Math.max(denseErr, Math.abs(mid[0] - Math.cos(st.tOld + 0.5 * h)));
+    }
+    return [Math.abs(st.y[0] - Math.cos(1)), denseErr];
+  };
+  const [e1, d1] = run(20), [e2, d2] = run(40);
+  assert.ok(e1 < 1e-6 && e2 < e1, `errors ${e1}, ${e2}`);
+  assert.ok(Math.log2(e1 / e2) > 1.8, `order ${Math.log2(e1 / e2)}`);
+  assert.ok(d1 < 1e-4 && d2 < d1, `dense output errors ${d1}, ${d2}`);
+  // an adaptive, pivoting 3-state case against its analytic solution
+  const A = [[-1001, 999, 0], [999, -1001, 0], [1, 1, -0.5]];           // eigenvalues -2, -2000, -0.5
+  const lin = (y, d) => { for (let i = 0; i < 3; i++) d[i] = A[i][0] * y[0] + A[i][1] * y[1] + A[i][2] * y[2]; };
+  const st = K.createRodas4(3, lin);
+  st.setTolerances(1e-8, 1e-12);
+  st.reset(0, Float64Array.of(2, 0, 0), 0);
+  let h = st.initialStep(1), steps = 0;
+  while (st.t < 1 && steps++ < 5000) {
+    h = Math.min(h, 1 - st.t);
+    const err = st.attempt(h);
+    if (err <= 1) { st.accept(err); h = st.h; } else { st.reject(); h *= st.factorFor(err); }
+  }
+  const exact0 = Math.exp(-2) + Math.exp(-2000), exact1 = Math.exp(-2) - Math.exp(-2000);
+  assert.ok(Math.abs(st.t - 1) < 1e-12);
+  assert.ok(Math.abs(st.y[0] - exact0) < 1e-7 && Math.abs(st.y[1] - exact1) < 1e-7, `${st.y[0]} vs ${exact0}`);
+  // y3' = y1 + y2 - y3/2 with y1 + y2 = 2 exp(-2t): y3 = (4/1.5) (exp(-t/2) - exp(-2t))
+  assert.ok(Math.abs(st.y[2] - (4 / 1.5) * (Math.exp(-0.5) - Math.exp(-2))) < 1e-7);
+  assert.ok(steps < 400, `${steps} steps`);
+});
+
+// ------------------------------------------------- V406 logic, unit by unit
+test('selectTauIndex follows select_tau_index of batch_reactor.py', () => {
+  const t = [0, 1, 2, 3, 4, 5];
+  const glu = [10, 6, 2.4, 0.6, 0.4, 0.2];
+  // min at 0 decimals: first row whose rounded value equals the rounded minimum
+  assert.deepEqual(K.selectTauIndex(t, glu, 6, 0, null, ['min', '[s_glu]'], 0), [4, true]);
+  assert.deepEqual(K.selectTauIndex(t, glu, 6, 0, null, ['min', '[s_glu]'], 1), [5, true]);
+  // numpy rounds half to even: 0.5 -> 0, 1.5 -> 2, 2.5 -> 2
+  assert.deepEqual(K.selectTauIndex(t, [3, 2.5, 1.5, 0.5, 0.5, 0.5], 6, 0, null, ['min', 'x'], 0), [3, true]);
+  assert.deepEqual(K.selectTauIndex(t, [9, 1.5, 2.5, 2, 3, 3], 6, 0, null, ['min', 'x'], 0), [1, true]);
+  // rows before `offset` (the row of the last spike) are not searched
+  assert.deepEqual(K.selectTauIndex(t, [0, 0, 9, 5, 1, 1], 6, 2, null, ['min', 'x'], 0), [4, true]);
+  assert.deepEqual(K.selectTauIndex(t, [0, 9, 3, 7, 8, 8], 6, 2, null, ['max', 'x'], 0), [4, true]);
+  // a variable that never moved: last row, success false
+  assert.deepEqual(K.selectTauIndex(t, [5, 5.2, 5.4, 5.1, 5, 5.5], 6, 0, null, ['min', 'x'], 0), [5, false]);
+  // equals: first match; none -> Python index -1 (+ offset), success false
+  assert.deepEqual(K.selectTauIndex(t, glu, 6, 0, null, ['equals', 'x', 2], 0), [2, true]);
+  assert.deepEqual(K.selectTauIndex(t, glu, 6, 0, null, ['equals', 'x', 50], 0), [5, false]);
+  assert.deepEqual(K.selectTauIndex(t, glu, 6, 3, null, ['equals', 'x', 50], 0), [2, false]);
+  // policy None: get_index_nearest_element_from_sorted_array (ties go to the later row)
+  assert.deepEqual(K.selectTauIndex(t, null, 6, 0, 2.4, null, 0), [2, true]);
+  assert.deepEqual(K.selectTauIndex(t, null, 6, 0, 2.5, null, 0), [3, true]);
+  assert.deepEqual(K.selectTauIndex(t, null, 6, 0, 2.6, null, 0), [3, true]);
+  assert.deepEqual(K.selectTauIndex(t, null, 6, 0, -1, null, 0), [0, true]);
+  assert.deepEqual(K.selectTauIndex(t, null, 6, 0, 99, null, 0), [5, true]);
+  assert.throws(() => K.selectTauIndex(t, glu, 6, 0, null, ['median', 'x'], 0));
+});
+
+test('a glucose spike conserves every amount and restores the target', () => {
+  const out = K.simulateBatch({ feeding: { max_n_spikes: 1, spike_retry: false }, options: { n_points: 2001 } });
+  assert.equal(out.status, 'ok');
+  assert.equal(out.events.spike_times.length, 1);
+  const s = out.series, row = out.t.findIndex((v) => v >= out.events.spike_times[0]);
+  assert.equal(out.t[row], out.events.spikes[0]);
+  const F = K.V406_DEFAULTS.feeding;
+  // dV = env (target - threshold)/(feed - target), glucose at the trigger = threshold
+  const dV = (F.target_conc - F.threshold_conc) / (F.spike_conc - F.target_conc);
+  assert.ok(Math.abs(out.events.spike_volumes[0] - dV) < 1e-8, `${out.events.spike_volumes[0]} vs ${dV}`);
+  assert.ok(Math.abs(s.volume[row] - (1 + dV)) < 1e-8);
+  assert.ok(Math.abs(s.feed_volume_added[row] - dV) < 1e-8);
+  assert.equal(s.n_spikes[row - 1], 0);
+  assert.equal(s.n_spikes[row], 1);
+  // glucose is back near the target one row later, never above it
+  assert.ok(s.glucose[row] <= F.target_conc && s.glucose[row] > F.threshold_conc);
+  // amounts are continuous through the spike (cells, ethanol), concentrations drop
+  for (const key of ['cells', 'ethanol']) {
+    const before = s[key][row - 1] * s.volume[row - 1], after = s[key][row] * s.volume[row];
+    const slope = Math.abs(s[key][row - 1] * s.volume[row - 1] - s[key][row - 2] * s.volume[row - 2]);
+    assert.ok(Math.abs(after - before) < 3 * slope + 1e-9, `${key} amount jumps at the spike`);
+  }
+  // the biomass fractions are intensive: not diluted
+  assert.ok(Math.abs(s.active_fraction[row] - s.active_fraction[row - 1]) < 0.01);
+  // glucose mass balance: fed - consumed = in the broth
+  assert.ok(Math.abs(s.glucose_fed[row] - (F.target_conc + F.spike_conc * dV)) < 1e-6);
+});
+
+test('SBML event rule: a trigger that is already true at t = 0 does not fire', () => {
+  const base = { feeding: { target_conc: 140, threshold_conc: 100, max_n_spikes: 5, tau_max: 48, spike_retry: false } };
+  const atThreshold = K.simulateBatch({ ...base, initial: { s_glu: 100, x: 1 } });
+  assert.equal(atThreshold.series.n_spikes.at(-1), 0);
+  const above = K.simulateBatch({ ...base, initial: { s_glu: 100.5, x: 1 } });
+  assert.equal(above.series.n_spikes.at(-1), 5);
+  // cells above stage_1_max_x at t = 0: only the clock ends aeration
+  const dense = K.simulateBatch({ initial: { x: 6 }, aeration: { stage_1_max_time: 4, stage_1_max_x: 5 } });
+  assert.ok(Math.abs(dense.events.aeration_switch - 4) < 1e-9);
+  // a stage time of 0 is `time >= 0`, true at t = 0: never fires either
+  const zero = K.simulateBatch({ aeration: { stage_1_max_time: 0, stage_1_max_x: null }, feeding: { tau_max: 30 } });
+  assert.equal(zero.events.aeration_switch, null);
+  assert.ok(zero.series.aerobic.every((v) => v === 1));
+});
+
+test('aeration: null limits mean never; the earlier of the two limits wins', () => {
+  const never = K.simulateBatch({ aeration: { stage_1_max_time: null, stage_1_max_x: null }, feeding: { tau_max: 40 } });
+  assert.ok(never.series.aerobic.every((v) => v === 1));
+  assert.equal(never.events.aeration_switch, null);
+  assert.equal(never.events.aeration_end, never.events.tau);     // AerationSpec: stop index = tau index
+  const byTime = K.simulateBatch({ aeration: { stage_1_max_time: 6, stage_1_max_x: 50 } });
+  assert.ok(Math.abs(byTime.events.aeration_switch - 6) < 1e-9);
+  const byCells = K.simulateBatch({ aeration: { stage_1_max_time: 60, stage_1_max_x: 2 } });
+  const row = byCells.t.findIndex((v) => v >= byCells.events.aeration_switch);
+  assert.ok(byCells.series.cells[row] >= 2 - 1e-6 && byCells.series.cells[row - 1] < 2);
+  assert.equal(byCells.series.aerobic[row - 1], 1);
+  assert.equal(byCells.series.aerobic[row], 0);
+  // cumulative O2 is the package's left Riemann sum of qO2*x*dt up to the stop row
+  const s = byCells.series;
+  const stop = byCells.t.indexOf(byCells.events.aeration_end);
+  let sum = 0;
+  for (let i = 0; i < stop; i++) sum += s.qO2[i] * s.cells[i] * (byCells.t[i + 1] - byCells.t[i]);
+  assert.ok(Math.abs(sum - byCells.results.cumulative_O2) < 1e-9);
+  // and close to the exact integral the port carries as a quadrature state
+  assert.ok(relDiff(byCells.results.cumulative_O2, s.O2_consumed[stop]) < 0.05);
+});
+
+test('spike retry: reduce-then-retry gives the same run as a fixed cap', { skip: !REF }, () => {
+  const c = REF.cases.find((k) => k.id === 'A_fed_batch');
+  const retried = K.simulateBatch(c.inputs);
+  assert.equal(retried.stats.kinetic_runs, 10);
+  const fixed = K.simulateBatch({ ...c.inputs, feeding: { ...c.inputs.feeding, max_n_spikes: retried.results.cap_accepted, spike_retry: false } });
+  assert.equal(fixed.stats.kinetic_runs, 1);
+  assert.equal(fixed.results.n_spikes, retried.results.n_spikes);
+  assert.equal(fixed.results.tau, retried.results.tau);
+  for (const key of ['glucose', 'ethanol', 'cells', 'volume']) {
+    const { range } = rangeOf(fixed.series[key]);
+    for (let i = 0; i < fixed.t.length; i++) assert.ok(Math.abs(fixed.series[key][i] - retried.series[key][i]) <= 1e-5 * range, key);
+  }
+  // without the retry the full 16 spikes are kept and sugar is left over
+  const full = K.simulateBatch({ ...c.inputs, feeding: { ...c.inputs.feeding, spike_retry: false } });
+  assert.equal(full.series.n_spikes.at(-1), 16);
+  assert.ok(full.series.glucose.at(-1) > 1);
+  assert.ok(full.warnings.some((w) => /Glucose is left/.test(w)));
+});
+
+// ------------------------------------------------------------- output shape
+test('output shape: same keys as scenarios[id].fermentation, JSON-safe, deterministic', () => {
+  const a = K.simulateBatch();
+  assert.equal(a.status, 'ok');
+  assert.deepEqual(Object.keys(a).sort(), ['events', 'inputs', 'message', 'ok', 'results', 'series', 'seriesMeta',
+    'stats', 'status', 't', 'warnings'].sort());
+  assert.equal(a.t.length, 1000);
+  const first12 = ['glucose', 'ethanol', 'isobutanol', 'cells', 'active_cells', 'acetate', 'acetaldehyde',
+    'pyruvate', 'volume', 'aerobic', 'qO2', 'f_O2'];
+  assert.deepEqual(Object.keys(a.series).slice(0, 12), first12);
+  assert.deepEqual(Object.keys(a.series), K.SERIES.map((s) => s.key));
+  for (const [key, values] of Object.entries(a.series)) {
+    assert.ok(Array.isArray(values) && values.length === a.t.length, key);
+    for (const v of values) assert.ok(v === null || Number.isFinite(v), `${key} holds ${v}`);
+    const meta = a.seriesMeta[key];
+    assert.ok(meta && typeof meta.label === 'string' && typeof meta.units === 'string' && 'var' in meta, key);
+  }
+  for (const key of ['spikes', 'aeration_end', 'tau', 'tau_max']) assert.ok(key in a.events, key);
+  for (const key of ['ethanol_titer', 'ethanol_yield', 'ethanol_productivity', 'isobutanol_titer', 'isobutanol_yield',
+    'isobutanol_productivity', 'n_spikes', 'tau', 'cell_density', 'active_cell_density', 'glucose_residual', 'acetate',
+    'combined_yield', 'ethanol_yield_consumed', 'isobutanol_yield_consumed', 'volume_ratio']) {
+    assert.ok(Number.isFinite(a.results[key]), `results.${key} = ${a.results[key]}`);
+  }
+  // titer/tau, yield on glucose added: the package definitions
+  const k = a.results.tau_index;
+  assert.equal(a.results.ethanol_titer, a.series.ethanol[k]);
+  assert.ok(Math.abs(a.results.ethanol_productivity - a.results.ethanol_titer / a.results.tau) < 1e-12);
+  assert.ok(Math.abs(a.results.ethanol_yield - a.series.ethanol[k] * a.series.volume[k] / a.series.glucose_fed[k]) < 1e-12);
+  assert.doesNotThrow(() => JSON.parse(JSON.stringify(a)));
+  assert.deepEqual(JSON.parse(JSON.stringify(a)).results, a.results);
+  // deterministic, and independent of the diagnostics switch
+  const b = K.simulateBatch();
+  assert.deepEqual(b.series.ethanol, a.series.ethanol);
+  const lean = K.simulateBatch({ options: { diagnostics: false } });
+  assert.deepEqual(Object.keys(lean.series), K.SERIES.filter((s) => !s.diagnostic).map((s) => s.key));
+  assert.deepEqual(lean.series.glucose, a.series.glucose);
+  assert.equal(lean.results.tau, a.results.tau);
+  // inputs are echoed completely and can be fed back
+  const again = K.simulateBatch(a.inputs);
+  assert.deepEqual(again.series.ethanol, a.series.ethanol);
+});
+
+test('inputs are not modified; frozen inputs are accepted', () => {
+  const inputs = { parameters: { k_13: 5.81, k_14: 4.8, k_15: 4.8, k_16: 2.82, k_17: 44 }, initial: { s_glu: 140, x: 0.004 },
+    feeding: { target_conc: 140, threshold_conc: 34.25, max_n_spikes: 0 }, aeration: { stage_1_max_x: 5 }, options: { n_points: 300 } };
+  const copy = JSON.parse(JSON.stringify(inputs));
+  const freeze = (o) => { Object.values(o).forEach((v) => v && typeof v === 'object' && freeze(v)); return Object.freeze(o); };
+  const out = K.simulateBatch(freeze(inputs));
+  assert.equal(out.status, 'ok');
+  assert.ok(out.results.isobutanol_titer > 20);
+  assert.deepEqual(inputs, copy);
+});
+
+// ---------------------------------------------------------------- robustness
+test('robustness: odd inputs return a status and a message, never throw', () => {
+  const cases = [
+    [undefined, 'ok'],
+    [null, 'ok'],
+    [{ feeding: { threshold_conc: 250 } }, 'invalid_input'],                 // threshold above target
+    [{ feeding: { spike_conc: 200 } }, 'invalid_input'],                    // feed more dilute than the target
+    [{ feeding: { tau_max: -5 } }, 'invalid_input'],
+    [{ feeding: { tau_max: 0 } }, 'invalid_input'],
+    [{ feeding: { max_n_spikes: -1 } }, 'invalid_input'],
+    [{ initial: { x: 0 } }, 'invalid_input'],
+    [{ initial: { s_EtOH: -1 } }, 'invalid_input'],
+    [{ initial: { X_a: 1.5 } }, 'invalid_input'],
+    [{ parameters: { K_3: 0 } }, 'invalid_input'],
+    [{ parameters: { k_7: -1 } }, 'invalid_input'],
+    [{ options: { n_points: 1 } }, 'invalid_input'],
+    [{ options: { tau_update_policy: ['min', 'no_such_variable'] } }, 'invalid_input'],
+    [{ options: { tau_update_policy: ['median', '[s_glu]'] } }, 'invalid_input'],
+    [{ options: { max_steps: 50 } }, 'max_steps'],
+    [{ parameters: { k_7: 0, k_8: 0 }, feeding: { tau_max: 24 } }, 'stalled'],     // no growth: washout-like
+    [{ parameters: { k_1l: 0, k_1h: 0, k_1e: 0, k_7: 0 } }, 'stalled'],          // nothing consumes glucose
+    [{ initial: { x: 1e-12 }, feeding: { tau_max: 12 } }, 'stalled'],
+    [{ initial: { s_EtOH: 150 } }, 'mass_balance_error'],                    // product in the charge
+    // dilute spike feed: every spike multiplies the volume
+    [{ initial: { x: 2 }, feeding: { target_conc: 300, threshold_conc: 250, spike_conc: 310, max_n_spikes: 3, spike_retry: false } }, 'volume_ratio_exceeded'],
+    [{ initial: { x: 2 }, feeding: { target_conc: 300, threshold_conc: 1, spike_conc: 300.001, max_n_spikes: 50, spike_retry: false } }, 'volume_ratio_exceeded'],
+    [{ parameters: { k_1l: 1e6 } }, null],
+    [{ parameters: { k_17: 1e6, k_13: 1e3, k_14: 1e3, k_15: 1e3, k_16: 1e3 } }, null],
+    [{ parameters: { kLa: 0 } }, null],
+    [{ parameters: { C_O2_sat: 0, anaerobic_growth_mult: 0 } }, null],
+    [{ parameters: { D: 5, S_f: 0 } }, null],                               // washout by dilution
+    [{ parameters: { k_10: 50 } }, null],                                   // instant death
+    [{ parameters: { K_7: 1e-30, K_2: 1e-30 } }, null],
+    [{ parameters: { k_1ie: 50, k_7ie: 50 } }, null],
+    [{ parameters: { nonsense: 3, k_7: 'fast', k_8: NaN } }, 'ok'],
+    [{ initial: { s_glu: 0 } }, null],
+    [{ initial: { s_glu: 1e4, x: 100 } }, null],
+    [{ feeding: { tau_max: 1e-6 } }, null],
+    [{ feeding: { tau_max: 5000 }, options: { n_points: 50 } }, null],
+    [{ feeding: { max_n_spikes: 1e9, threshold_conc: 221.2499999 } }, null],
+    [{ options: { n_points: 2 } }, null],
+    [{ options: { rtol: 1e-2 } }, null],
+    [{ options: { tau_update_policy: ['equals', '[s_glu]', 1e9] } }, 'stalled'],
+    [{ options: { tau_update_policy: null, tau: 1e9 } }, 'ok'],
+    [{ aeration: { stop_when_cell_density_plateaus: true } }, 'ok'],
+    ['not an object', null],
+    [{ parameters: 5, initial: 'x', feeding: [], aeration: 0, options: false }, null],
+  ];
+  for (const [input, expected] of cases) {
+    const label = JSON.stringify(input);
+    let out;
+    const t0 = performance.now();
+    assert.doesNotThrow(() => { out = K.simulateBatch(input); }, label);
+    const ms = performance.now() - t0;
+    assert.ok(STATUSES.includes(out.status), `${label}: status ${out.status}`);
+    if (expected) assert.equal(out.status, expected, `${label}: ${out.message}`);
+    assert.equal(out.ok, out.status === 'ok');
+    if (!out.ok) assert.ok(out.message.length > 10, `${label}: no message`);
+    assert.ok(ms < 1500, `${label}: took ${ms.toFixed(0)} ms`);
+    assert.ok(Array.isArray(out.t) && typeof out.series === 'object' && typeof out.results === 'object');
+    for (const values of Object.values(out.series)) for (const v of values) assert.ok(v === null || Number.isFinite(v), label);
+    assert.doesNotThrow(() => JSON.stringify(out), label);
+  }
+  const warned = K.simulateBatch({ parameters: { nonsense: 3 } });
+  assert.ok(warned.warnings.some((w) => /nonsense/.test(w)));
+  // model variables that are not constants are accepted silently (the data exporter lists them)
+  const quiet = K.simulateBatch({ parameters: { threshold_conc_glu_spike: 217.125, target_conc_glu_spike: 221.25,
+    conc_glu_feed_spike: 600, glucose_feed_spikeDelay: 0, stage_1_max_x: 5 } });
+  assert.deepEqual(quiet.warnings, []);
+});
+
+test('robustness: the volume guard of the plant (max_fed_batch_volume_ratio = 20)', () => {
+  // each spike multiplies the volume by 1 + (300-250)/(310-300) = 6
+  const base = { initial: { x: 2 }, feeding: { target_conc: 300, threshold_conc: 250, spike_conc: 310, spike_retry: false } };
+  const one = K.simulateBatch({ ...base, feeding: { ...base.feeding, max_n_spikes: 1 } });
+  assert.equal(one.status, 'ok');
+  assert.ok(Math.abs(one.series.volume.at(-1) - 6) < 1e-6);
+  const two = K.simulateBatch({ ...base, feeding: { ...base.feeding, max_n_spikes: 2 } });
+  assert.equal(two.status, 'volume_ratio_exceeded');
+  assert.ok(Math.abs(two.results.volume_ratio - 36) < 1e-5);
+  assert.match(two.message, /20x/);
+  assert.equal(two.t.length, 1000);                      // the trajectory is still returned
+  const relaxed = K.simulateBatch({ ...base, feeding: { ...base.feeding, max_n_spikes: 2 }, options: { max_fed_batch_volume_ratio: 50 } });
+  assert.equal(relaxed.status, 'ok');
+});
+
+test('robustness: 400 random slider combinations', (t) => {
+  let seed = 20261204;
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+  const B = { k_13: 5.81, k_14: 4.8, k_15: 4.8, k_16: 2.82, k_17: 44 };
+  const adjustable = K.PARAMETERS.filter((p) => p.adjustable);
+  const counts = {};
+  let slowest = 0;
+  for (let n = 0; n < 400; n++) {
+    const parameters = rnd() < 0.5 ? { ...B } : {};
+    for (let j = 1 + Math.floor(rnd() * 8); j > 0; j--) {
+      const p = adjustable[Math.floor(rnd() * adjustable.length)];
+      const u = rnd(), edge = rnd();
+      let v = p.scale === 'log' ? p.min * Math.pow(p.max / p.min, u) : p.min + (p.max - p.min) * u;
+      if (edge < 0.1) v = p.min; else if (edge < 0.2) v = p.max;
+      parameters[p.id] = v;
+    }
+    const target = 20 + rnd() * 330;
+    const feeding = { target_conc: target, threshold_conc: rnd() < 0.2 ? 0 : target * rnd(),
+      spike_conc: rnd() < 0.15 ? target * (1.01 + rnd() * 0.2) : Math.max(target + 1, 300 + rnd() * 500),
+      max_n_spikes: Math.floor(rnd() * 50), tau_max: 12 + rnd() * 228 };
+    const aeration = { stage_1_max_time: rnd() < 0.2 ? null : rnd() * 60, stage_1_max_x: rnd() < 0.2 ? null : 0.5 + rnd() * 30 };
+    const initial = { s_glu: target, x: 0.0005 * Math.pow(1e4, rnd()), X_a: 0.01 + rnd() * 0.89, X_AcDH: rnd() * 0.1 };
+    const input = { parameters, initial, feeding, aeration, options: { n_points: 500 } };
+    const t0 = performance.now();
+    let out;
+    assert.doesNotThrow(() => { out = K.simulateBatch(input); }, JSON.stringify(input));
+    slowest = Math.max(slowest, performance.now() - t0);
+    counts[out.status] = (counts[out.status] ?? 0) + 1;
+    assert.ok(STATUSES.includes(out.status));
+    // within the suggested slider ranges the integrator itself never gives up
+    assert.ok(!['integration_failed', 'max_steps', 'invalid_input'].includes(out.status), `${out.status}: ${out.message} ${JSON.stringify(input)}`);
+    assert.equal(out.t.length, 500);
+    for (const key of CONCENTRATIONS) for (const v of out.series[key]) assert.ok(v >= -1e-7, `${key} = ${v}: ${JSON.stringify(input)}`);
+    if (!(parameters.D > 0)) for (const v of out.series.carbon_recovery) assert.ok(Math.abs(v - 1) < 0.01, `carbon recovery ${v}`);
+  }
+  t.diagnostic(`statuses ${JSON.stringify(counts)}; slowest call ${slowest.toFixed(0)} ms`);
+  assert.ok(slowest < 1000, `slowest call ${slowest.toFixed(0)} ms`);
+});
+
+// ------------------------------------------------------------------ metadata
+test('metadata: every model constant is described; ranges contain the defaults', () => {
+  const ids = K.PARAMETERS.map((p) => p.id);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.deepEqual([...ids].sort(), Object.keys(K.DEFAULT_PARAMETERS).sort());
+  for (const p of K.PARAMETERS) {
+    assert.equal(p.default, K.DEFAULT_PARAMETERS[p.id], p.id);
+    assert.ok(p.label.length > 3 && p.meaning.length > 10 && typeof p.units === 'string', p.id);
+    assert.ok(p.role in K.ROLES, `${p.id}: role ${p.role}`);
+    assert.equal(p.category, K.ROLES[p.role].label);
+    for (const m of p.modules) assert.ok(m in K.MODULES, `${p.id}: module ${m}`);
+    assert.ok(p.min <= p.default && p.default <= p.max, `${p.id}: ${p.min} <= ${p.default} <= ${p.max}`);
+    assert.ok(['lin', 'log'].includes(p.scale));
+    if (p.scale === 'log') assert.ok(p.min > 0, p.id);
+    if (p.adjustable) assert.ok(p.max > p.min, `${p.id} has an empty range`);
+    assert.equal(K.PARAMETER_BY_ID[p.id], p);
+  }
+  for (const id of K.SATURATION_CONSTANTS) assert.ok(K.PARAMETER_BY_ID[id].min > 0, `${id}: slider reaches 0`);
+  // scenario B (SCENARIO_B_EHRLICH) lies inside the suggested ranges
+  for (const [id, v] of Object.entries({ k_13: 5.81, k_14: 4.8, k_15: 4.8, k_16: 2.82, k_17: 44 })) {
+    assert.ok(K.PARAMETER_BY_ID[id].min <= v && v <= K.PARAMETER_BY_ID[id].max, id);
+  }
+  for (const v of K.OPERATING_VARIABLES) {
+    assert.ok(['feeding', 'aeration', 'initial'].includes(v.group));
+    assert.ok(v.min <= v.default && v.default <= v.max, v.id);
+  }
+});
+
+test('metadata: species, reactions and series are complete and consistent', () => {
+  assert.deepEqual(K.SPECIES.slice(0, 13).map((s) => s.id).sort(), K.STATE_IDS.slice(0, 13).slice().sort());
+  for (const s of K.SPECIES) assert.ok(s.key in K.SERIES_BY_KEY, `species ${s.id} has no series ${s.key}`);
+  assert.deepEqual(K.REACTIONS.map((r) => r.id), K.RATE_IDS.filter((id) => /^r\d+$/.test(id)));
+  const used = new Set();
+  for (const r of K.REACTIONS) {
+    assert.ok(r.name && r.description.length > 20 && r.rate_law && r.equation.includes('->'), r.id);
+    assert.ok(r.module in K.MODULES && K.MODULES[r.module].reactions.includes(r.id), r.id);
+    assert.ok(r.parameters.length >= 1, r.id);
+    for (const id of r.parameters) {
+      assert.ok(id in K.DEFAULT_PARAMETERS, `${r.id}: ${id}`);
+      assert.ok(new RegExp(`\\b${id}\\b`).test(r.rate_law), `${r.id}: ${id} is not in its rate law text`);
+      used.add(id);
+    }
+    assert.ok(r.id in K.SERIES_BY_KEY);
+  }
+  // every kinetic constant that is not inert belongs to a reaction
+  for (const p of K.PARAMETERS) {
+    if (p.role === 'operation' || p.role === 'inert') continue;
+    assert.ok(used.has(p.id), `${p.id} belongs to no reaction`);
+  }
+  const keys = K.SERIES.map((s) => s.key);
+  assert.equal(new Set(keys).size, keys.length);
+  for (const s of K.SERIES) assert.ok(s.label && typeof s.units === 'string' && s.group, s.key);
+});
+
+// --------------------------------------------- exported plant scenarios (V406)
+test('plant_data.json: every scenario trajectory is reproduced from its kinetics inputs', { skip: !PLANT && 'data/plant_data.json not present' }, (t) => {
+  const ids = Object.keys(PLANT.scenarios);
+  assert.ok(ids.length >= 1);
+  for (const id of ids) {
+    const sc = PLANT.scenarios[id];
+    const f = sc.fermentation, kin = sc.kinetics;
+    const inputs = K.inputsFromScenario(sc);
+    assert.equal(inputs.feeding.max_n_spikes, kin.spike.cap_accepted);
+    assert.equal(inputs.feeding.spike_retry, false);
+    const out = K.simulateBatch(inputs);
+    assert.equal(out.status, kin.tau_rule.success === false ? 'stalled' : 'ok', `${id}: ${out.message}`);
+    assert.deepEqual(out.warnings.filter((w) => !/Glucose is left/.test(w)), [], id);
+    const n = f.t.length, dt = f.events.tau_max / (n - 1);
+    assert.equal(out.t.length, n);
+    for (let i = 0; i < n; i += 37) assert.ok(Math.abs(out.t[i] - f.t[i]) <= 1e-4 * Math.max(1, f.t[i]));
+
+    // series: same keys, same meta, values within 0.5 % of range away from events
+    const rows = Array.from({ length: n }, (_, i) => i);
+    const eventRows = [...f.events.spikes, f.events.aeration_end].map((ts) => Math.round(ts / dt));
+    const skip = (row) => eventRows.some((r) => Math.abs(row - r) <= 1);
+    let worst = 0, where = '';
+    for (const [key, ref] of Object.entries(f.series)) {
+      assert.ok(out.series[key], `${id}: series ${key}`);
+      assert.equal(out.seriesMeta[key].var, f.seriesMeta[key].var, `${id}: ${key}.var`);
+      assert.equal(out.seriesMeta[key].units, f.seriesMeta[key].units, `${id}: ${key}.units`);
+      // exported values carry 5 significant digits
+      const { worst: w, at } = worstDeviation((row) => out.series[key][row], ref, rows, skip, 2e-5);
+      if (w > worst) { worst = w; where = `${key} at t = ${f.t[at]} h`; }
+      assert.ok(w <= LIMIT, `${id} ${key}: ${(100 * w).toFixed(3)} % of range at t = ${f.t[at]} h`);
+    }
+    // events
+    assert.equal(out.events.spikes.length, f.events.spikes.length, `${id}: spike count`);
+    out.events.spikes.forEach((ts, i) => assert.ok(Math.abs(ts - f.events.spikes[i]) <= dt * 1.01, `${id}: spike ${i + 1}`));
+    assert.ok(Math.abs(out.events.tau - f.events.tau) <= dt * 1.01, `${id}: tau ${out.events.tau} vs ${f.events.tau}`);
+    assert.ok(Math.abs(out.events.aeration_end - f.events.aeration_end) <= dt * 1.01, `${id}: aeration end`);
+    assert.equal(out.events.tau_max, f.events.tau_max);
+    assert.ok(Math.abs(out.results.aeration_end - kin.aeration.tau_stop_aeration) <= dt * 1.01);
+    assert.ok(relDiff(out.results.cumulative_O2, kin.aeration.cumulative_O2, 1e-6) <= RESULT_LIMIT, `${id}: cumulative O2`);
+    // results
+    const sameRow = Math.abs(out.events.tau - f.events.tau) <= 1e-4 * f.events.tau;
+    for (const [key, ref] of Object.entries(f.results)) {
+      assert.ok(key in out.results, `${id}: results.${key} is missing`);
+      if (ref === null) continue;
+      if (key === 'n_spikes') { assert.equal(out.results.n_spikes, ref, `${id}: n_spikes`); continue; }
+      if (!sameRow && key !== 'tau') continue;
+      const floor = /titer|residual|acetate|density/.test(key) ? 1e-3 : 1e-6;
+      assert.ok(relDiff(out.results[key], ref, floor) <= RESULT_LIMIT, `${id} results.${key}: ${out.results[key]} vs ${ref}`);
+    }
+    // starting again from the requested cap with the retry on (what a slider UI does)
+    const fresh = K.simulateBatch(K.inputsFromScenario(sc, { replay: false }));
+    t.diagnostic(`${id}: worst ${(100 * worst).toExponential(2)} % of range (${where}); tau ${out.events.tau.toFixed(4)} h vs ${f.events.tau}; `
+      + `${out.results.n_spikes} spikes; replay from cap_requested ${kin.spike.cap_requested} with retry: `
+      + `${fresh.results.n_spikes} spikes, tau ${fresh.results.tau.toFixed(4)} h, ${fresh.stats.kinetic_runs} runs`);
+    assert.ok(STATUSES.includes(fresh.status));
+    assert.ok(fresh.results.n_spikes <= kin.spike.cap_requested);
+  }
+});
+
+test('fermentation_reference.json: full RoadRunner state of each scenario is reproduced', { skip: !FERM_REF && 'data/fermentation_reference.json not present' }, (t) => {
+  const COLS = { env: 'volume', n_glu_spikes: 'n_spikes', tot_vol_glu_feed_added: 'feed_volume_added', is_aerobic: 'aerobic' };
+  for (const [id, r] of Object.entries(FERM_REF.scenarios)) {
+    const out = K.simulateBatch(K.inputsFromScenario({ kinetics: r.kinetics, feeding: r.feeding }));
+    const n = r.rows.length, timeCol = r.columns.indexOf('time');
+    assert.equal(out.t.length, n, id);
+    const dt = r.events.tau_max / (n - 1);
+    const count = r.columns.indexOf('n_glu_spikes'), aer = r.columns.indexOf('is_aerobic');
+    const eventRows = [];
+    for (let i = 1; i < n; i++) if (r.rows[i][count] !== r.rows[i - 1][count] || r.rows[i][aer] !== r.rows[i - 1][aer]) eventRows.push(i);
+    const skip = (row) => eventRows.some((e) => Math.abs(row - e) <= 1);
+    const rows = Array.from({ length: n }, (_, i) => i);
+    let worst = 0, where = '', compared = 0;
+    r.columns.forEach((name, j) => {
+      if (j === timeCol) return;
+      const key = COLS[name] ?? VAR_TO_KEY[name];
+      assert.ok(key && out.series[key], `${id}: no series for column ${name}`);
+      const ref = r.rows.map((row) => row[j]);
+      const { worst: w, at } = worstDeviation((row) => out.series[key][row], ref, rows, skip, 2e-5);
+      compared++;
+      if (w > worst) { worst = w; where = `${name} at t = ${r.rows[at][timeCol]} h`; }
+      assert.ok(w <= LIMIT, `${id} ${name}: ${(100 * w).toFixed(3)} % of range at t = ${r.rows[at][timeCol]} h`);
+    });
+    assert.ok(compared >= 20);
+    assert.ok(Math.abs(out.results.tau_index - r.tau_index) <= 1, `${id}: tau row ${out.results.tau_index} vs ${r.tau_index}`);
+    assert.ok(Math.abs(out.results.aeration_end - r.rows[r.tau_index_stop_aeration][timeCol]) <= dt * 1.01, `${id}: aeration stop row`);
+    assert.equal(out.series.n_spikes[n - 1], r.rows[n - 1][count], `${id}: spikes`);
+    t.diagnostic(`${id}: ${compared} columns, worst ${(100 * worst).toExponential(2)} % of range (${where}); tau row ${out.results.tau_index} (RoadRunner ${r.tau_index})`);
+  }
+});
