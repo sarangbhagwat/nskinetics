@@ -96,10 +96,34 @@ export function chartScale(el, physicalWidth) {
   return physicalWidth >= 460 ? 1.2 : 1;
 }
 const isPresent = (el) => !!el?.closest?.('.dl-root--present');
-/** Present mode: plot height (chart units) of at least 64 % of the viewport, the whole chart within 90 %. */
-function presentPlotH(natural, k, m) {
+/**
+ * Present mode: the height (px) from the top of el to the bottom of the box
+ * that scrolls it (the shell's panel, the large-view dialog or the window),
+ * less `reserve` px, so a chart that fits in it is seen whole without scrolling.
+ */
+export function availableHeight(el, reserve = 0) {
+  let sp = el?.parentElement;
+  while (sp && sp !== document.body) {
+    const oy = getComputedStyle(sp).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && sp.clientHeight > 0) break;
+    sp = sp.parentElement;
+  }
   const vh = window.innerHeight || 720;
-  return Math.max(200, Math.min(Math.max(natural, (vh * 0.64) / k), (vh * 0.9) / k - m.t - m.b));
+  const r = el.getBoundingClientRect();
+  if (!sp || sp === document.body) return Math.max(0, vh - (r.top + window.scrollY) - reserve);
+  // measured as if the box were scrolled to the top, so the answer does not depend on scrolling
+  const b = sp.getBoundingClientRect();
+  const visible = Math.min(sp.clientHeight, vh - Math.max(0, b.top));
+  return Math.max(0, visible - (r.top - b.top + sp.scrollTop) - reserve);
+}
+/**
+ * Present mode: plot height (chart units) that keeps the whole chart, axis
+ * labels and the caption row under it, inside the visible height; at least
+ * 220 units (a smaller chart is not worth presenting: then the page scrolls).
+ */
+function presentPlotH(el, natural, k, m) {
+  const fit = availableHeight(el, 34) / k - m.t - m.b;
+  return Math.max(220, Math.min(natural, fit));
 }
 
 /**
@@ -260,13 +284,19 @@ export function mccabeChart(container, { onFocusStep } = {}) {
 
   function render() {
     if (!model) return;
-    const pw = Math.max(280, width || wrap.clientWidth || 380);
+    let pw = Math.max(280, width || wrap.clientWidth || 380);
     const k = chartScale(wrap, pw);
-    const w = pw / k;
     const m = { l: 56, r: 12, t: 10, b: 46 };
-    const W = w - m.l - m.r;
-    // present mode: the plot fills most of the viewport height (square when it fits)
-    const H = isPresent(wrap) ? presentPlotH(Math.min(W, 560), k, m) : Math.min(W, 520);
+    let w = pw / k;
+    let W = w - m.l - m.r;
+    let H = Math.min(W, 520);
+    if (isPresent(wrap)) {
+      // present mode: a square plot as large as the visible height allows, so the
+      // whole construction (x_B to the azeotrope) is seen without scrolling
+      H = W = presentPlotH(wrap, W, k, m);
+      w = W + m.l + m.r;
+      pw = w * k;
+    }
     const totalH = H + m.t + m.b;
     svg.setAttribute('viewBox', `0 0 ${w} ${totalH}`);
     svg.setAttribute('width', pw); svg.setAttribute('height', totalH * k);
@@ -496,7 +526,7 @@ export function txyChart(container) {
     const w = pw / k;
     const m = { l: 56, r: 12, t: 10, b: 46 };
     const W = w - m.l - m.r;
-    const H = isPresent(wrap) ? presentPlotH(Math.min(Math.round(W * 0.78), 420), k, m) : Math.min(Math.round(W * 0.78), 420);
+    const H = isPresent(wrap) ? presentPlotH(wrap, Math.round(W * 0.78), k, m) : Math.min(Math.round(W * 0.78), 420);
     svg.setAttribute('viewBox', `0 0 ${w} ${H + m.t + m.b}`);
     svg.setAttribute('width', pw); svg.setAttribute('height', (H + m.t + m.b) * k);
     svg.replaceChildren();

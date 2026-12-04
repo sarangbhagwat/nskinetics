@@ -29,7 +29,7 @@
 // ~30 fps while the camera rests).
 import * as THREE from 'three';
 import { THEMES, pipeLegendFor } from './theme.js';
-import { computeLayout, findOverlaps, siteIssues } from './layout.js';
+import { computeLayout, findOverlaps, siteIssues, bundCapacity } from './layout.js';
 import { routePipes, findPipeClashes } from './routing.js';
 import envelopeTable from './generated/envelopes.json';
 import { Plant, preloadEnvelopes, envelopeStats } from './plant.js';
@@ -574,6 +574,23 @@ export async function createScene(container, ctx) {
   const lastInfo = { drawCalls: 0, triangles: 0 };
   const flowRunning = () => !!state.flowAnimation && !state.reducedMotion && !document.hidden && (pipes.hasFlow || plant.animated.length > 0);
 
+  /**
+   * The sizing rule of the tank bund in a sentence: for a tank inside it
+   * (`id`), or for the whole view (`id` null).
+   * @returns {string[]}
+   */
+  function bundNotes(id) {
+    const m3 = (v) => `${Math.round(v).toLocaleString('en-US')} m³`;
+    return (layout.bunds ?? []).filter((b) => b.largest && (id == null || b.units.includes(id))).map((b) => {
+      const size = `${Math.round(b.x1 - b.x0)} m by ${Math.round(b.z1 - b.z0)} m with a wall ${b.h} m high`;
+      const rule = `${Math.round(b.share * 100)} % of its largest tank in any scenario (${b.largest.id}, ${m3(b.largest.volume)} in "${data.raw?.scenarios?.[b.largest.scenario]?.label ?? b.largest.scenario}")`;
+      const holds = `it holds ${m3(bundCapacity(b, layout.units))} net of the ground the tanks stand on`;
+      return id == null
+        ? `The bund (dike wall) around the product tanks is sized by rule: ${size}, ${holds}, at least ${rule}. It is the same in every scenario.`
+        : `Stands in the tank bund, ${size}: ${holds}, at least ${rule}. The bund is deep rather than high: a higher wall would hinder escape and fire fighting.`;
+    });
+  }
+
   // A new environment map is filtered on the GPU: a few milliseconds on a graphics card, about a second in a
   // software renderer, and a frame drawn meanwhile would wait for it with the page frozen. So the first
   // frame waits for its reflections; later (a theme the scene has not shown yet) the frame with the new
@@ -967,7 +984,7 @@ export async function createScene(container, ctx) {
     /** Legend of the default pipe colours (overlay "none"): [{key, label, color, cue, cueText, dashed, description}]. */
     pipeLegend: () => pipeLegendFor(themeName),
     /** How one unit is drawn, in sentences for the inspector: library notes plus "ghosted because ...". */
-    drawingNotes: (id) => plant.drawingNotes(id),
+    drawingNotes: (id) => [...plant.drawingNotes(id), ...bundNotes(id)],
     /** What is not to scale in the whole view, in sentences for the legend. */
     globalDrawingNotes: () => [
       `Pipes are drawn ${PIPE_EXAGGERATION} times their nominal bore, the bore that carries the stream at a typical line velocity (liquids ${PIPE_VELOCITY.liquid} m/s, vapours and gases ${PIPE_VELOCITY.gas} m/s, two-phase ${PIPE_VELOCITY.mixed} m/s, conveyed solids ${PIPE_VELOCITY.solid} m/s), but never thinner than ${Math.round(PIPE_R_MIN * 2000)} mm and never wider than ${Math.round(PIPE_R_MAX * 2000)} mm: dosing lines look thicker and the largest gas ducts thinner than they are. From far away a pipe is never drawn thinner than about two pixels.`,
@@ -976,6 +993,7 @@ export async function createScene(container, ctx) {
       'Equipment is sized from the simulation results of the scenario. Where a unit is drawn larger than life or simplified (small pumps, parallel trains, tray counts), its own notes say so.',
       'Ghosted equipment and thin broken pipes do not run in this scenario.',
       'The plot plan, pipe routes, racks, roads and buildings are a plausible arrangement made for this view; the simulation does not prescribe them.',
+      ...bundNotes(null),
     ],
     /** {type: 'unit'|'stream', id} under a client coordinate, or null. */
     pick(x, y) { const hit = picker.pick(x, y); return hit ? { type: hit.type, id: hit.id } : null; },

@@ -1138,7 +1138,8 @@ test('documented headline numbers', () => {
   if (B) assert.equal(B.fermentation.results.n_spikes, 0, 'B is a plain batch');
 });
 
-test('fermentation reference trajectories (if exported)', { skip: !existsSync(referencePath) }, () => {
+test('fermentation reference trajectories', () => {
+  assert.ok(existsSync(referencePath), 'data/fermentation_reference.json is committed and must be present');
   const reference = JSON.parse(readFileSync(referencePath, 'utf8'));
   requireKeys(reference, ['generated', 'versions', 'description', 'sparse_row_step', 'scenarios',
     'sparse_scenarios'], 'reference');

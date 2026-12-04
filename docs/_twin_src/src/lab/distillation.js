@@ -117,14 +117,50 @@ export function createDistillationLab(el, ctx) {
   const emptyState = h('section', { class: 'dl-card dl-empty', 'aria-labelledby': 'dl-empty-h', hidden: true });
   const root = h('div', { class: `dl-root${present ? ' dl-root--present' : ''}` }, head, emptyState, tabBar, ...Object.values(panels));
   el.appendChild(root);
-  function setPresent(on) {
+  // Present opens the lab in the shell's large view (a wide dialog, as the
+  // fermentation lab's large view), so the diagram gets the whole width and
+  // height; closing that view ends Present. Without a dialog (or on a narrow
+  // screen) Present stays in the panel. The diagrams fit the visible height.
+  const placeholder = h('div', { hidden: true });
+  el.appendChild(placeholder);
+  let large = null;   // {dialog, mo} of the open large view
+  function openLarge() {
+    if (large || !ctx.ui?.openDialog || window.innerWidth < 760) return;
+    const holder = h('div', { class: 'dl-large' }, root);
+    const me = { dialog: null, mo: null };
+    // the view closed (close button, Esc, backdrop): put the lab back in its panel and end Present
+    const back = () => {
+      if (large !== me) return;
+      large = null;
+      me.mo?.disconnect();
+      el.insertBefore(root, placeholder);
+      if (present) setPresent(false, { fromClose: true });
+    };
+    large = me;
+    me.dialog = ctx.ui.openDialog({ title: 'Distillation lab', body: holder, wide: true, onClose: back }) ?? { close() {} };
+    // shells that do not call onClose: notice when the holder leaves the page
+    me.mo = typeof MutationObserver === 'function' ? new MutationObserver(() => { if (!holder.isConnected) back(); }) : null;
+    me.mo?.observe(document.body, { childList: true, subtree: true });
+  }
+  function closeLarge() {
+    if (!large) return;
+    const me = large;
+    large = null;
+    me.mo?.disconnect();
+    el.insertBefore(root, placeholder);
+    me.dialog.close?.();
+  }
+  function setPresent(on, { fromClose = false } = {}) {
     present = !!on;
     try { localStorage.setItem(PRESENT_KEY, present ? '1' : '0'); } catch { /* storage unavailable */ }
     presentBtn.setAttribute('aria-pressed', String(present));
     root.classList.toggle('dl-root--present', present);
-    // chart sizes depend on the mode: redraw the visible view (others redraw when opened)
+    if (present && shown) openLarge();
+    else if (!present && !fromClose) closeLarge();
+    // chart sizes depend on the mode and the place: redraw the visible view once laid out (others redraw when opened)
     fresh.clear();
-    if (shown) renderView(S.tab);
+    if (shown) requestAnimationFrame(() => { if (S.pc) renderView(S.tab); });
+    if (present && large) requestAnimationFrame(() => presentBtn.focus());
   }
 
   /** False when the shell has no 3D view (no WebGL). */
@@ -325,7 +361,7 @@ export function createDistillationLab(el, ctx) {
       if (needLoad || (ctx.state.scenario ?? raw.defaultScenario) !== S.sid) { needLoad = false; loadScenario(); dirty = true; }
       if (dirty || !fresh.has(S.tab)) refresh();
     },
-    hide() { shown = false; views.mt.stop?.(); },
+    hide() { shown = false; views.mt.stop?.(); closeLarge(); },
     isobutanolScenarios: () => isobutanolScenarios(raw),
     comp,
   };

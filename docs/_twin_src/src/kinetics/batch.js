@@ -336,6 +336,81 @@ export function selectTauIndex(t, column, n, offset, tau, policy, nDecimals) {
   throw new Error(`Unknown tau_update_policy ${JSON.stringify(policy)}.`);
 }
 
+/**
+ * How well defined the harvest time of a finished run is.
+ *
+ * With the plant's rule (tau_update_policy ['min', '[s_glu]'], n_decimals 0)
+ * the batch is harvested at the first row where glucose, ROUNDED to whole
+ * g/L, equals its rounded minimum. Where glucose runs out steeply that row is
+ * sharp. Where it levels off (a stalled batch that leaves sugar, or a tail
+ * that creeps towards 0.5 g/L) the row is decided by which side of a rounding
+ * boundary the level falls on, and by where a nearly flat curve crosses that
+ * boundary: a change of the charge in the fifth digit can then move tau by
+ * tens of hours. RoadRunner does the same on the same inputs (the port agrees
+ * with it to the row); the sensitivity belongs to the rule, not to a solver.
+ *
+ * The test: apply the rule again with the tau variable shifted by every
+ * amount between -`shift` and +`shift` (default 0.01 g/L, twice the largest
+ * difference seen between the lab's charge and the flowsheet's) and collect
+ * the harvest rows it can give. `ill` is true when they spread over more than
+ * `material` (default 10 %) of the reported batch time.
+ *
+ * @param {object} out            a result of simulateBatch
+ * @param {object} [o]
+ * @param {number} [o.shift]      half-width of the shifts tried, in units of the tau variable
+ * @param {number} [o.steps]      shifts tried on each side
+ * @param {number} [o.material]   spread, as a fraction of tau, from which the harvest counts as ill-defined
+ * @returns {null | {variable: string, decimals: number, shift: number, row: number, tau: number,
+ *            rows: number[], candidates: Array<{rowFrom, rowTo, from, to, own}>, low: number, high: number,
+ *            span: number, level: number, boundary: number, ill: boolean}}
+ *   null when the run has no harvest row chosen by a 'min' or 'max' rule.
+ *   `candidates`: the harvest times the shifts give, grouped into separate
+ *   stretches of time (h), earliest first; `own` marks the one holding the
+ *   reported tau. `level`: the extreme value the variable settles at;
+ *   `boundary`: the rounding boundary nearest to it.
+ */
+export function harvestConditioning(out, { shift = 0.01, steps = 20, material = 0.1 } = {}) {
+  const opt = out?.inputs?.options, policy = opt?.tau_update_policy;
+  const r = out?.results;
+  if (!Array.isArray(policy) || (policy[0] !== 'min' && policy[0] !== 'max')) return null;
+  if (!r || !Number.isInteger(r.tau_index) || r.tau_update_success !== true) return null;
+  const key = seriesKeyOf(policy[1]);
+  const t = out.t, column = key === 'time' ? t : out.series?.[key], counts = out.series?.n_spikes;
+  const n = t?.length ?? 0;
+  if (!column || column.length !== n || n < 3 || !counts) return null;
+  const decimals = opt.n_decimals ?? 0;
+  let offset = 0;                                  // rows at or after the last spike, as in assemble()
+  while (offset < n - 1 && counts[offset] !== counts[n - 1]) offset++;
+  const shifted = new Float64Array(n);
+  const found = new Set();
+  for (let i = -steps; i <= steps; i++) {
+    const d = shift * i / steps;
+    for (let k = 0; k < n; k++) shifted[k] = column[k] + d;
+    const [row, ok] = selectTauIndex(t, shifted, n, offset, null, policy, decimals);
+    if (ok) found.add(row);
+  }
+  found.add(r.tau_index);
+  const rows = [...found].sort((a, b) => a - b);
+  // separate stretches: rows more than 5 % of the run apart do not belong together
+  const gap = Math.max(3, Math.round(0.05 * (n - 1)));
+  const candidates = [];
+  for (const row of rows) {
+    const last = candidates[candidates.length - 1];
+    if (last && row - last.rowTo <= gap) { last.rowTo = row; last.to = t[row]; } else candidates.push({ rowFrom: row, rowTo: row, from: t[row], to: t[row], own: false });
+  }
+  for (const c of candidates) c.own = r.tau_index >= c.rowFrom && r.tau_index <= c.rowTo;
+  let level = policy[0] === 'min' ? Infinity : -Infinity;
+  for (let k = offset; k < n; k++) level = policy[0] === 'min' ? Math.min(level, column[k]) : Math.max(level, column[k]);
+  const unit = Math.pow(10, -decimals);
+  const boundary = (Math.floor(level / unit) + 0.5) * unit;
+  const low = t[rows[0]], high = t[rows[rows.length - 1]], tau = t[r.tau_index];
+  const span = high - low;
+  return {
+    variable: key, decimals, shift, row: r.tau_index, tau, rows, candidates, low, high, span, level, boundary,
+    ill: span > material * Math.max(tau, t[1] - t[0]) && rows.length > 1,
+  };
+}
+
 // -------------------------------------------------------------- simulation
 /**
  * Simulate one fed-batch fermentation the way V406 does. Pure and

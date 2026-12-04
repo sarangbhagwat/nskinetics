@@ -27,7 +27,7 @@ async function boot() {
       scene = await createScene(ui.viewport, ctx);
     } catch (err) {
       console.error(err);
-      ui.attachScene(null, { reason: err?.message ?? String(err) });
+      ui.attachScene(null, { reason: err?.message ?? String(err), webgl: err?.code === 'NO_WEBGL' });
     }
     ctx.scene = scene;
     if (scene) ui.attachScene(scene);

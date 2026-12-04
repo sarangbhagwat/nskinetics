@@ -27,7 +27,8 @@
 //      another pipe, a piece of equipment or the steel of a pipe way (the
 //      router's own 3D test AND an independent segment-distance test here),
 //      the router found a free run for every pipe, and the plot-plan rules
-//      hold (separation distances, bund, loading rack, control building);
+//      hold (separation distances, bund, loading rack, control building); the
+//      tank bund holds 110 % of its largest tank of any scenario;
 //   4. after focusing it, a real mouse click on EVERY unit selects it; every
 //      pipe has a visible point that picks it; a click on empty ground clears
 //      the selection; hovering sets the hover state;
@@ -256,6 +257,25 @@ try {
   }
   check('the equipment library never falls back to a generic vessel', generic.length === 0, brief(generic, 3));
   check('the plot plan is identical in every scenario', moved.length === 0, brief(moved));
+  // the bund of the tank farm: net capacity against the largest tank of any scenario, worked out here from the data
+  const bunds = await inPage(`
+    const L = S.debug.layout, out = [];
+    for (const b of L.bunds ?? []) {
+      let largest = 0, where = '';
+      for (const [sc, s] of Object.entries(C.data.raw.scenarios)) for (const id of b.units) {
+        const u = s.units[id], v = u && u.active !== false ? (u.design?.['Total volume']?.[0] ?? 0) : 0;
+        if (v > largest) { largest = v; where = id + ' in ' + sc; }
+      }
+      const ground = b.units.reduce((sum, id) => sum + L.units.get(id).w * L.units.get(id).d, 0);
+      out.push({ largest, where, h: b.h, w: b.x1 - b.x0, d: b.z1 - b.z0, net: ((b.x1 - b.x0 - b.t) * (b.z1 - b.z0 - b.t) - ground) * b.h,
+        silent: b.units.filter((id) => !S.drawingNotes(id).some((n) => /bund/i.test(n) && /110 %/.test(n))),
+        global: S.globalDrawingNotes().some((n) => /bund/i.test(n) && /110 %/.test(n)) });
+    }
+    return out;`);
+  check(`the tank bund holds at least 110 % of its largest tank of any scenario behind a wall of at most 1.8 m, and the drawing notes say so`
+    + bunds.map((b) => ` (${b.w.toFixed(1)} m x ${b.d.toFixed(1)} m x ${b.h} m holds ${Math.round(b.net)} m3; largest tank ${b.where}: ${Math.round(b.largest)} m3)`).join(''),
+    bunds.length > 0 && bunds.every((b) => b.largest > 0 && b.net >= 1.1 * b.largest && b.h <= 1.8 && !b.silent.length && b.global),
+    bunds.map((b) => `needs ${Math.round(1.1 * b.largest)} m3, holds ${Math.round(b.net)} m3; tanks without the note: ${brief(b.silent)}; global note: ${b.global}`).join('; ') || 'no bund');
   console.log(`scenario switch incl. one frame: ${Math.round(timings.slice(1).reduce((a, b) => a + b, 0) / Math.max(1, timings.length - 1))} ms on average, ${Math.round(Math.max(...timings))} ms worst`);
 
   // ------------------------------------------------------------ 4. clicks

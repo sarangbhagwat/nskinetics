@@ -11,6 +11,8 @@
 // data object (data.raw) and a scenario id; unit-tested in tests/ui.test.mjs.
 
 import { agentName, num, pct } from './format.js';
+import { getUnitInfo, unitNoteTexts, noteApplies } from '../content/units.js';
+import { renderText } from '../content/placeholders.js';
 
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
 const sum = (a) => a.reduce((s, x) => s + (isNum(x) ? x : 0), 0);
@@ -202,7 +204,18 @@ export function energySummaryRows(raw, unitId, scId) {
  * The heat exchanger network's saving (extra.heating_saved) is reported
  * separately so the net (after integration) figure can be shown too.
  */
-export const CP_WATER = 4.18; // kJ/kg/K
+export const CP_WATER = 4.18; // kJ/kg/K, near 25 °C (kept for simple estimates)
+/**
+ * Enthalpy of liquid water relative to liquid at 25 °C, kJ/kg, as the model
+ * computes it: a fit of ThermoSTEAM's liquid water (the package that produced
+ * the export) over 25–250 °C, within 0.15 kJ/kg. At 210 °C it gives 791.8 kJ/kg
+ * (steam tables: 897.7 − 104.8 = 792.9; a constant 4.18 kJ/(kg K) would give 773).
+ */
+const HW = [4.1723983, 2.33681121e-4, -1.11024698e-6, 1.61808818e-8];
+export function waterLiquidH(T) {
+  const x = T - 298.15;
+  return x * (HW[0] + x * (HW[1] + x * (HW[2] + x * HW[3])));
+}
 export function processHeating(raw, scId) {
   const sc = raw.scenarios[scId];
   const kindOf = new Map((raw.meta.utility_agents ?? []).map((a) => [a.id, a.kind]));
@@ -228,7 +241,7 @@ export function processHeating(raw, scId) {
     const outs = (unit.outs ?? []).map((id) => sc.streams[id]).filter((o) => o && o.F_mass > 0);
     const mOut = sum(outs.map((o) => o.F_mass));
     const Tout = mOut > 0 ? sum(outs.map((o) => o.F_mass * o.T)) / mOut : 298.15;
-    const duty = x.H - x.F_mass * CP_WATER * (Tout - 298.15);
+    const duty = x.H - x.F_mass * waterLiquidH(Tout); // the condensate stays in the mash as liquid at Tout
     liveSteam.push({ id: s.id, unit: unit.id, duty, enthalpy: x.H, F_mass: x.F_mass, Tout, cost: x.cost ?? 0 });
   }
   const steam = sum(liveSteam.map((l) => l.duty));
@@ -795,4 +808,36 @@ export function phaseOddity(ss) {
   }
   if (limit == null || T <= limit + 1) return null;
   return `As reported by the simulation: ${why}. BioSTEAM does not re-flash every stream, so this state is carried as computed; a real stream would be partly or fully vapour.`;
+}
+
+// ------------------------------------------------- model notes on streams
+// A unit note that explains a model idealisation or artefact (wording of
+// src/content/units.js) and concerns a stream: shown on that stream too.
+const IDEALISATION = /artefact|artifact|model default|Teaching point|treats .{0,40}as an ideal|ideali[sz]/i;
+/**
+ * Model notes of a stream's source and sink units that explain its state:
+ * [{unit, text}]. A note qualifies when it describes an idealisation and
+ * either names the stream ({{stream.<id>.…}} or the bare id) or belongs to
+ * the source unit of which this stream is the only outlet (a compressor's
+ * discharge, a mixer's product).
+ */
+export function streamModelNotes(raw, streamId, scId) {
+  const s = raw.streams.find((x) => x.id === streamId);
+  if (!s) return [];
+  const out = [];
+  const esc = streamId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // {{stream.<id>.…}}, or the bare id when it cannot be an ordinary word (s87, dryer_air)
+  const idRe = new RegExp(`\\{\\{\\s*stream\\.${esc}\\.${/[\d_]/.test(streamId) ? `|\\b${esc}\\b` : ''}`);
+  for (const [uid, end] of [[s.source, 'source'], [s.sink, 'sink']]) {
+    const u = uid ? raw.units.find((x) => x.id === uid) : null;
+    if (!u) continue;
+    const onlyOutlet = end === 'source' && (u.outs ?? []).filter(Boolean).length === 1;
+    for (const n of unitNoteTexts(getUnitInfo(u).info)) {
+      if (!IDEALISATION.test(n.text) || !noteApplies(n, raw, scId)) continue;
+      if (!idRe.test(n.text) && !onlyOutlet) continue;
+      const r = renderText(n.text, raw, scId);
+      if (!r.missing.length && !out.some((o) => o.text === r.text)) out.push({ unit: uid, text: r.text });
+    }
+  }
+  return out;
 }

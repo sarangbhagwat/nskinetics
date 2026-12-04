@@ -49,6 +49,7 @@ import { mountStreams } from './streams.js';
 import { mountAbout, shortcutList } from './about.js';
 import { openCompareDialog } from './compare.js';
 import { OVERLAYS } from '../core/overlays.js';
+import { unitTag } from './metrics.js';
 import { parseLearnHash } from './learn/model.js';
 import { TOURS } from '../content/tours.js';
 import { EXERCISES } from '../content/exercises.js';
@@ -137,6 +138,7 @@ export function createUI(root, ctx) {
   panels.insp.open = inspUser ?? !!state.selection;
   let mode = 'wide';
   let scene = null;
+  let detailsChip = null; // phone: "View details" after a tap in 3D
   let no3d = null; // reason the 3D view is unavailable (attachScene(null, {reason})), or null
   let isReady = false;
   let lastInsets = null;
@@ -198,6 +200,7 @@ export function createUI(root, ctx) {
     sideClose.replaceChildren(icon(mode === 'phone' ? 'chevronDown' : 'chevronLeft'));
     updateRailState();
     renderBottomNav();
+    syncDetailsChip();
     requestAnimationFrame(reportInsets);
   }
   function reportInsets() {
@@ -404,7 +407,28 @@ export function createUI(root, ctx) {
   bus.on('state:selection', ({ value }) => {
     // selections from the 3D view: open the inspector unless the user closed it
     if (value && !panels.insp.open && mode === 'wide' && inspUserChoice !== false) setPanel('insp', true);
+    syncDetailsChip();
   });
+
+  // phone: a tap in 3D selects without opening the inspector sheet (it would
+  // cover the plant); a chip over the 3D view offers the numbers
+  detailsChip = h('button', { type: 'button', class: 'tw-detailschip', hidden: true,
+    on: { click: () => { userPanel('insp', true); inspEl.querySelector('.tw-insp__body')?.focus({ preventScroll: true }); } } });
+  vpUI.appendChild(detailsChip);
+  function syncDetailsChip() {
+    if (!detailsChip) return;
+    const sel = state.selection;
+    const show = mode === 'phone' && !!sel && !panels.insp.open;
+    detailsChip.hidden = !show;
+    bottomNav.querySelector('.tw-bottomnav__btn:last-child')?.classList.toggle('is-attn', show);
+    if (!show) return;
+    let what = sel.id;
+    if (sel.type === 'unit' && ctx.data.unit(sel.id)) what = unitTag(ctx.data.raw, sel.id);
+    else if (sel.type === 'stream') what = ctx.data.stream(sel.id)?.name || ctx.data.stream(sel.id)?.label || sel.id;
+    else if (sel.type === 'area') what = ctx.data.area(sel.id)?.name ?? sel.id;
+    detailsChip.replaceChildren(icon('panelRight'), h('span', { text: 'View details' }), h('span', { class: 'tw-detailschip__what', text: what }));
+    detailsChip.setAttribute('aria-label', `View details of ${what} in the inspector`);
+  }
 
   // ------------------------------------------------------------- the rest
   const ui = {

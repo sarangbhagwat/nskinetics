@@ -286,6 +286,16 @@ textarea.dl-copyarea.dl-copyarea { width: 100%; font-family: var(--font-mono); f
 .dl-root.dl-root--present .dl-minis { grid-template-columns: minmax(0, 1fr); }
 .dl-root.dl-root--present .dl-schem__svg { max-width: 760px; }
 .dl-root.dl-root--present { font-size: 16px; }
-.dl-root.dl-root--present :is(p, li, td, th, small, label, dd, dt, summary, h3, h4, .dl-btn, .dl-tab, .dl-seg__btn, .dl-select, .dl-note, .dl-legend, .dl-mt__caption) { font-size: 16px; }
+.dl-root.dl-root--present :is(p, li, td, th, small, label, dd, dt, summary, h3, h4, .dl-btn, .dl-tab, .dl-seg__btn, .dl-select, .dl-note, .dl-legend, .dl-mt__caption, .dl-step__label, .dl-step__info) { font-size: 16px; }
 .dl-root.dl-root--present .dl-h3 { font-size: 18px; }
+/* wide enough (the large view): the diagram on the left at the visible height, the
+   results, view switch, stepping, legend and construction text beside it */
+@container dl (min-width: 860px) {
+  .dl-root.dl-root--present .dl-card--diagram { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 34%); column-gap: 24px; align-items: start; }
+  .dl-root.dl-root--present .dl-card--diagram > .dl-chartbox { grid-column: 1; grid-row: 1 / span 6; }
+  .dl-root.dl-root--present .dl-card--diagram > :not(.dl-chartbox) { grid-column: 2; }
+  .dl-root.dl-root--present .dl-chartbox .dl-svg { margin-inline: auto; }
+  .dl-root.dl-root--present .dl-present-strip { flex-direction: column; gap: 2px; }
+}
+.dl-large .dl-root { padding-top: 0; }
 .dl-root .dl-present-btn[aria-pressed="true"] { background: var(--accent); color: var(--accent-contrast); border-color: var(--accent); }

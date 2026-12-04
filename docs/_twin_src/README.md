@@ -441,8 +441,9 @@ export function registerDistillationLab(ctx)
   formatter, `sci(value, digits = 2)` → `1.0×10⁻⁴` in `src/ui/format.js`.
   Labs, learning UI and content use these and do not keep their own.
   `canDownload()` (same file) is false in a sandboxed viewer. If the scene
-  cannot be created, `src/main.js` calls `ui.attachScene(null, {reason})`
-  and `ctx.scene` stays `null`: the shell shows a "3D view unavailable"
+  cannot be created, `src/main.js` calls `ui.attachScene(null, {reason, webgl})`
+  (`webgl` is true only when the scene reported that WebGL is missing; any
+  other failure is described as "could not start") and `ctx.scene` stays `null`: the shell shows a "3D view unavailable"
   panel, `ui.has3D` is false and `ui.refuse3D()` explains it in a toast.
   Every workspace must keep working with `ctx.scene === null`. A product
   listed in `validation.trace_products` has no meaningful selling price:

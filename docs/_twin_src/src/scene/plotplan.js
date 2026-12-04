@@ -34,6 +34,9 @@
 //     its plume does not drift into the boiler air intake;
 //   * product tanks share one bund and stand half a diameter apart (in the
 //     spirit of NFPA 30); their pumps and the loading rack are outside it;
+//   * the bund holds 110 % of its largest tank in any scenario, net of the
+//     ground the tanks stand on, behind a wall no higher than 1.8 m (higher
+//     walls need special access): the bund is made deep enough for that;
 //   * road tankers load at a rack on the perimeter road, not at the tank.
 // Rows are listed from the rack outwards. The default view looks north from
 // the south-west, so north of the rack the tall equipment stands in the back
@@ -117,6 +120,8 @@ export const PLOT_PLAN = {
   anchor: {},
   // Flammable product tanks that share a bund (dike) wall.
   bund: ['V509', 'V511', 'V513', 'V514'],
+  // Net capacity of the bund as a share of its largest tank (the largest in any scenario), and its wall height in m.
+  bundRule: { share: 1.1, wall: 1.8 },
   // Separation rules: [kinds or ids of group A, of group B, least distance in m, what it is about].
   // A name matches a unit id, or a part of the unit's kind.
   separation: [

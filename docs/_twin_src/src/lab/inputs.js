@@ -290,20 +290,34 @@ export function resolveInputs(scenario, edits = {}) {
     f.threshold_conc = MIN_SPIKE_THRESHOLD;
     notes.push(`The spike threshold is held at ${MIN_SPIKE_THRESHOLD} g/L: at zero the spike would fire at a moment set by numerical noise.`);
   }
-  // the charge is conditioned to the target (the seed dilutes it a little)
-  const charge = bf.target_conc > 0 && isNum(base.initial.s_glu) ? base.initial.s_glu / bf.target_conc : 1;
-  inputs.initial.s_glu = f.target_conc * charge;
+  // The charge is conditioned to the target, and the yeast stream then dilutes it a little
+  // (0.01 % in the plant's own batch: initial.s_glu against the target). Yeast is dosed per
+  // kilogram of mash, so that dilution grows with the dose as the inoculum does (inoculumDilution).
+  // With it the lab's charge is within 0.001 g/L of the flowsheet's at other targets (15 flowsheet
+  // runs of scenario A between 270 and 350 g/L); with a fixed dilution it was 0.005 g/L off.
+  const dose = inoculumDilution(scenario, f.target_conc);
+  inputs.initial.s_glu = chargeGlucose(base, f.target_conc, dose ?? 1);
   // the inoculum follows the plant's yeast dosing unless edited itself
   let inoculum = 'held';
   if (has(edits, 'initial.x')) inoculum = 'set';
-  else {
-    const k = inoculumDilution(scenario, f.target_conc);
-    if (k !== null) { inputs.initial.x = base.initial.x * k; inoculum = 'follows'; }
-  }
+  else if (dose !== null) { inputs.initial.x = base.initial.x * dose; inoculum = 'follows'; }
 
   const values = {};
   for (const c of buildControls(scenario)) values[c.key] = readValue(inputs, c.key);
   return { inputs, values, notes, inoculum };
+}
+
+/**
+ * Glucose of the initial charge at a glucose target, g/L: the target, diluted
+ * by the yeast stream. `dose` is the yeast dose relative to the plant's own
+ * batch (inoculumDilution); the plant's batch (dose 1, its own target) gets
+ * its exported charge back exactly.
+ */
+export function chargeGlucose(base, target, dose = 1) {
+  const t0 = base?.feeding?.target_conc, s0 = base?.initial?.s_glu;
+  if (!(t0 > 0) || !isNum(s0) || !(s0 > 0)) return target;
+  const dilution = t0 / s0 - 1;                 // water the yeast stream adds, per unit of mash water
+  return target / (1 + dilution * dose);
 }
 
 /** The mash charged to V406 (V406.ins[0] of the flowsheet, system.py). */

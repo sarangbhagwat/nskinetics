@@ -775,3 +775,17 @@ button.tw-bars__row:hover { background: var(--hover); }
 .tw-pill.tw-pill--xs { font-size: 10px; padding: 0 5px; margin-left: 6px; vertical-align: 1px; }
 .tw-bars__row.is-sub .tw-bars__label { padding-left: 16px; color: var(--muted); font-size: var(--fs-xs); }
 .tw-bars__row.is-sub .tw-bars__label::before { content: "└ "; }
+
+/* phone: "View details" after a tap in 3D */
+.tw-detailschip {
+  position: absolute; z-index: 4; top: 12px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px);
+  display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 6px 14px 6px 10px; border: 0; border-radius: 20px;
+  background: var(--accent); color: var(--on-accent, #fff); font: inherit; font-weight: 600; box-shadow: var(--shadow); cursor: pointer;
+}
+.tw-detailschip[hidden] { display: none; }
+.tw-detailschip__what { font-weight: 400; opacity: 0.9; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.tw-root[data-layout="phone"].is-side-open .tw-detailschip { top: auto; left: auto; transform: none; right: 56px; bottom: calc(var(--inset-bottom, 0px) + 8px); } /* in the 3D strip above the sheet, clear of a tour bar at its top and of the compass */
+.tw-bottomnav__btn.is-attn { color: var(--accent); }
+.tw-bottomnav__btn.is-attn .tw-icon { animation: tw-attn 1.2s var(--ease) 2; }
+@keyframes tw-attn { 50% { transform: translateY(-3px); } }
+@media (prefers-reduced-motion: reduce) { .tw-bottomnav__btn.is-attn .tw-icon { animation: none; } }

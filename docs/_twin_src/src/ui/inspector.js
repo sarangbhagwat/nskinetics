@@ -10,7 +10,7 @@
 import { h, icon, iconButton } from './dom.js';
 import { section, kv, pill, tag, sortableTable, deltaEl } from './widgets.js';
 import { num, qty, pct, delta, toSI, conv, money, agentName, streamName, PHASE_LABEL, ROLE_LABEL, DASH, lowerName } from './format.js';
-import { unitBalance, unitEnergy, energySummaryRows, plantMetrics, areaSummary, extraRows, closureTone, priceBasis, compositionRows, unitTag, phaseOddity } from './metrics.js';
+import { unitBalance, unitEnergy, energySummaryRows, plantMetrics, areaSummary, extraRows, closureTone, priceBasis, compositionRows, unitTag, phaseOddity, mainProduct, streamModelNotes } from './metrics.js';
 import { lineChart, barChart, compositionBar, chemColor } from './charts.js';
 import { getUnitInfo, unitNoteTexts, noteApplies } from '../content/units.js';
 import { renderText } from '../content/placeholders.js';
@@ -323,7 +323,7 @@ export function createInspector(el, ctx, ui, { close }) {
     u.outs.forEach((sid, i) => rows.push({ dir: 'out', sid, port: i }));
     const chem = new Map(data.chemicals.map((c) => [c.id, c]));
     const table = h('table', { class: 'tw-table tw-table--dense tw-table--streams' },
-      h('caption', { class: 'tw-sr', text: `Streams of ${u.label}` }),
+      h('caption', { class: 'tw-sr', text: `Streams of ${unitTag(raw, u.id)}` }),
       h('thead', {}, h('tr', {},
         h('th', { scope: 'col', text: 'Stream' }),
         h('th', { scope: 'col', class: 'is-num' }, 'Flow', h('span', { class: 'tw-th__units', text: 'kg/h' })),
@@ -354,7 +354,7 @@ export function createInspector(el, ctx, ui, { close }) {
             h('button', { type: 'button', class: 'tw-link', on: { click: () => select({ type: 'stream', id: r.sid }) } }, streamName(s)),
             s?.role && s.role !== 'internal' ? h('span', { class: `tw-role tw-role--${s.role}`, text: ROLE_LABEL[s.role] }) : null),
           h('div', { class: 'tw-streamcell__sub' }, h('span', { class: 'tw-muted', text: r.dir === 'in' ? 'from ' : 'to ' }),
-            other ? h('span', { class: 'tw-mono', text: data.unit(other)?.label ?? other }) : h('span', { class: 'tw-muted', text: 'plant boundary' })),
+            other ? h('span', { class: 'tw-mono', text: data.unit(other) ? unitTag(raw, other) : other }) : h('span', { class: 'tw-muted', text: 'plant boundary' })),
           compHost),
         h('td', { class: 'is-num', text: flowing ? num(ss.F_mass) : '0' }),
         h('td', { class: 'is-num', text: flowing ? num(ss.T - 273.15, '1f') : DASH }),
@@ -412,7 +412,16 @@ export function createInspector(el, ctx, ui, { close }) {
       t += ` ${d.unit} (${u?.name ?? ''}) books ${MW(d.booked)} of heating twice; it is counted once here (${MW(d.counted)}).`;
       if (u?.kind === 'fermentor') t += ' A fermentor is normally cooled: treat this heating as an artifact of the model, not a real steam demand.';
     }
-    return t;
+    return `${t} ${heatContext(m)}`;
+  }
+  // context, not a simulated number: published surveys of US dry-grind plants
+  // (23–26 thousand Btu/gal ≈ 8–9 MJ/kg of ethanol; 8.5 MJ/kg as the midpoint)
+  function heatContext(m) {
+    const ref = 'For context (published plant surveys, not this model): modern US dry-grind ethanol plants report about 23–26 thousand Btu of thermal energy per gallon, roughly 8–9 MJ/kg of ethanol.';
+    const why = 'its heat integration is idealised and not optimised for energy, it buys live steam for the jet cooker, and its live-steam enthalpy is about 5 % above steam tables (the jet-cooker exercise works this out)';
+    const r = isFinite(m.heatingNetPerAlcohol) ? m.heatingNetPerAlcohol / 8.5 : null;
+    if (mainProduct(data.scenario()) !== 'ethanol') return `${ref} That benchmark is for ethanol plants; this scenario makes mostly isobutanol, so its figure is not comparable. The model is also higher in general because ${why}.`;
+    return `${ref} After heat integration this scenario needs ${r ? `about ${r.toFixed(1)} times` : 'more than'} that because ${why}.`;
   }
 
   function energyView(en, kind) {
@@ -554,7 +563,7 @@ export function createInspector(el, ctx, ui, { close }) {
       h('div', { class: 'tw-ident__chips' },
         h('span', { class: `tw-role tw-role--${s.role}`, text: ROLE_LABEL[s.role] ?? s.role }),
         flowing ? h('span', { class: `tw-phase tw-phase--${ss.phase}`, text: PHASE_LABEL[ss.phase] ?? ss.phase }) : pill('No flow', 'neutral'),
-        s.supplied_by ? pill(`Supplied by ${data.unit(s.supplied_by)?.label ?? s.supplied_by}`, 'accent', 'The process water center balances this water stream.') : null,
+        s.supplied_by ? pill(`Supplied by ${data.unit(s.supplied_by) ? unitTag(raw, s.supplied_by) : s.supplied_by}`, 'accent', 'The process water center balances this water stream.') : null,
         !s.label ? pill('Anonymous', 'neutral', 'BioSTEAM gave this stream no ID; the twin names it after its unit and port.') : null),
       h('div', { class: 'tw-fromto' },
         h('div', { class: 'tw-fromto__end' }, h('span', { class: 'tw-fromto__label', text: 'From' }), s.source ? unitBtn(s.source, { withName: true }) : h('span', { class: 'tw-muted', text: 'outside the plant' })),
@@ -564,7 +573,13 @@ export function createInspector(el, ctx, ui, { close }) {
     if (!ss) { wrap.appendChild(h('p', { class: 'tw-empty', text: 'This stream has no results in this scenario.' })); return wrap; }
     if (!flowing) wrap.appendChild(h('div', { class: 'tw-callout tw-callout--idle' }, icon('info'), h('p', { text: 'No flow in this scenario.' })));
 
-    const odd = phaseOddity(ss);
+    // a unit's note on a model idealisation explains this stream's state: show it here too
+    const modelNotes = flowing ? streamModelNotes(raw, id, state.scenario) : [];
+    for (const n of modelNotes) {
+      wrap.appendChild(h('div', { class: 'tw-note tw-note--warn tw-note--icon tw-modelnote' }, icon('info'),
+        h('span', {}, h('strong', { text: 'Model note from ' }), unitBtn(n.unit), h('span', { text: `: ${n.text}` }))));
+    }
+    const odd = modelNotes.length ? null : phaseOddity(ss);
     if (odd) wrap.appendChild(h('p', { class: 'tw-note tw-note--warn tw-note--icon' }, icon('info'), h('span', { text: odd })));
     wrap.appendChild(section('Conditions and flows', kv([
       ['Temperature', h('span', {}, qty(ss.T - 273.15, '°C', '1f'), h('span', { class: 'tw-units', text: ` · ${num(ss.T, '1f')} K` }))],
@@ -643,7 +658,7 @@ export function createInspector(el, ctx, ui, { close }) {
       r ? ['Operating cost', qty(conv(r.material_cost, 'M$'), 'M$/y', 'sig3'), 'Priced feeds and stream utilities of the area, per year.'] : null,
     ]), { id: 'area-cost' }));
     const t = sortableTable([
-      { key: 'tag', label: 'Unit', header: true, get: (x) => x.unit.label, render: (x) => unitBtn(x.unit.id) },
+      { key: 'tag', label: 'Unit', header: true, get: (x) => unitTag(raw, x.unit.id), render: (x) => unitBtn(x.unit.id) },
       { key: 'name', label: 'Name', get: (x) => x.unit.name },
       { key: 'cost', label: 'Installed', units: 'M$', num: true, get: (x) => x.state?.installed_cost ?? 0, render: (x) => (x.state?.installed_cost ? num(x.state.installed_cost / 1e6, 'sig3') : DASH) },
       { key: 'active', label: 'State', get: (x) => (x.state?.extra?.bypassed ? 2 : x.state?.active === false ? 1 : 0),
@@ -693,7 +708,7 @@ export function createInspector(el, ctx, ui, { close }) {
         m.waterPerAlcohol != null ? ['Water intake', qty(m.waterPerAlcohol, 'kg/kg alcohol', 'sig3'), `Pure-water inlets crossing the plant boundary (recycle the process water center supplies excluded), per kg of alcohol contained in the products (${num(m.alcohol)} kg/h of ethanol + isobutanol; the denatured product stream is ${num(m.alcoholProduct)} kg/h).`] : null,
         m.heatingPerAlcohol != null ? ['Process heating, gross', qty(m.heatingPerAlcohol, 'MJ/kg alcohol', 'sig3'), heatingTip(m)] : null,
         m.heatingNetPerAlcohol != null && m.heat.hxnSaved > 0 ? ['Process heating, after heat integration', qty(m.heatingNetPerAlcohol, 'MJ/kg alcohol', 'sig3'),
-          `Gross process heating minus the ${num(conv(m.heat.hxnSaved, 'MW'), 'sig3')} MW the heat exchanger network recovers from hot streams.`] : null,
+          `Gross process heating minus the ${num(conv(m.heat.hxnSaved, 'MW'), 'sig3')} MW the heat exchanger network recovers from hot streams. ${heatContext(m)}`] : null,
         m.electricityPerAlcohol != null ? ['Electricity use', qty(m.electricityPerAlcohol, 'kWh/kg alcohol', 'sig3'), `Electricity consumed (${num(m.electricityConsumed)} kW) per kg of alcohol contained in the products.`] : null,
         m.methanePerAlcohol != null ? ['Natural gas', qty(m.methanePerAlcohol, 'kg/kg alcohol', 'sig3'), 'Methane bought (boiler, dryer, oxidizer) per kg of alcohol contained in the products.'] : null,
         m.feedstockCostShare != null ? ['Feedstock share of AOC', pct(m.feedstockCostShare, 1), `${fs.name} purchases as a share of the annual operating cost.`] : null,

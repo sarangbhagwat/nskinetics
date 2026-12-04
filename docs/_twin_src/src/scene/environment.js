@@ -271,9 +271,16 @@ export class Environment {
       const w = b.x1 - b.x0, d = b.z1 - b.z0, cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
       box(cx, b.h / 2, b.z0, w + b.t, b.h, b.t, 2); box(cx, b.h / 2, b.z1, w + b.t, b.h, b.t, 2);
       box(b.x0, b.h / 2, cz, b.t, b.h, d, 2); box(b.x1, b.h / 2, cz, b.t, b.h, d, 2);
-      // steps over the wall at the rack side, towards the pumps
+      // steps over the wall at the rack side, towards the pumps: a flight up, a landing on the wall, a flight down
       const zs = Math.abs(b.z0) < Math.abs(b.z1) ? b.z0 : b.z1, sg = Math.abs(b.z0) < Math.abs(b.z1) ? 1 : -1;
-      for (const x of [b.x0 + 3, b.x1 - 3]) for (let i = 0; i < 4; i++) { box(x, 0.15 + i * 0.3, zs - sg * (0.45 + (3 - i) * 0.3), 1.0, 0.06, 0.3, 0); box(x, 0.15 + i * 0.3, zs + sg * (0.45 + (3 - i) * 0.3), 1.0, 0.06, 0.3, 0); }
+      const n = Math.max(1, Math.round(b.h / 0.3)), rise = b.h / n;
+      for (const x of [b.x0 + 3, b.x1 - 3]) {
+        for (let i = 0; i < n; i++) for (const s of [-1, 1]) box(x, rise * (i + 0.5), zs + s * sg * (0.45 + (n - 1 - i) * 0.3), 1.0, 0.06, 0.3, 0);
+        box(x, b.h + 0.06, zs, 1.0, 0.06, 0.9, 0);
+        // handrails along both flights and the landing
+        for (const dx of [-0.5, 0.5]) box(x + dx, b.h + 1.0, zs, 0.04, 0.04, 0.9, 1);
+        for (const dx of [-0.5, 0.5]) for (const dz of [-0.45, 0.45]) box(x + dx, b.h + 0.53, zs + dz, 0.04, 0.94, 0.04, 1);
+      }
     }
     for (const p of layout.pads) {
       const cx = (p.x0 + p.x1) / 2, far = p.side < 0 ? p.z0 : p.z1, s = p.side;

@@ -110,8 +110,12 @@ export function createPhaseView(host, lab) {
         title: 'T-x-y diagram of isobutanol and water at 1 atm with the two-liquid region and the heteroazeotrope',
       });
       const T = degC(lle.T, 2);
-      const parts = [h('p', {}, 'Isobutanol and water are only partly miscible. Below ', T, ' a liquid between ', comp(lle.x_aqueous), ' and ', comp(lle.x_organic),
-        ' (mole fraction isobutanol) splits into a water-rich and an isobutanol-rich layer (shaded, bounded by the binodal). At ', T, ' both layers boil together with one vapour, y = ', comp(lle.y_azeotrope),
+      // the two-liquid range depends on temperature: give it at the heteroazeotrope and at the
+      // decanter, from the same binodal the decanter view interpolates (so the numbers match the plot)
+      const dT = ibw.decanter?.T;
+      const cold = dT != null ? (bin?.at(dT) ?? ibw.decanter) : null;
+      const parts = [h('p', {}, 'Isobutanol and water are only partly miscible: below ', T, ' a liquid inside the shaded region (bounded by the binodal) splits into a water-rich and an isobutanol-rich layer. The range depends on temperature: at ', T, ' the two layers are ', comp(lle.x_aqueous), ' and ', comp(lle.x_organic),
+        ' (mole fraction isobutanol)', cold ? `; at lower temperature the gap widens (${comp(cold.x_aqueous)}–${comp(cold.x_organic)} at ${degC(dT, 0)}, the decanter temperature)` : '', '. At ', T, ' both layers boil together with one vapour, y = ', comp(lle.y_azeotrope),
         ': the ', term(bus, 'heteroazeotrope', 'heteroazeotrope'), ' (three phases, so at fixed pressure the temperature is fixed: the flat line). Condensing that vapour and cooling it to the decanter (',
         degC(ibw.decanter.T, 0), ') lands inside the two-liquid region: the ', term(bus, 'decanter', 'decanter'), ' separates what distillation cannot.')];
       if (pc) {

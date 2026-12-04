@@ -72,6 +72,34 @@ export function spread(items, lo, hi, gap) {
 }
 
 /**
+ * Largest volume a vessel has in any scenario in which it runs.
+ * @param {object} model  plant data: the file itself, or the app's wrapper of it (`raw`)
+ * @returns {{volume: number, scenario: string}|null}  m3 and the scenario id; null when the data gives none
+ */
+export function largestVolume(model, id) {
+  let best = null;
+  for (const [scenario, s] of Object.entries(model.scenarios ?? model.raw?.scenarios ?? {})) {
+    const u = s.units?.[id];
+    const volume = u?.design?.['Total volume']?.[0] ?? u?.extra?.volume;
+    if (u?.active !== false && Number.isFinite(volume) && (!best || volume > best.volume)) best = { volume, scenario };
+  }
+  return best;
+}
+
+/**
+ * What a bund holds, in m3: its plan inside the wall, less the ground its
+ * tanks stand on (the whole rectangle of each outline, which errs on the
+ * safe side for a round tank), times the height of the wall.
+ * @param {{units: string[], x0, x1, z0, z1, h, t}} bund  x0..z1 are the centre lines of the wall
+ * @param {Map<string, {w: number, d: number}>} outlines  unit id -> outline (layout.units, or plant.geo() of a scenario)
+ */
+export function bundCapacity(bund, outlines) {
+  const plan = (bund.x1 - bund.x0 - bund.t) * (bund.z1 - bund.z0 - bund.t);
+  const ground = bund.units.reduce((sum, id) => { const g = outlines.get(id); return sum + (g ? g.w * g.d : 0); }, 0);
+  return Math.max(0, plan - ground) * bund.h;
+}
+
+/**
  * @param {{units: object[], areas: object[], streams: object[]}} model  plant_data topology
  * @param {Map<string, {w: number, d: number, h: number}>} sizes  footprint envelope per unit (library frame)
  * @param {object} [plan]  see plotplan.js
@@ -269,6 +297,40 @@ export function computeLayout(model, sizes, plan = PLOT_PLAN) {
     });
   }
 
+  // ------------------------------------------------------------- bund
+  // A wall (dike) around the flammable product tanks. Its near side runs
+  // between the tanks and their pumps. It is as deep as it takes to hold the
+  // required share of the largest tank of any scenario behind a wall of the
+  // given height, net of the ground the tanks stand on; the pad of the block
+  // reaches as far as the wall. Without tank volumes in the data it simply
+  // encloses the tanks.
+  const bunds = [];
+  {
+    const inside = [...bunded].map((id) => units.get(id)).filter(Boolean);
+    if (inside.length) {
+      const rule = plan.bundRule ?? {};
+      const share = rule.share ?? 1.1, h = rule.wall ?? 1.2, t = 0.3;
+      const side = inside[0].side;
+      const near = Math.min(...inside.map((u) => Math.abs(u.z) - u.d / 2)) - 0.9, far = Math.max(...inside.map((u) => Math.abs(u.z) + u.d / 2)) + 2.2;
+      const x0 = Math.min(...inside.map((u) => u.x - u.w / 2)) - 2.2, x1 = Math.max(...inside.map((u) => u.x + u.w / 2)) + 2.2;
+      let largest = null;
+      for (const u of inside) {
+        const v = largestVolume(model, u.id);
+        if (v && (!largest || v.volume > largest.volume)) largest = { id: u.id, ...v };
+      }
+      let depth = far - near;
+      if (largest) {
+        const ground = inside.reduce((sum, u) => sum + u.w * u.d, 0);
+        // to the next half metre: the capacity is a little more than asked for, never a little less
+        depth = Math.max(depth, Math.ceil(2 * (((share * largest.volume) / h + ground) / (x1 - x0 - t) + t)) / 2);
+      }
+      const zA = side * near, zB = side * (near + depth);
+      bunds.push({ units: inside.map((u) => u.id), x0, x1, z0: Math.min(zA, zB), z1: Math.max(zA, zB), h, t, share, largest });
+      const b = blockById.get(inside[0].block);
+      b.u1 = Math.max(b.u1, near + depth + 0.3);
+    }
+  }
+
   // ------------------------------------------------------------ pipe ways
   const xMax = Math.max(cursor[NORTH], cursor[SOUTH]) - AISLE;
   const site = { x0: -AISLE, x1: xMax + AISLE };
@@ -313,18 +375,6 @@ export function computeLayout(model, sizes, plan = PLOT_PLAN) {
   const depthS = Math.max(...blocks.filter((b) => b.side === SOUTH).map((b) => b.u1), 20);
   site.z0 = -depthN; site.z1 = depthS;
   const bounds = { x0: site.x0 - SITE_MARGIN, x1: site.x1 + SITE_MARGIN, z0: site.z0 - SITE_MARGIN, z1: site.z1 + SITE_MARGIN };
-  // ---- bund (dike) around the flammable product tanks: its wall runs between the tanks and their pumps
-  const bunds = [];
-  {
-    const inside = [...bunded].map((id) => units.get(id)).filter(Boolean);
-    if (inside.length) {
-      const side = inside[0].side;
-      const near = Math.min(...inside.map((u) => Math.abs(u.z) - u.d / 2)), far = Math.max(...inside.map((u) => Math.abs(u.z) + u.d / 2));
-      const zA = side * (near - 0.9), zB = side * (far + 2.2);
-      bunds.push({ units: inside.map((u) => u.id), x0: Math.min(...inside.map((u) => u.x - u.w / 2)) - 2.2, x1: Math.max(...inside.map((u) => u.x + u.w / 2)) + 2.2,
-        z0: Math.min(zA, zB), z1: Math.max(zA, zB), h: 1.2, t: 0.3 });
-    }
-  }
   // ---- truck loading rack: bays side by side, the tankers stand north-south under the loading arms
   let loading = null;
   const lb = blocks.find((b) => b.kind === 'loading');
@@ -392,6 +442,10 @@ export function siteIssues(layout, geo, trucks = []) {
       if (g && !(g.x - g.w / 2 > bund.x0 && g.x + g.w / 2 < bund.x1 && g.z - g.d / 2 > bund.z0 && g.z + g.d / 2 < bund.z1)) out.push({ type: 'bund', units: [id], message: `${id} is not inside its bund` });
     }
     for (const [id, g] of geo) if (!own.has(id) && inside(g.x, g.z)) out.push({ type: 'bund', units: [id], message: `${id} stands inside the tank bund` });
+    if (bund.largest) {
+      const holds = bundCapacity(bund, geo), need = bund.share * bund.largest.volume;
+      if (holds < need) out.push({ type: 'bund', units: bund.units, distance: holds, need, message: `the tank bund holds ${holds.toFixed(0)} m3; ${Math.round(bund.share * 100)} % of its largest tank (${bund.largest.id}, ${bund.largest.volume.toFixed(0)} m3) is ${need.toFixed(0)} m3` });
+    }
     for (const t of trucks) if (inside(t.x, t.z, 3)) out.push({ type: 'bund', units: bund.units, message: 'a road vehicle is parked at the tank bund' });
   }
   if ((plan.bund ?? []).some((id) => geo.has(id)) && !(layout.bunds ?? []).length) out.push({ type: 'bund', units: plan.bund, message: 'the product tanks have no bund' });

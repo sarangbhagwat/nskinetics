@@ -8,7 +8,7 @@
 // Reading a finished batch: theoretical yields, the status in plain words,
 // fluxes and how hard each step is being held back. Pure (no DOM); tested in
 // tests/lab.test.mjs.
-import { REACTIONS, SPECIES } from '../kinetics/index.js';
+import { REACTIONS, SPECIES, harvestConditioning } from '../kinetics/index.js';
 import { valueAt, harvestTime, locate } from './playback.js';
 
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
@@ -39,13 +39,90 @@ export const THEORY = Object.freeze({
   }),
 });
 
+// ------------------------------------------------------------------ harvest
+/**
+ * The results of a run as they would be if it were harvested at output row
+ * `row`: the same quantities, from the same series, as `run.results` (which
+ * is this at the model's own harvest row). null without a usable row.
+ */
+export function resultsAtRow(run, row) {
+  const s = run?.series, t = run?.t;
+  if (!s || !t || !Number.isInteger(row) || row < 0 || row >= t.length) return null;
+  const tau = t[row];
+  const at = (key) => (s[key] && isNum(s[key][row]) ? s[key][row] : null);
+  const env = at('volume'), added = at('feed_volume_added') ?? 0;
+  const yE = at('ethanol_yield'), yI = at('isobutanol_yield');
+  return {
+    tau, tau_index: row,
+    ethanol_titer: at('ethanol'), isobutanol_titer: at('isobutanol'),
+    ethanol_yield: yE, isobutanol_yield: yI,
+    combined_yield: isNum(yE) && isNum(yI) ? yE + yI : null,
+    ethanol_productivity: tau > 0 && isNum(at('ethanol')) ? at('ethanol') / tau : 0,
+    isobutanol_productivity: tau > 0 && isNum(at('isobutanol')) ? at('isobutanol') / tau : 0,
+    n_spikes: isNum(at('n_spikes')) ? Math.round(at('n_spikes')) : null,
+    cell_density: at('cells'), glucose_residual: at('glucose'),
+    glucose_fed: at('glucose_fed'),
+    volume_ratio: isNum(env) && env - added > 0 ? env / (env - added) : null,
+    feed_volume_added: added,
+  };
+}
+
+const hours = (c) => (c.to - c.from < 0.5 ? `${(c.own.tau ?? (c.from + c.to) / 2).toFixed(1)} h` : `${c.from.toFixed(0)}–${c.to.toFixed(0)} h`);
+
+/**
+ * Is the batch time of this run well defined, and if not, what could it be?
+ *
+ * The plant's fermentor is harvested where glucose, rounded to whole g/L,
+ * stops falling. A batch whose glucose levels off right on a rounding
+ * boundary (a stalled batch that leaves 89.50 g/L, a tail that creeps towards
+ * 0.5 g/L) has no sharp harvest time: a change in the fifth digit of the
+ * charge moves it by tens of hours, in the flowsheet as much as here
+ * (harvestConditioning of the kinetics module does the test).
+ *
+ * @returns {null | {ill: boolean, tau: number, low: object, high: object, candidates: Array<{from, to, own}>,
+ *            text: string, level: number, boundary: number, span: number,
+ *            range: (key: string) => [number, number] | null}}
+ *   null when the run has no harvest. `low` and `high` are resultsAtRow at
+ *   the earliest and the latest harvest the rule can give; `text` names the
+ *   candidates ("63.4 h or 101–118 h"); `range(key)` is the span of a result
+ *   over the candidates.
+ */
+export function harvestReport(run) {
+  if (run?.status !== 'ok') return null;
+  const c = harvestConditioning(run);
+  if (!c) return null;
+  const low = resultsAtRow(run, c.rows[0]), high = resultsAtRow(run, c.rows[c.rows.length - 1]);
+  if (!low || !high) return null;
+  const candidates = c.candidates.map((x) => ({ from: x.from, to: x.to, own: x.own ? { tau: c.tau } : {} }));
+  const ends = c.rows.map((row) => resultsAtRow(run, row));
+  return {
+    ill: c.ill, tau: c.tau, low, high, candidates, span: c.span, level: c.level, boundary: c.boundary,
+    text: candidates.map(hours).join(' or '),
+    range(key) {
+      const v = ends.map((e) => e?.[key]).filter(isNum);
+      return v.length ? [Math.min(...v), Math.max(...v)] : null;
+    },
+  };
+}
+
+/** The sentences the lab prints for a batch whose harvest time is not well defined. */
+export function harvestExplanation(hv) {
+  if (!hv?.ill) return '';
+  const digits = hv.level >= 10 ? 2 : 3;
+  return `The batch time is not well defined: ${hv.text}. The model harvests when glucose, rounded to whole g/L, stops falling. `
+    + `This batch levels off at ${hv.level.toFixed(digits)} g/L, right on a rounding boundary (${hv.boundary} g/L), so a change in the fifth digit of the charge `
+    + `moves the harvest by up to ${hv.span.toFixed(0)} h. This run gives ${hv.tau.toFixed(1)} h; a flowsheet simulation of the same strategy can land on another of these times. `
+    + 'Batch time, productivity and the fermentor sizing are therefore given as ranges.';
+}
+
 // ------------------------------------------------------------------- status
 /**
  * The outcome of a run in plain words, with what to change when it is not ok.
  *
  * @param {object} run       result of simulateBatch
  * @param {object} [values]  effective control values (resolveInputs), to make the advice specific
- * @returns {{tone: 'good'|'warn'|'bad', label: string, text: string, advice: string[]}}
+ * @returns {{tone: 'good'|'warn'|'bad', label: string, text: string, advice: string[], harvest: string}}
+ *   `harvest`: the explanation of a batch time that is not well defined ('' when it is).
  */
 export function statusReport(run, values = {}) {
   const r = run?.results ?? {};
@@ -57,14 +134,22 @@ export function statusReport(run, values = {}) {
       if (isNum(requested) && isNum(r.n_spikes) && r.n_spikes < requested) {
         notes.push(`The batch could use ${r.n_spikes} of the ${requested} spikes allowed; with more, sugar was left at the time limit, so the plant removed them.`);
       }
+      const hv = harvestReport(run);
+      const harvest = harvestExplanation(hv);
       const left = r.glucose_residual;
       const fed = isNum(r.glucose_fed) && r.volume_ratio > 0 ? r.glucose_fed / r.volume_ratio : null;
       if (isNum(left) && isNum(fed) && left > 0.02 * fed) {
-        return { tone: 'warn', label: 'Sugar left at harvest',
+        return { tone: 'warn', label: 'Sugar left at harvest', harvest,
           text: `The culture stopped with ${one(left)} g/L glucose unused (${one(100 * left / fed, 0)} % of the sugar added). The cells were inhibited or dead before the sugar ran out.`,
           advice: ['Lower the glucose target or allow fewer spikes.', 'Or make the strain more tolerant (product sensitivity below 1).', ...notes] };
       }
-      return { tone: 'good', label: 'Batch complete',
+      if (harvest) {
+        // glucose was used, but its tail creeps along a rounding boundary: no sharp end of batch
+        return { tone: 'warn', label: 'Batch time not well defined', harvest,
+          text: `Glucose was used down to ${one(left, 2)} g/L, but it levels off there instead of running out, so the end of the batch is not sharp.`,
+          advice: notes };
+      }
+      return { tone: 'good', label: 'Batch complete', harvest,
         text: `Glucose was used up after ${one(r.tau)} h; that is the batch time τ.`, advice: notes };
     }
     case 'stalled':

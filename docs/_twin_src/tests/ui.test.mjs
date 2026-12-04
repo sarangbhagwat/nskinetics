@@ -18,7 +18,7 @@ import {
 } from '../src/ui/format.js';
 import {
   unitBalance, closureTone, unitEnergy, plantMetrics, processHeating, energySummaryRows, areaCosts, areaUtilities, priceBasis, areaSummary, KPIS, kpiValue, compareGroups,
-  extraRows, streamTableRows, streamColumns,
+  extraRows, streamTableRows, streamColumns, waterLiquidH,
 } from '../src/ui/metrics.js';
 import { niceTicks, logTicks, seriesColor, chemColor } from '../src/ui/charts.js';
 import { firstSentence } from '../src/ui/topbar.js';
@@ -304,7 +304,7 @@ test('unitEnergy: double-booked units lead with the design or counted-once duty'
   close(unitEnergy(raw, 'V406', 'A').headline.duty / 3.6e6, -4.7228, 1e-4);
 });
 
-const PIN = { A: 18.5, B: 26.1, opt_PI_TRY_informed: 22.3 }; // MJ/kg alcohol contained, gross
+const PIN = { A: 18.5, B: 26.1, opt_PI_TRY_informed: 22.2 }; // MJ/kg alcohol contained, gross
 test('process heating: jet-cooker steam included, double-booked duty counted once, basis gross', () => {
   const MW = 3.6e6;
   const expect = {};
@@ -320,7 +320,10 @@ test('process heating: jet-cooker steam included, double-booked duty counted onc
     }
     // jet cooker: stream "steam" into E313, condensate leaves with s18
     const steam = sc.streams.steam;
-    const live = steam.H - steam.F_mass * 4.18 * (sc.streams.s18.T - 298.15);
+    // condensate at the outlet: the model's liquid-water enthalpy (ThermoSTEAM),
+    // i.e. the steam-table basis of the jet-cooker exercise (792.9 kJ/kg at 210 °C) within 0.15 %
+    const live = steam.H - steam.F_mass * waterLiquidH(sc.streams.s18.T);
+    close(waterLiquidH(sc.streams.s18.T) / 792.9, 1, 2e-3);
     // V7: one basis, alcohol CONTAINED in the products (ethanol in the denatured product + isobutanol)
     const alcohol = (sc.streams.ethanol.comp.Ethanol ?? 0) + (sc.streams.isobutanol.comp?.Isobutanol ?? 0);
     expect[id] = (util + live) / alcohol / 1000;
@@ -530,4 +533,32 @@ test('W2: every extra shown in the inspector has an explicit label (no raw keys)
   const d = extraRows(raw.scenarios.B.units.D201.extra);
   assert.ok(d.some((r) => r.label === 'McCabe–Thiele construction valid'));
   assert.ok(!d.some((r) => r.key === 'mccabe_thiele_reason'));
+});
+
+// ------------------------------------------------- round 2 follow-ups
+test('N1: liquid-water enthalpy matches the model (ThermoSTEAM) and the exercise basis', () => {
+  // liquid pure-water streams of the export: H/m against the fit
+  const S = raw.scenarios.A.streams;
+  let n = 0;
+  for (const x of Object.values(S)) {
+    if (!(x.F_mass > 0) || x.phase !== 'l' || (x.comp?.Water ?? 0) / x.F_mass < 0.9999 || !Number.isFinite(x.H) || x.T < 300) continue;
+    assert.ok(Math.abs(x.H / x.F_mass - waterLiquidH(x.T)) < 0.25, `${x.T} K: ${x.H / x.F_mass} vs ${waterLiquidH(x.T)}`);
+    n++;
+  }
+  assert.ok(n >= 5);
+  close(waterLiquidH(483.15), 791.8, 2e-4); // ThermoSTEAM at 210 °C; steam tables 792.9
+  close(waterLiquidH(298.15) + 1, 1);
+});
+
+test('N6: unit model notes reach the streams they explain; shared unit labels are unique', async () => {
+  const { streamModelNotes, unitTag } = await import('../src/ui/metrics.js');
+  const units = (id) => streamModelNotes(raw, id, 'A').map((n) => n.unit);
+  assert.deepEqual(units('dryer_air'), ['D610']);
+  assert.deepEqual(units('s87'), ['M201']);
+  assert.ok(units('pressurized_air').includes('K330'));
+  assert.deepEqual(units('corn'), []);
+  for (const n of streamModelNotes(raw, 'dryer_air', 'A')) assert.ok(!/\{\{|—/.test(n.text), n.text);
+  const tags = raw.units.map((u) => unitTag(raw, u.id));
+  assert.equal(new Set(tags).size, tags.length, 'unit tags are unique');
+  assert.equal(unitTag(raw, 'MX6_2'), 'MX6_2');
 });
