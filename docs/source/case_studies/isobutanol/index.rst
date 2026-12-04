@@ -7,6 +7,7 @@ Isobutanol biorefinery
    :maxdepth: 1
    :hidden:
 
+   digital_twin
    process_and_tea
    feeding_strategies
    uncertainty
@@ -26,6 +27,14 @@ isobutanol pathway), so titer, yield, rate and fermentation time are
 *outputs* of the strain kinetics and the feeding policy, and they set the
 size and cost of everything downstream. Every analysis below ships with the
 package and can be re-run (:doc:`running_analyses`).
+
+Explore the plant in 3D
+-----------------------
+
+The :doc:`3D digital twin <digital_twin>` is an interactive model of this
+biorefinery for teaching: walk the plant, open the equipment, run the
+fermentation and distillation labs, and compare all ten scenarios, with
+every number read from the simulation.
 
 Analyses
 --------

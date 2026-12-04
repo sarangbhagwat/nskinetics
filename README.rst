@@ -79,6 +79,11 @@ The demonstration needs NSKinetics 0.9.2 or later, the first release that ships 
 
 `Running the analyses <https://nskinetics.readthedocs.io/en/latest/case_studies/isobutanol/running_analyses.html>`__ has the full installation instructions (including installing from source and the validated dependency versions) and lists every analysis script, its runtime and its outputs; the `demonstration documentation <https://nskinetics.readthedocs.io/en/latest/case_studies/isobutanol/index.html>`__ presents the findings.
 
+3D digital twin
+~~~~~~~~~~~~~~~
+
+The demonstration comes with an interactive `3D digital twin <https://nskinetics.readthedocs.io/en/latest/case_studies/isobutanol/digital_twin.html>`__ of the plant, built as a teaching tool for chemical engineering courses: every unit and stream is drawn from the simulation, with guided tours, auto-checked exercises, a fermentation lab that runs the fed-batch kinetic model live in the browser and a distillation lab on the plant's own columns. It is a single offline-capable HTML file (``docs/source/_static/digital_twin.html``); its source and data exporter are in ``docs/_twin_src``.
+
 Figure code and data
 ~~~~~~~~~~~~~~~~~~~~
 
