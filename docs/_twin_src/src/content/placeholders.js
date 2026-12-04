@@ -1,3 +1,10 @@
+// NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+// Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+//
+// This module is under the MIT open-source license. See
+// https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+// for license details.
+//
 // Placeholder grammar of the educational content, and its reference resolver.
 //
 // Content text (units.js, tours.js, exercises.js) may contain placeholders
@@ -289,10 +296,12 @@ export function spikeSummary(S) {
   const max = S?.feeding?.max_n_spikes;
   if (!Number.isFinite(n) || !Number.isFinite(max)) return undefined;
   const N = Math.round(n), M = Math.round(max);
+  // Spell out counts only when every count in the clause is ten or less ("seven of the 16" reads badly).
+  const w = (k) => (M <= 10 ? countWord(k) : String(k));
   if (M <= 0) return 'was run with no glucose spikes allowed';
-  if (N <= 0) return `fired no glucose spike (${M === 1 ? 'one was' : `${countWord(M)} were`} allowed)`;
-  if (N >= M) return M === 1 ? 'fired its one allowed glucose spike' : `fired all ${countWord(M)} allowed glucose spikes`;
-  return `fired ${countWord(N)} of the ${countWord(M)} allowed glucose spikes`;
+  if (N <= 0) return `fired no glucose spike (${M === 1 ? 'one was' : `${w(M)} were`} allowed)`;
+  if (N >= M) return M === 1 ? 'fired its one allowed glucose spike' : `fired all ${w(M)} allowed glucose spikes`;
+  return `fired ${w(N)} of the ${w(M)} allowed glucose spikes`;
 }
 
 /**

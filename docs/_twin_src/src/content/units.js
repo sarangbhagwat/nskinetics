@@ -1,3 +1,10 @@
+// NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+// Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+//
+// This module is under the MIT open-source license. See
+// https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+// for license details.
+//
 // Educational content: what each kind of equipment is, and what each unit of
 // this flowsheet does. Plain data, no DOM.
 //
@@ -196,7 +203,7 @@ export const KIND_INFO = {
       { label: 'Hydraulic (ideal) power', plain: 'P_h = Q · ΔP = ρ · g · Q · H', tex: 'P_h = Q\\,\\Delta P = \\rho g Q H', symbols: { 'P_h': 'hydraulic power (W)', Q: 'volumetric flow (m³/s)', 'ΔP': 'pressure rise (Pa)', 'ρ': 'density (kg/m³)', g: '9.81 m/s²', H: 'head (m of liquid)' } },
       { label: 'Shaft power', plain: 'P = P_h / η', tex: 'P = P_h/\\eta', symbols: { 'η': 'pump efficiency' } },
     ],
-    lookFor: ['BioSTEAM reports pump design results in US units (gpm, ft, hp); the inspector converts them to SI (m³/h, m, kW) and shows the original value when you hover over it.', 'Efficiency is low (≈0.35) for the tiny chemical-dosing pumps and ≈0.6–0.7 for the slurry and beer pumps.', 'Motor size is the next standard motor above the shaft power.', 'BioSTEAM back-calculates the reported head from the shaft power (it includes the efficiency), so ρ·g·Q·H with that head gives the shaft power; use Q·ΔP for the hydraulic power.'],
+    lookFor: ['BioSTEAM reports pump design results in US units (gpm, ft, hp); the inspector converts them to SI (m³/h, m, kW); select a value there to see the original.', 'Efficiency is low (≈0.35) for the tiny chemical-dosing pumps and ≈0.6–0.7 for the slurry and beer pumps.', 'Motor size is the next standard motor above the shaft power.', 'BioSTEAM back-calculates the reported head from the shaft power (it includes the efficiency), so ρ·g·Q·H with that head gives the shaft power; use Q·ΔP for the hydraulic power.'],
     courses: ['transport', 'design'],
     misconceptions: ['Head is not pressure: the same pump gives the same head (m) for water or for a denser slurry, but a higher pressure rise for the denser liquid.'],
   },
@@ -238,7 +245,7 @@ export const KIND_INFO = {
       { label: 'Log-mean temperature difference', plain: 'ΔT_lm = (ΔT₁ − ΔT₂) / ln(ΔT₁/ΔT₂)', tex: '\\Delta T_{lm} = \\frac{\\Delta T_1-\\Delta T_2}{\\ln(\\Delta T_1/\\Delta T_2)}', symbols: { 'ΔT₁, ΔT₂': 'temperature differences at the two ends' } },
       { label: 'Sensible duty', plain: 'Q = ṁ · c_p · ΔT', symbols: { 'ṁ': 'mass flow', 'c_p': 'heat capacity', 'ΔT': 'temperature change' } },
     ],
-    lookFor: ['Area: BioSTEAM reports it in ft²; the inspector shows m² (1 ft² = 0.0929 m²) and the original value on hover.', 'Which utility the unit uses: chilled water is needed only below the cooling-water supply temperature.', 'Units that the heat exchanger network has absorbed keep their duty here, but the steam and cooling water are partly replaced by process-to-process exchange.'],
+    lookFor: ['Area: BioSTEAM reports it in ft²; the inspector shows m² (1 ft² = 0.0929 m²); select the value there to see the original.', 'Which utility the unit uses: chilled water is needed only below the cooling-water supply temperature.', 'Units that the heat exchanger network has absorbed keep their duty here, but the steam and cooling water are partly replaced by process-to-process exchange.'],
     courses: ['transport', 'thermo', 'design'],
     misconceptions: ['The arithmetic mean temperature difference overestimates the driving force when the end differences are very unequal; use the log mean.'],
   },
@@ -301,7 +308,7 @@ export const KIND_INFO = {
       { label: 'Condenser duty (total condenser, saturated reflux)', plain: 'Q_c ≈ (R + 1) · D · λ', tex: 'Q_c \\approx (R+1)D\\lambda', symbols: { D: 'distillate molar flow', 'λ': 'molar latent heat of the overhead' }, note: 'With a partial condenser that sends vapor distillate on, only the reflux is condensed: Q_c ≈ R·D·λ.' },
       { label: 'Actual trays', plain: 'N_actual = N_ideal / E_o', symbols: { 'E_o': 'overall tray efficiency' } },
     ],
-    lookFor: ['Theoretical and actual stages, reflux ratio and minimum reflux in the design results.', 'Height and diameter (shown in m; BioSTEAM reports ft, visible on hover): diameter is set by the vapor flow, height by the number of trays.', 'The reboiler steam and condenser cooling-water duties; use the heat_duty overlay.', 'Use the cutaway to see the trays.'],
+    lookFor: ['Theoretical and actual stages, reflux ratio and minimum reflux in the design results.', 'Height and diameter (the inspector shows m; BioSTEAM reports ft, which you see by selecting the value): diameter is set by the vapor flow, height by the number of trays.', 'The reboiler steam and condenser cooling-water duties; use the heat_duty overlay.', 'Use the cutaway to see the trays.'],
     courses: ['separations', 'thermo', 'design'],
     misconceptions: ['More reflux does not always mean better product: above a point it only costs energy; below minimum reflux no number of trays reaches the specification.', 'Pure ethanol cannot be distilled from water at 1 atm: the azeotrope (≈ 0.89 mole fraction ethanol) stops it.'],
     model: 'BioSTEAM\'s BinaryDistillation: a McCabe–Thiele design on two key components with the reflux set at 1.2 × minimum; non-key components go entirely to the distillate or bottoms by boiling point (a sharp-split idealisation). Tray efficiency comes from the O\'Connell correlation.',
@@ -710,7 +717,7 @@ export const UNIT_INFO = {
       'This batch reaches {{fermentation.results.ethanol_titer | 1f}} g/L ethanol and {{fermentation.results.isobutanol_titer | 1f}} g/L isobutanol (per litre of water) in τ = {{fermentation.results.tau | 1f}} h. Ethanol yield: {{fermentation.results.ethanol_yield | 3f}} g per g of glucose added, against the theoretical 0.511 g/g.',
       'Titer, rate and yield are outputs here, not inputs: they come from the strain\'s kinetics and the feeding policy, and they size everything downstream. The beer column boils the whole broth, so a lower titer means more water to heat per kilogram of product.',
       'Two-stage aeration: air is supplied only until the yeast reaches 5 g/L (or 25 h), ending at {{fermentation.events.aeration_end | 1f}} h. The short aerobic stage builds biomass quickly by respiration; the long anaerobic stage turns sugar into alcohol instead of CO₂ and more cells.',
-      { when: 'fedBatch', text: 'Fed-batch: the batch {{fermentation.spike_summary}}, each restoring {{feeding.target_conc | 0f}} g/L when glucose fell to {{feeding.threshold_conc | 0f}} g/L. In this model the spikes are about sugar and volume: a {{kinetics.spike.feed_conc | 0f}} g/L feed adds sugar after the yeast has grown with little extra volume, so more sugar is fermented per litre of vessel. The kinetic model has no substrate or osmotic inhibition (glycolysis does not slow at high sugar), so it does not capture the real-world reason plants stage sugar: very high initial sugar stresses yeast osmotically.' },
+      { when: 'fedBatch', text: 'Fed-batch: the batch {{fermentation.spike_summary}}. A spike restores the glucose to {{feeding.target_conc | 0f}} g/L when it falls to {{feeding.threshold_conc | 0f}} g/L. In this model the spikes are about sugar and volume: a {{kinetics.spike.feed_conc | 0f}} g/L feed adds sugar after the yeast has grown with little extra volume, so more sugar is fermented per litre of vessel. The kinetic model has no substrate or osmotic inhibition (glycolysis does not slow at high sugar), so it does not capture the real-world reason plants stage sugar: very high initial sugar stresses yeast osmotically.' },
       { when: 'batch', text: 'This scenario runs as a plain batch: all glucose is charged at the start ({{feeding.target_conc | 0f}} g/L).' },
       { when: 'fermentorCooled', text: 'Heat: the fermentation releases {{unit.V406.design.Reactor duty | abs | MW | 1f}} MW. Because the broth is at 32 °C, below BioSTEAM\'s cooling-water supply temperature (32.2 °C), chilled water is used, and the chiller\'s electricity is part of the fermentation cost.' },
       { when: 'fermentorHeated', text: 'Heat: in this scenario V406 books a net heating duty of {{unit.V406.design.Reactor duty | MW | 1f}} MW, as low-pressure steam. Real fermentation releases heat. The sign is a model artifact: {{scenario.mass_balance.unit_residuals.V406 | t/h | 1f}} t/h of the mass fed (consumed sugar) is not mapped to any outlet chemical, so its large negative heat of formation drops out of the energy balance. Read this duty with care.' },

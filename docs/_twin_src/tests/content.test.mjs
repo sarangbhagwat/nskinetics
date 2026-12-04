@@ -1,7 +1,14 @@
+// NSKinetics: simulation of Non-Steady state enzyme Kinetics and inhibitory phenomena
+// Copyright (C) 2025-, Sarang S. Bhagwat <sarangbhagwat.developer@gmail.com>
+//
+// This module is under the MIT open-source license. See
+// https://github.com/sarangbhagwat/nskinetics/blob/main/LICENSE
+// for license details.
+//
 // Tests of the educational content (src/content). node --test, no dependencies.
 //
-// Static checks always run. Checks that need data/plant_data.json are skipped
-// (not failed) while the file is absent; the last test prints whether they ran.
+// Static checks need no data. Checks that need data/plant_data.json (it is
+// committed) FAIL when the file is absent or unreadable; they never skip.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  PLACEHOLDER_RE, extractPlaceholders, resolvePath, isKnownFilter, renderText, formatValue,
+  PLACEHOLDER_RE, extractPlaceholders, resolvePath, isKnownFilter, renderText, formatValue, spikeSummary,
 } from '../src/content/placeholders.js';
 import {
   COURSES, CONDITIONS, KIND_INFO, UNIT_INFO, getUnitInfo, unitNoteTexts, noteApplies,
@@ -31,6 +38,7 @@ if (fs.existsSync(DATA_PATH)) {
 }
 const NO_DATA = DATA ? false : `data/plant_data.json ${DATA_ERROR ? `unreadable (${DATA_ERROR.message})` : 'absent'}`;
 const ran = new Set();
+const needData = () => assert.ok(DATA, `${NO_DATA}: the data-dependent content checks need it`);
 
 const TOUR_SCENARIOS = ['A', 'B', 'opt_PI_TRY_informed'];
 const OVERLAYS = ['none', 'temperature', 'pressure', 'mass_flow', 'phase', 'ethanol', 'isobutanol',
@@ -223,13 +231,15 @@ test('exercises: structure, courses, levels, choice answers', () => {
 
 // ------------------------------------------------------------ data checks
 
-test('data: tour and exercise scenarios exist', { skip: NO_DATA }, () => {
+test('data: tour and exercise scenarios exist', () => {
+  needData();
   ran.add('scenarios');
   const missing = TOUR_SCENARIOS.filter((s) => !hasScenario(s));
   assert.deepEqual(missing, [], `scenarios missing from data (have ${scenarioIds().join(', ')})`);
 });
 
-test('data: every unit has UNIT_INFO and every UNIT_INFO key is a unit', { skip: NO_DATA }, () => {
+test('data: every unit has UNIT_INFO and every UNIT_INFO key is a unit', () => {
+  needData();
   ran.add('units');
   const ids = unitIds();
   const noInfo = [...ids].filter((id) => !getUnitInfo(DATA.units.find((u) => u.id === id)).info);
@@ -241,7 +251,8 @@ test('data: every unit has UNIT_INFO and every UNIT_INFO key is a unit', { skip:
   assert.deepEqual(noKind, [], 'data kinds without KIND_INFO');
 });
 
-test('data: unit notes resolve wherever they can be shown', { skip: NO_DATA }, () => {
+test('data: unit notes resolve wherever they can be shown', () => {
+  needData();
   ran.add('notes');
   const bad = [];
   for (const unit of DATA.units) {
@@ -258,7 +269,8 @@ test('data: unit notes resolve wherever they can be shown', { skip: NO_DATA }, (
   assert.deepEqual(bad, []);
 });
 
-test('data: tour targets exist and tour placeholders resolve', { skip: NO_DATA }, () => {
+test('data: tour targets exist and tour placeholders resolve', () => {
+  needData();
   ran.add('tours');
   const U = unitIds(), S = streamIds(), A = areaIds();
   const bad = [];
@@ -280,7 +292,8 @@ test('data: tour targets exist and tour placeholders resolve', { skip: NO_DATA }
   assert.deepEqual(bad, []);
 });
 
-test('data: exercise answers are finite, solutions reproduce them, all texts resolve', { skip: NO_DATA }, () => {
+test('data: exercise answers are finite, solutions reproduce them, all texts resolve', () => {
+  needData();
   ran.add('exercises');
   const bad = [];
   let checked = 0;
@@ -325,7 +338,8 @@ test('review fixes: no "Idle:" prefixes, no "(s)" plurals, no osmotic story as t
 
 const REVIEWED = ['fresh-water-intensity', 'jet-cooker-steam', 'tray-efficiency', 'electricity-balance'];
 
-test('data: corrected exercises agree with the model in A, B and opt_PI_TRY_informed', { skip: NO_DATA }, async () => {
+test('data: corrected exercises agree with the model in A, B and opt_PI_TRY_informed', async () => {
+  needData();
   ran.add('review');
   const { plantMetrics } = await import('../src/ui/metrics.js');
   const { effectiveEfficiency } = await import('../src/lab/dl_mt.js');
@@ -357,13 +371,62 @@ test('data: corrected exercises agree with the model in A, B and opt_PI_TRY_info
   }
 });
 
-test('report: data-dependent checks', () => {
-  if (NO_DATA) {
-    console.log(`# content: data-dependent checks SKIPPED (${NO_DATA})`);
-  } else {
-    console.log(`# content: data-dependent checks ran against ${path.relative(ROOT, DATA_PATH)} `
-      + `(scenarios: ${scenarioIds().join(', ')}; checks: ${[...ran].join(', ') || 'none yet'})`);
+test('data: every placeholder renders cleanly wherever its text can be shown', () => {
+  needData();
+  const ALL = scenarioIds();
+  assert.equal(ALL.length, 10, `expected the ten committed scenarios, got ${ALL.length}`);
+  // A rendered text must not carry a failed value. "—" is what renderText puts
+  // for an unresolved path, so the rendered text may hold no more dashes than
+  // the source text has outside its placeholders.
+  const BAD = /NaN|undefined|Infinity|\bnull\b|\[object Object\]|\{\{|\}\}/;
+  const dashes = (t) => (t.match(/—/g) || []).length;
+  const bad = [];
+  let rendered = 0;
+  const check = (where, text, scs) => {
+    if (typeof text !== 'string' || !text.includes('{{')) return;
+    const src = dashes(text.replace(PLACEHOLDER_RE, ''));
+    for (const sc of scs) {
+      const r = renderText(text, DATA, sc);
+      rendered++;
+      if (r.missing.length) bad.push(`${where} [${sc}]: unresolved ${r.missing.join(', ')}`);
+      else if (BAD.test(r.text)) bad.push(`${where} [${sc}]: "${r.text.match(BAD)[0]}" in: ${r.text}`);
+      else if (dashes(r.text) > src) bad.push(`${where} [${sc}]: a value rendered as "—": ${r.text}`);
+    }
+  };
+  // tours: in the scenario each stop describes (the player switches to it); unpinned stops in all ten
+  for (const t of TOURS) {
+    let pinned = t.scenario;
+    t.stops.forEach((s, i) => {
+      if (s.scenario) pinned = s.scenario;
+      const scs = pinned ? [pinned] : ALL;
+      for (const x of [s.title, s.text, s.question?.prompt, s.question?.answer]) check(`tour ${t.id}#${i}`, x, scs);
+    });
   }
+  // exercises: in every scenario the exercise may be opened in
+  for (const ex of EXERCISES) {
+    const scs = exerciseScenarios(ex);
+    const texts = [ex.title, ex.prompt, ex.solution, ...(ex.hints || []), ...(ex.given || []),
+      ...(ex.choices || []).flatMap((c) => [c.text, c.feedback])];
+    for (const x of texts) check(`exercise ${ex.id}`, x, scs);
+  }
+  // unit notes and roles: in all ten scenarios, wherever the inspector shows them
+  for (const unit of DATA.units) {
+    const { info } = getUnitInfo(unit);
+    if (!info) continue;
+    for (const sc of ALL) {
+      const active = DATA.scenarios[sc].units?.[unit.id]?.active;
+      check(`unit ${unit.id} role`, info.role, [sc]);
+      if (!active) { check(`unit ${unit.id} inactive`, info.inactive, [sc]); continue; }
+      for (const n of unitNoteTexts(info)) if (noteApplies(n, DATA, sc)) check(`unit ${unit.id} note`, n.text, [sc]);
+    }
+  }
+  // glossary and equipment kinds: scenario independent, checked in all ten
+  for (const g of GLOSSARY) check(`glossary ${g.id}`, g.definition, ALL);
+  for (const { where, text } of strings(KIND_INFO, 'KIND_INFO')) if (!/\.tex$/.test(where)) check(where, text, ALL);
+  assert.ok(rendered > 500, `only ${rendered} renders`);
+  assert.deepEqual(bad, []);
+  // every data-dependent check above ran (none skipped)
+  for (const k of ['scenarios', 'units', 'notes', 'tours', 'exercises', 'review']) assert.ok(ran.has(k), `data check "${k}" did not run`);
 });
 
 test('review round 1b: explicit overlays, PI/TRY expanded, consistent duty wording', () => {
@@ -426,7 +489,31 @@ test('review round 1c: no US-unit literal contradicts what a placeholder or the 
   walkK('KIND_INFO', KIND_INFO);
   for (const [where, s] of kindStrings) {
     if (/\.lookFor\[/.test(where) && us.test(s)) {
-      assert.match(s, /inspector|hover/i, `${where}: mentions US design units without saying the inspector shows SI: ${s}`);
+      assert.match(s, /inspector/i, `${where}: mentions US design units without saying the inspector shows SI: ${s}`);
     }
   }
+});
+
+test('spike counts read naturally in all ten scenarios', () => {
+  needData();
+  const texts = [];
+  for (const n of unitNoteTexts(UNIT_INFO.V406)) if (/spike_summary/.test(n.text)) texts.push(n);
+  for (const t of TOURS) for (const s of t.stops) if (/spike_summary|n_spikes/.test(s.text)) texts.push({ text: s.text });
+  assert.ok(texts.length >= 3, 'spike sentences found');
+  for (const sc of scenarioIds()) {
+    for (const n of texts) {
+      const r = renderText(n.text, DATA, sc).text;
+      assert.ok(!/\b(?:1|one) (?:\w+ ){0,3}spikes\b/.test(r), `[${sc}] singular count with plural noun: ${r}`);
+      assert.ok(!/of the allowed 1\b|of the 1 allowed/.test(r), `[${sc}] "of the allowed 1": ${r}`);
+      assert.ok(!/\b(?:0|zero) (?:\w+ ){0,3}spikes?\b/.test(r), `[${sc}] zero count written as a number: ${r}`);
+    }
+  }
+  // every (fired, allowed) shape
+  const S = (n, m) => spikeSummary({ fermentation: { results: { n_spikes: n } }, feeding: { max_n_spikes: m } });
+  assert.equal(S(1, 1), 'fired its one allowed glucose spike');
+  assert.equal(S(4, 7), 'fired four of the seven allowed glucose spikes');
+  assert.equal(S(0, 7), 'fired no glucose spike (seven were allowed)');
+  assert.equal(S(0, 0), 'was run with no glucose spikes allowed');
+  assert.equal(S(8, 8), 'fired all eight allowed glucose spikes');
+  assert.equal(S(7, 16), 'fired 7 of the 16 allowed glucose spikes');
 });
